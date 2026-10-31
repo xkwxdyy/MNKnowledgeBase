@@ -170,8 +170,64 @@ function assertTopLevelExcerptConversion() {
   assert.equal(sourceNote.noteTitle, 'Title before failed creation')
 }
 
+function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
+  function fixture(fault) {
+    const context = loadTemplate(), T = context.KnowledgeBaseTemplate
+    T.collectClassificationNotesForContainSync = () => []
+    T.getFirstClassificationParentNote = () => null
+    T.cleanupConvertedExcerptSourceLinks = () => {}
+    const targets = [], pins = []
+    context.pinnerUtils = { updateCardPinsNoteId(...ids) { pins.push(ids) } }
+    const parent = { noteId: 'PARENT', notebookId: 'BOOK', childNotes: [], createChildNote(config) {
+      const target = { noteId: `TARGET-${targets.length}`, notebookId: 'BOOK', noteTitle: config.title,
+        colorIndex: config.color, comments: [], childNotes: [], parentNote: this,
+        moveTo(index) { this.movedTo = index } }
+      targets.push(target); this.childNotes.push(target); context.__registry.set(target.noteId, target)
+      return target
+    } }
+    const note = { noteId: 'SOURCE', notebookId: 'BOOK', parentNote: parent,
+      noteTitle: fault === 'untitled' ? '' : 'Original title', colorIndex: 15,
+      excerptType: 'image', excerptPic: { paint: 'synthetic' }, comments: [], childNotes: [],
+      docMd5: 'DOC', startPage: 1, indexInBrotherNotes: 15,
+      mergeInto(target) {
+        if (fault === 'throw') throw new Error('synthetic merge failure')
+        if (fault === 'noop' || fault === 'untitled') return
+        if (this.groupNoteId) return
+        this.groupNoteId = target.noteId
+        target.comments.push({ type: 'LinkNote', noteid: fault === 'wrong-source' ? 'OTHER' : this.noteId })
+      },
+      removeFromParent() { parent.childNotes = parent.childNotes.filter(n => n !== this); this.parentNote = null }
+    }
+    parent.childNotes.push(note); context.__registry.set(note.noteId, note)
+    return { T, context, parent, note, targets, pins }
+  }
+  for (const fault of ['noop', 'untitled', 'wrong-source', 'throw']) {
+    const f = fixture(fault), title = f.note.noteTitle
+    assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), undefined, fault)
+    assert.equal(f.note.noteTitle, title, `${fault}: preserve source title`)
+    assert.equal(f.note.parentNote, f.parent, `${fault}: preserve source placement`)
+    assert.equal(f.pins.length, 0, `${fault}: no false success pin update`)
+    assert.equal(f.targets[0].movedTo, undefined, `${fault}: do not position an unverified target as the final card`)
+    assert.equal(f.context.__registry.has('SOURCE'), true, `${fault}: retain source data`)
+  }
+  const f = fixture('success')
+  const converted = f.T.toNoExcerptVersion(f.note, f.parent)
+  assert.strictEqual(f.T.toNoExcerptVersion(f.note, f.parent), converted)
+  assert.equal(f.targets.length, 1, 'repeated conversion must not allocate another empty card')
+  assert.equal(f.pins.length, 1)
+  assert.equal(converted.noteTitle, 'Original title')
+  converted.comments = [{ type: 'LinkNote', noteid: 'OTHER' }]
+  assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /non-excerpt-merged-source-unverified/)
+  assert.equal(f.targets.length, 1, 'unverified group must reject before creation')
+  converted.comments = [{ type: 'LinkNote', noteid: f.note.noteId }]
+  converted.notebookId = 'FOREIGN'
+  assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /non-excerpt-merged-source-unverified/)
+  assert.equal(f.targets.length, 1, 'foreign group must reject before creation')
+}
+
 assertExcerptConversionRemovesOnlyTheStaleStructuralParent()
 assertTopLevelExcerptConversion()
+assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget()
 assert(!source.includes('makeCardConversionDiagnostic'))
 assert(!source.includes('_mnkbMakeCardDiagnostic'))
 console.log('make-card conversion regression: ok')

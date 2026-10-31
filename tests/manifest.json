@@ -100,6 +100,7 @@
     "merge-pin-history-regression.js",
     "intermediate-knowledge-merge-regression.js",
     "native-merge-result-regression.js",
+    "handwriting-decoder-regression.js",
     "mnutils-api-reuse-regression.js"
   ],
   "integration": [

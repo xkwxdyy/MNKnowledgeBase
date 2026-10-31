@@ -54,6 +54,9 @@
         converted.drawingPreviewError = String(sourceComment.drawingPreviewError);
       }
       converted.drawingPreviewPending = sourceComment.drawingPreviewPending === true;
+      converted.drawingPreviewApproximate = sourceComment.drawingPreviewApproximate === true;
+      converted.drawingPreviewOnly = sourceComment.drawingPreviewOnly === true;
+      converted.drawingPreviewDiagnostics = Array.isArray(sourceComment.drawingPreviewDiagnostics) ? sourceComment.drawingPreviewDiagnostics : [];
 
       if (sourceComment.linkedNoteTitle) {
         converted.linkedNoteTitle = sourceComment.linkedNoteTitle;
@@ -114,6 +117,8 @@
         comment.linkedNoteTitle || '',
         mediaIdentity,
         drawingIdentity,
+        comment.drawingPreviewOnly === true,
+        comment.drawingPreviewApproximate === true,
         links,
       ].join('\u001d');
 

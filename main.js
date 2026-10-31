@@ -17,6 +17,7 @@ JSB.newAddon = function(mainPath){
     if (!runtimeRoot) throw new Error('无法获取 KnowledgeBase 运行环境')
     runtimeRoot.global = runtimeRoot
   }
+  JSB.require('KnowledgeBaseHandwritingDecoder');
   JSB.require('KnowledgeBaseHandwritingOCR');
   JSB.require('KnowledgeBaseDefinitionConcept');
   JSB.require('KnowledgeBaseOCRPostprocess');
@@ -10208,6 +10209,9 @@ JSB.newAddon = function(mainPath){
       const rendered = KnowledgeBaseHandwritingOCR.renderDrawingDataURI(drawingBase64)
       result = {
         dataURI: rendered && rendered.dataURI ? String(rendered.dataURI) : "",
+        approximate: !!(rendered && rendered.approximate),
+        previewOnly: !!(rendered && rendered.previewOnly),
+        diagnostics: rendered && Array.isArray(rendered.diagnostics) ? rendered.diagnostics : [],
         error: "",
         pending: false,
       }
@@ -10472,6 +10476,9 @@ JSB.newAddon = function(mainPath){
                 commentData.drawingPreviewDataURI = drawingPreview.dataURI
                 commentData.drawingPreviewError = drawingPreview.error
                 commentData.drawingPreviewPending = drawingPreview.pending === true
+                commentData.drawingPreviewApproximate = drawingPreview.approximate === true
+                commentData.drawingPreviewOnly = drawingPreview.previewOnly === true
+                commentData.drawingPreviewDiagnostics = drawingPreview.diagnostics || []
               }
               break;
 
@@ -10510,6 +10517,9 @@ JSB.newAddon = function(mainPath){
                 commentData.drawingPreviewDataURI = drawingPreview.dataURI
                 commentData.drawingPreviewError = drawingPreview.error
                 commentData.drawingPreviewPending = drawingPreview.pending === true
+                commentData.drawingPreviewApproximate = drawingPreview.approximate === true
+                commentData.drawingPreviewOnly = drawingPreview.previewOnly === true
+                commentData.drawingPreviewDiagnostics = drawingPreview.diagnostics || []
               }
 
               // 存储 textFirst 标志（用于判断优先显示文本还是图片）

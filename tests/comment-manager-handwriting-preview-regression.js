@@ -54,6 +54,14 @@ assert.match(drawingOnly, /media-count-1/);
 assert.match(drawingOnly, /media-preview-drawing/);
 assert.doesNotMatch(drawingOnly, /媒体数据缺失/);
 
+const restrictedDrawing = context.createCommentMediaPreviewHTML({
+  drawingPreviewDataURI: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+  drawingPreviewOnly: true,
+});
+assert.match(restrictedDrawing, /class="media-warning"/);
+assert.match(restrictedDrawing, /仅供近似预览/);
+assert.doesNotMatch(drawingOnly, /class="media-warning"/, 'ordinary previews must not show an extra warning');
+
 const imageAndDrawing = context.createCommentMediaPreviewHTML({
   imageBase64: 'aW1hZ2U=',
   imageMimeType: 'image/jpeg',

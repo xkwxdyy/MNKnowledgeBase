@@ -226,6 +226,9 @@
         const mediaAlt = media.kind === 'drawing' ? `${alt}手写预览` : alt;
         return `<img src="${media.src}" class="thumbnail media-preview-${media.kind}${extraClassName}" alt="${escapeHtml(mediaAlt)}" ${COMMENT_MEDIA_ERROR_ATTR}="${safeErrorText}" loading="lazy">`;
       }).join('');
+      const restrictedStatus = comment && comment.drawingPreviewOnly && sources.some((media) => media.kind === 'drawing')
+        ? '<div class="media-warning" role="status">绘图格式尚未完全支持，仅供近似预览。</div>'
+        : '';
       const pendingStatus = drawingPending
         ? '<div class="media-converting">手写内容正在转换，完成后将自动刷新</div>'
         : '';
@@ -235,6 +238,7 @@
           <div class="comment-preview media-preview-grid media-count-${sources.length}">
             ${images}
           </div>
+          ${restrictedStatus}
           ${pendingStatus}
         </div>
       `;

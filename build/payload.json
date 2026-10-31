@@ -1,5 +1,6 @@
 [
   "KnowledgeBaseDefinitionConcept.js",
+  "KnowledgeBaseHandwritingDecoder.js",
   "KnowledgeBaseHandwritingOCR.js",
   "KnowledgeBaseMergeHistory.js",
   "KnowledgeBaseMergeTransaction.js",

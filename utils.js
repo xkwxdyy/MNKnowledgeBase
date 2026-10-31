@@ -4821,7 +4821,29 @@ class KnowledgeBaseTemplate {
   /**
    * 转化为非摘录版本
    */
+  static hasConvertedExcerptSource(targetNote, sourceNoteId) {
+    try {
+      const comments = targetNote.comments
+      return Array.isArray(comments) && comments.some(comment =>
+        String(comment && comment.type || "") === "LinkNote" &&
+        String(comment && comment.noteid || "") === String(sourceNoteId))
+    } catch (_) { return false }
+  }
+
   static toNoExcerptVersion(note, inputParentNote, options = {}){
+    // A delayed notification may still resolve the backing excerpt after its first conversion.
+    // Validate its existing destination before allocating another card.
+    const sourceId = String(note && note.noteId || "").trim()
+    if (!sourceId) throw new Error("non-excerpt-source-unavailable")
+    const existingGroupId = String(note.groupNoteId || "").trim()
+    if (existingGroupId && existingGroupId !== sourceId) {
+      const existingTarget = MNNote.new(existingGroupId, false)
+      if (!existingTarget || !note.notebookId || existingTarget.notebookId !== note.notebookId ||
+        !this.hasConvertedExcerptSource(existingTarget, sourceId)) {
+        throw new Error("non-excerpt-merged-source-unverified")
+      }
+      return existingTarget
+    }
     let parentNote = inputParentNote || note.parentNote
     const allowTextExcerpt = !!(options && options.allowTextExcerpt)
     const createChildUndoGrouping = !(options && options.createChildUndoGrouping === false)
@@ -4900,12 +4922,31 @@ class KnowledgeBaseTemplate {
           throw new Error("non-excerpt-create-failed")
         }
         
-        note.noteTitle = ""
-
+        const sourceTitle = note.noteTitle
         let index = note.indexInBrotherNotes
-        
-        // 将旧卡片合并到新卡片中
-        note.mergeInto(newNote)
+
+        // The native merge can return without transferring the excerpt. Do not treat
+        // a truthy wrapper or an increased comment count as proof of success.
+        try {
+          note.noteTitle = ""
+          note.mergeInto(newNote)
+          if (!this.hasConvertedExcerptSource(newNote, oldNoteId)) {
+            throw new Error("non-excerpt-merge-unverified")
+          }
+        } catch (error) {
+          try { note.noteTitle = sourceTitle } catch (_) {}
+          logConversionDiagnostic("转非摘录合并未通过来源核验，已停止后续处理", "ERROR", {
+            traceId: conversionTraceId,
+            sourceNoteId: oldNoteId,
+            newNoteId: String(newNote.noteId || ""),
+            parentNoteId,
+            sourceTitleRestored: note.noteTitle === sourceTitle,
+            targetPreserved: true
+          })
+          // Native may have partially committed. Keep both objects for user undo;
+          // neither unreadable comments nor a thrown exception proves an empty target.
+          throw error
+        }
 
         // Native merge keeps the excerpt as the LinkNote backing object. Once it
         // belongs to the new group, it must not remain a structural sibling too.
