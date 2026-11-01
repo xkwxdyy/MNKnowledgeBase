@@ -1,0 +1,50 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const move = require('../KnowledgeBaseCommentMove');
+// Exhaustive small lists: preserve every item and both relative orders, even when
+// non-contiguous selections straddle the insertion point.
+for (let count=1;count<=7;count++) for(let mask=1;mask<(1<<count);mask++) for(let target=0;target<=count;target++) {
+  const selected=Array.from({length:count},(_,i)=>i).filter(i=>mask&(1<<i));
+  const p=move.plan(count,selected,target);
+  assert.deepEqual(p.order.slice().sort((a,b)=>a-b),Array.from({length:count},(_,i)=>i));
+  assert.deepEqual(p.selectedIndices.map(i=>p.order[i]),selected);
+  assert.deepEqual(p.order.filter(i=>!selected.includes(i)),Array.from({length:count},(_,i)=>i).filter(i=>!selected.includes(i)));
+}
+for (const args of [[3,[],1],[3,[3],1],[3,[1.5],1],[3,[1],4],[3,[1],-1]]) assert.throws(()=>move.plan(...args));
+assert.equal(move.dragTarget(5,20,0,120,30,300),0);
+assert.equal(move.dragTarget(5,20,500,120,30,300),19);
+const source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
+const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =');
+const end=source.indexOf('\n/**',source.indexOf('knowledgebaseWebController.prototype.moveComments =',start));
+async function fixture({fail=false,wrong=false,swallow=false,skip=false,reverseFail=false}={}) {
+  let groups=0,refresh=0,links=0;
+  const note={noteId:'fixture',comments:[{type:'TextNote',text:'same'},{type:'TextNote',text:'same'},{type:'HtmlNote',text:'证明'},{type:'PaintNote',paint:'hash',drawing:'ink'}],
+    moveCommentsByIndexArr(indices,target){if(fail)throw Error('write failed');if(wrong)return;const p=move.plan(this.comments.length,indices,target);this.comments=p.order.map(i=>this.comments[i]);},refresh(){refresh++;}};
+  const context={KnowledgeBaseCommentMove:move,knowledgebaseWebController:function(){},MNNote:{new:()=>note},
+    MNUtil:{undoGrouping(fn){groups++;if(skip)return;if(swallow){try{fn()}catch{}}else fn();}},
+    KnowledgeBaseTemplate:{parseNoteComments:()=>({htmlCommentsObjArr:[{index:2,text:'证明'}]}),normalizeFieldName:s=>s,resolveFieldName:s=>s,getNoteType:()=> '命题',extractMarginNoteLinksFromComments:()=>['link'],processExtractedMarginNoteLinks(){links++;if(reverseFail)throw Error('reverse link failed');}}};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+  const controller=new context.knowledgebaseWebController();controller.loadCommentData=async()=>{};controller.getCommentDataRevision=()=>move.signature(note.comments);
+  return {note,controller,stats:()=>({groups,refresh,links})};
+}
+(async()=>{
+ const good=await fixture();const result=await good.controller.moveComments('fixture',[0,1],4);
+ assert.deepEqual(Array.from(result.selectedIndices),[2,3]);assert.equal(good.note.comments[0].text,'证明');assert.deepEqual(good.stats(),{groups:1,refresh:1,links:1});
+ const noOp=await fixture();await noOp.controller.moveComments('fixture',[0,1],2);assert.equal(noOp.stats().groups,0);
+ for(const config of [{fail:true},{fail:true,swallow:true},{wrong:true},{skip:true},{reverseFail:true}]) {
+  const f=await fixture(config);await assert.rejects(f.controller.moveComments('fixture',[0],4));
+ }
+ const missing=await fixture();await assert.rejects(missing.controller.moveCommentsToField('fixture',[0],'缺失字段',true),/目标字段不存在/);
+ const field=await fixture();const receipt=await field.controller.moveCommentsToField('fixture',[0],'证明',false);assert.deepEqual(Array.from(receipt.selectedIndices),[2]);
+ // Strict reverse-link maintenance is opt-in; unrelated callers retain their behavior.
+ const utils=fs.readFileSync(require.resolve('../utils.js'),'utf8');
+ const methodStart=utils.indexOf('  static processExtractedMarginNoteLinks('),methodEnd=utils.indexOf('\n  static ',methodStart+10);
+ const strictContext={MNNote:{new:()=>({appendNoteLink(){throw Error('reverse write failed');}})},KnowledgeBaseUtils:{addErrorLog(){}}};
+ vm.createContext(strictContext);vm.runInContext('class Template {'+utils.slice(methodStart,methodEnd)+'}; this.Template=Template;',strictContext);
+ strictContext.Template.parseNoteComments=()=>({htmlCommentsTextArr:['应用']});strictContext.Template.normalizeFieldName=x=>x;
+ const refs=[{url:'marginnote4app://note/fixture-target'}];
+ assert.doesNotThrow(()=>strictContext.Template.processExtractedMarginNoteLinks({},refs));
+ assert.throws(()=>strictContext.Template.processExtractedMarginNoteLinks({},refs,{strict:true}),/reverse write failed/);
+ console.log('comment move permutation, native failure/readback/undo-group and field resolution contracts passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

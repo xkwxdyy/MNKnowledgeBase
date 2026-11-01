@@ -205,8 +205,26 @@ function assertUIContract() {
   assert.ok(payload.every(file => fs.existsSync(path.join(root, file))), 'declared runtime files must exist');
 }
 
+function assertParaphrasedQuestionRecall() {
+  const { cards, queries } = require('./support/ai-card-search-semantic-fixture.js');
+  const unboundEngine = core.createRuntimeEngine(runtime);
+  for (const { key, query, expected } of queries) {
+    const analysis = core.queryRuntime(unboundEngine, query);
+    const ranked = core.rankKnowledgeCards(cards, analysis, query, { maxCards: 80 });
+    const candidates = core.buildAIRerankCandidates(ranked.cards, {
+      queryPlan: core.buildAnswerQueryPlan(query, analysis),
+    });
+    for (const id of expected) {
+      const card = cards.find((item) => item.id === id);
+      assert.ok(!query.includes(card.title), `${key}: the query must not quote the answer title`);
+      assert.ok(candidates.some((item) => item.id === id), `${key}: semantic answer must survive local recall and the model budget`);
+    }
+  }
+}
+
 assertRuntimeQuerySemantics();
 assertRankingSemantics();
 assertCorpusPresentationClean();
 assertUIContract();
+assertParaphrasedQuestionRecall();
 console.log('math-term-ai-search-regression: ok');

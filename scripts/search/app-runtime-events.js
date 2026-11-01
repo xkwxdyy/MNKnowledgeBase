@@ -466,9 +466,6 @@ function handleManualExclusionInputChange() {
 function handleClearFilters() {
   bumpSearchExecutionRevision('clearFilters');
 
-  // 先拿住这次用户手势，避免后续调度或布局切换把输入焦点抢掉。
-  expandFiltersForSearchInput();
-
   if (isCompactLayout()) {
     const isSidebarOpen = dom.sidebar?.classList.contains('show');
     if (isSidebarOpen) {

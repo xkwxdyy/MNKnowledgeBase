@@ -328,15 +328,6 @@
 	      return '未知字段';
 	    }
 
-	    const fieldIconMap = {
-	      '摘录': '📝',
-	      '证明': '🔍',
-	      '所属': '📦',
-	      '相关思考': '💭',
-	      '应用': '🎯',
-	      '默认': '📄'
-	    };
-
 	    function buildFieldNavigatorStructureKey(fields) {
 	      return (fields || []).map((field) => {
 	        const fieldId = field.uid || getFieldUID(field);
@@ -373,7 +364,8 @@
         }
 
 	      const iconNode = document.createElement('span');
-	      iconNode.textContent = icon;
+	      iconNode.className = 'field-nav-icon';
+	      if (icon) iconNode.innerHTML = uiIcon(icon, 16);
 	      button.appendChild(iconNode);
 
 	      const titleNode = document.createElement('span');
@@ -407,7 +399,7 @@
 
     function appendFieldNavigatorFieldButton(field) {
       const fieldId = field.uid || getFieldUID(field);
-      const icon = fieldIconMap[field.name] || '📄';
+      const icon = 'field';
       const title = field.name || '字段';
       const count = Array.isArray(field.comments) ? field.comments.length : 0;
       const item = createFieldNavigatorButton(fieldId, icon, title, count);
@@ -425,7 +417,7 @@
     function appendHtmlMDAnchorNavigatorButton(anchor) {
       if (!anchor || !anchor.uid) return;
       const title = truncateHtmlMDAnchorTitle(anchor.title || anchor.type || 'HtmlMD');
-      const item = createFieldNavigatorButton(anchor.uid, anchor.icon || '📌', title, `#${anchor.index}`, {
+      const item = createFieldNavigatorButton(anchor.uid, '', title, `#${anchor.index}`, {
         anchorId: anchor.uid,
         depth: anchor.depth || 1,
         className: 'tool-btn field-nav-btn htmlmd-nav-btn',
@@ -437,14 +429,14 @@
 
     function rebuildFieldNavigatorButtons(fields, nextStructureKey) {
       resetFieldNavigatorView();
-      appendFieldNavigatorBoundaryButton('__nav_top__', '🔝', '顶端', 'Top');
+      appendFieldNavigatorBoundaryButton('__nav_top__', 'top', '顶端', '');
       fields.forEach((field) => {
         appendFieldNavigatorFieldButton(field);
         if (Array.isArray(field && field.anchors)) {
           field.anchors.forEach((anchor) => appendHtmlMDAnchorNavigatorButton(anchor));
         }
       });
-      appendFieldNavigatorBoundaryButton('__nav_bottom__', '🔚', '底部', 'End');
+      appendFieldNavigatorBoundaryButton('__nav_bottom__', 'bottom', '底部', '');
       fieldNavStructureKey = nextStructureKey;
       fieldNavCountSignature = '';
     }
@@ -529,12 +521,52 @@
 	      dom.commentsSection.scrollTo({ top: dom.commentsSection.scrollHeight, behavior: 'smooth' });
 	    }
 
+	    function revealNavigationTargetContext(fieldId, commentIndex = -1) {
+	      let didExpandOrReveal = false;
+	      if (fieldId && state.collapsedFields && state.collapsedFields.has(fieldId)) {
+	        state.collapsedFields.delete(fieldId);
+	        didExpandOrReveal = true;
+	      }
+	      if (commentIndex >= 0 && htmlMDGroupCollapsedIds && htmlMDGroupCollapsedIds.size > 0) {
+	        const field = fieldId && fieldLookupById ? fieldLookupById.get(fieldId) : null;
+	        const candidateFields = field ? [field] : (state.fields || []);
+	        candidateFields.forEach((f) => {
+	          (f && f.htmlMDGroups ? f.htmlMDGroups : []).forEach((group) => {
+	            if (group && Array.isArray(group.comments)
+	              && group.comments.some((c) => normalizeCommentIndex(c && c.index) === commentIndex)
+	              && htmlMDGroupCollapsedIds.has(group.uid)) {
+	              htmlMDGroupCollapsedIds.delete(group.uid);
+	              didExpandOrReveal = true;
+	            }
+	          });
+	        });
+	      }
+	      if (didExpandOrReveal) {
+	        if (typeof syncHtmlMDGroupCollapseVisibility === 'function') {
+	          syncHtmlMDGroupCollapseVisibility();
+	        }
+	        if (typeof applyCommentFilters === 'function') {
+	          applyCommentFilters();
+	        }
+	      }
+	      return didExpandOrReveal;
+	    }
+
 	    function scrollToField(fieldId) {
 	      if (!fieldId || !dom.commentsSection) return;
+
+	      revealNavigationTargetContext(fieldId, -1);
 
 	      const header = (fieldHeaderNodeMap && fieldHeaderNodeMap.get(fieldId))
 	        || dom.commentsList.querySelector(`.field-header[data-field-id="${fieldId}"]`);
 	      if (!header) return;
+
+	      if (header.closest('[hidden]') && typeof clearActiveCommentFilters === 'function') {
+	        clearActiveCommentFilters({ silent: true });
+	        if (typeof showToast === 'function') {
+	          showToast('已清除筛选条件并定位到目标字段', 1500);
+	        }
+	      }
 
 	      const containerRect = dom.commentsSection.getBoundingClientRect();
 	      const headerRect = header.getBoundingClientRect();
@@ -542,6 +574,7 @@
 
 	      dom.commentsSection.scrollBy({ top: delta - 8, behavior: 'smooth' });
 	      setActiveField(fieldId);
+	      flashHtmlMDAnchorCard(header);
 	    }
 
     function findHtmlMDAnchorById(anchorId) {
@@ -589,8 +622,17 @@
       const anchor = findHtmlMDAnchorById(anchorId);
       if (!anchor) return;
 
+      revealNavigationTargetContext(anchor.fieldId || '', anchor.index);
+
       const card = commentCardNodeMap.get(anchor.index);
       if (!card) return;
+
+      if (card.closest('[hidden]') && typeof clearActiveCommentFilters === 'function') {
+        clearActiveCommentFilters({ silent: true });
+        if (typeof showToast === 'function') {
+          showToast('已清除筛选条件并定位到目标步骤', 1500);
+        }
+      }
 
       const containerRect = dom.commentsSection.getBoundingClientRect();
       const cardRect = card.getBoundingClientRect();
@@ -606,9 +648,13 @@
       if (dom.currentField) {
         const field = anchor.fieldId && fieldLookupById ? fieldLookupById.get(anchor.fieldId) : null;
         const fieldName = field ? field.name : '';
-        dom.currentField.textContent = fieldName
+        const breadcrumb = fieldName
           ? `${fieldName} / ${truncateHtmlMDAnchorTitle(anchor.title)}`
           : truncateHtmlMDAnchorTitle(anchor.title);
+        dom.currentField.textContent = breadcrumb;
+        if (dom.topbarCurrentField) {
+          dom.topbarCurrentField.textContent = breadcrumb;
+        }
       }
     }
 
@@ -643,7 +689,11 @@
 
 	      if (dom.currentField) {
 	        const field = (fieldLookupById && fieldLookupById.get(fieldId)) || null;
-	        dom.currentField.textContent = field ? field.name : '-';
+	        const label = field ? field.name : '-';
+	        dom.currentField.textContent = label;
+	        if (dom.topbarCurrentField) {
+	          dom.topbarCurrentField.textContent = field ? String(field.name).replace(/[：:]+$/g, '') : '摘录';
+	        }
 	      }
 	    }
     function rebuildFieldHeaderPositions() {
@@ -826,11 +876,36 @@
       });
     }
 
+    function syncFieldChildrenSelectionVisuals() {
+      if (!fieldHeaderNodeMap || !fieldHeaderNodeMap.size) return;
+      fieldHeaderNodeMap.forEach((header, fieldId) => {
+        const field = fieldLookupById && fieldLookupById.get(fieldId);
+        if (!field || !header) return;
+        const indices = getFieldCommentIndices(field);
+        const total = indices.length;
+        const selectedCount = total > 0
+          ? indices.filter((index) => state.selectedIndices.has(index)).length
+          : 0;
+        const allSelected = total > 0 && selectedCount === total;
+        const partial = selectedCount > 0 && selectedCount < total;
+        header.classList.toggle('children-selected', allSelected);
+        header.classList.toggle('children-partial', partial);
+        const countNode = header.querySelector('.field-count');
+        if (countNode) {
+          const nextText = selectedCount > 0 ? `${selectedCount}/${total} 条` : `${total} 条`;
+          if (countNode.textContent !== nextText) {
+            countNode.textContent = nextText;
+          }
+        }
+      });
+    }
+
     function updateSelectionVisualsIncremental() {
       const nextSelectedIndexSet = new Set(state.selectedIndices || []);
       const changedIndices = collectChangedSelectionIndices(nextSelectedIndexSet);
       if (changedIndices.size === 0) {
         syncHtmlMDGroupSelectionVisuals();
+        syncFieldChildrenSelectionVisuals();
         return;
       }
 
@@ -841,6 +916,7 @@
       });
 
       syncHtmlMDGroupSelectionVisuals();
+      syncFieldChildrenSelectionVisuals();
       previousSelectedIndexSet = nextSelectedIndexSet;
     }
 

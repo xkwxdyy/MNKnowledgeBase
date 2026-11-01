@@ -215,6 +215,37 @@ assert.strictEqual(sidebarCloses, 0, 'guarded Escape must not close the operatio
 context.handleSidebarEscape({ key: 'Escape', preventDefault() {} });
 assert.strictEqual(sidebarCloses, 1, 'normal Escape still closes the drawer');
 
+// Native query injection and clear must preserve the explicit panel state.
+let searches = 0;
+Object.assign(context.state, {
+  config: {typeFilters: [{key: 'all'}]},
+  activePresets: new Set(), activeNegativePresets: new Set(),
+});
+for (const name of ['syncSearchUsageRoundFromInput', 'bumpSearchExecutionRevision',
+  'deactivateLocalSearch', 'refreshClassificationOptions', 'renderPresetBar',
+  'renderTypeBar', 'renderClassificationBar', 'renderNegativeBar', 'clearSelection']) {
+  context[name] = () => {};
+}
+context.scheduleSearch = () => { searches += 1; };
+vm.runInContext(eventsSource + '\n' + fs.readFileSync(path.join(rootDir, 'scripts/search/app-ui-bridge.js'), 'utf8'), context);
+for (const collapsed of [true, false]) {
+  context.applyFilterPanelStateForTest(collapsed);
+  context.loadFilterPanelState();
+  const focusBefore = searchInput.focusCount;
+  assert.strictEqual(context.handleBridgeSetSearchQuery('紧致性', {focus: true}), true);
+  assert.strictEqual(context.isFilterPanelCollapsedForTest(), collapsed, 'native search must preserve the saved filter panel state');
+  assert.strictEqual(searchInput.value, '紧致性');
+  assert(searchInput.focusCount > focusBefore, 'native search must still focus the primary input');
+  context.handleClearFilters();
+  assert.strictEqual(context.isFilterPanelCollapsedForTest(), collapsed, 'clear must preserve the current filter panel state');
+  assert.strictEqual(searchInput.value, '');
+  assert.strictEqual(storedValues.mnkb_filter_panel_collapsed, JSON.stringify(collapsed), 'search and clear must not overwrite the saved panel preference');
+}
+assert.strictEqual(searches, 4, 'each native query or clear must still schedule one search');
+context.applyFilterPanelStateForTest(true);
+context.handleSearchInputFocus();
+assert.strictEqual(context.isFilterPanelCollapsedForTest(), true, 'primary input focus must not reopen closed filters');
+
 assert.match(htmlSource, /id="filtersBackdrop"/, 'compact filters need a dedicated dismiss backdrop');
 assert.match(cssSource, /--topbar-actual-height:\s*92px/, 'CSS needs a safe pre-JS actual-height fallback');
 assert.match(cssSource, /top:\s*calc\(var\(--topbar-actual-height\) \+ 8px\)/, 'filter panel must use actual topbar height');

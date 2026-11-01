@@ -278,10 +278,14 @@ async function verifyScopeAndNegativeRecall() {
   const cards = Array.from({ length: 80 }, (_, index) => ({ id: `excluded-${index}`, title: 'excluded', excluded: true }));
   cards.push({ id: 'manual', title: 'manual', manualExcluded: true }, { id: 'eligible', title: 'eligible' });
   const h = makeHarness({ cards });
-  await h.context.handleAICardSearchClick();
+  const search = h.context.handleAICardSearchClick();
+  await drain();
   assert.deepStrictEqual(h.calls.rankedInputs[0], ['eligible'], 'apply exclusions before the top-80 cap');
+  assert.strictEqual(h.calls.requests.length, 1, 'even a single local match may need semantic expansion');
+  h.complete(h.calls.requests[0].requestId, [{ id: 'eligible', relevance: 98 }]);
+  await search;
   assert.strictEqual(h.state.filteredCards[0].id, 'eligible');
-  assert.strictEqual(h.dom.aiCardSearchRetryBtn.hidden, true, 'a single candidate does not need a dead retry control');
+  assert.strictEqual(h.dom.aiCardSearchRetryBtn.hidden, true);
 
   const local = makeHarness({ noModel: true });
   local.state.localSearchRootId = 'root';
@@ -401,6 +405,71 @@ async function verifyListenersLocalModeAndTextSafety() {
   assert.strictEqual(h.state.aiCardSearch.modelLoading, false);
 }
 
+async function verifySemanticRecallAndScope() {
+  const cards = [
+    { id: 'answer', type: '命题', title: '可数集的可数并仍可数', indexSource: 'main' },
+    { id: 'excluded', type: '命题', title: '可数集的可数并仍可数', excluded: true },
+    { id: 'manual', type: '命题', title: '可数集的可数并仍可数', manualExcluded: true },
+    { id: 'other-source', type: '命题', title: '可数集的可数并仍可数', indexSource: 'intermediate' },
+    { id: 'definition', type: '定义', title: '可数集', indexSource: 'main' },
+  ];
+  for (const local of [false, true]) {
+    const h = makeHarness({ cards, query: '把每项都可以编号的集合依次合在一起，所得元素仍能排成序列吗？' });
+    h.win.MNKBMathTermSearch = searchCore;
+    h.win.__MNKB_MATH_TERM_CORPUS__ = require('../resources/search/math-term-corpus.runtime.json');
+    h.state.searchSources = ['main'];
+    if (local) {
+      h.state.localSearchRootId = 'scope';
+      h.state.localSearchDescendantIds = new Set(['answer', 'definition', 'excluded', 'manual']);
+    }
+    const buildPayload = h.context.buildQueryPayload;
+    h.context.buildQueryPayload = () => ({ ...buildPayload(), typeList: ['命题'] });
+    const task = h.context.handleAICardSearchClick();
+    await drain();
+    const requestId = h.calls.requests[0].requestId;
+    const initial = h.context.takeAICardSearchRerankPayload(requestId);
+    assert.strictEqual(initial.candidates.length, 0, 'semantic expansion must run even when initial recall is empty');
+    for (const invalid of [null, [''], ['a'.repeat(41)], Array(7).fill('可数集'), ['x\n']]) {
+      assert.strictEqual(h.context.expandAICardSearchRerankPayload(requestId, invalid), null);
+    }
+    const expanded = h.context.expandAICardSearchRerankPayload(requestId, ['可数集', '可数并']);
+    assert.deepStrictEqual(Array.from(expanded.candidates, c => c.id), ['answer'], 'source, local scope, exclusions and type filters must survive expansion');
+    assert.strictEqual(expanded.query, h.dom.searchInput.value, 'model terms cannot replace the original question');
+    if (local) {
+      h.complete(requestId, [{ id: 'answer', relevance: 99 }]);
+      await task;
+    } else {
+      h.context.completeAICardSearchRerank({ requestId, success: false, error: 'service unavailable' });
+      await task;
+      assert.strictEqual(h.dom.aiCardSearchRetryBtn.hidden, false);
+      const retry = h.context.retryAICardSearchRerank();
+      await drain();
+      const retryId = h.calls.requests[1].requestId;
+      const retryPayload = h.context.takeAICardSearchRerankPayload(retryId);
+      assert.deepStrictEqual(Array.from(retryPayload.candidates, c => c.id), ['answer'], 'retry keeps the expanded candidate set');
+      h.complete(retryId, [{ id: 'answer', relevance: 99 }]);
+      await retry;
+    }
+    assert.strictEqual(h.state.filteredCards[0].id, 'answer', 'the newly recalled ID must be accepted by final ranking');
+    assert.strictEqual(h.state.aiCardSearch.modelReranked, true);
+    assert.strictEqual(h.context.expandAICardSearchRerankPayload(requestId, ['可数集']), null, 'settled requests cannot expand again');
+    assert.strictEqual(h.calls.requests.length, local ? 1 : 2);
+  }
+
+  const h = makeHarness();
+  const task = h.context.handleAICardSearchClick();
+  await drain();
+  const id = h.calls.requests[0].requestId;
+  h.dom.searchInput.value = 'changed';
+  assert.strictEqual(h.context.expandAICardSearchRerankPayload(id, ['可数集']), null);
+  await task;
+  assert.strictEqual(h.state.aiCardSearch.active, false, 'stale semantic expansion must not reopen the previous search');
+}
+
+const completionWatchdog = setTimeout(() => {
+  console.error('AI lifecycle regression did not settle');
+  process.exitCode = 1;
+}, 5000);
 (async () => {
   await verifyLoadingAndCleanup();
   await verifyCorpusTimeoutAndRecovery();
@@ -409,8 +478,9 @@ async function verifyListenersLocalModeAndTextSafety() {
   await verifyRetryLifecycleAndIdentity();
   await verifyCatalogReceipts();
   await verifyListenersLocalModeAndTextSafety();
+  await verifySemanticRecallAndScope();
   console.log('AI card search lifecycle regression passed');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
-});
+}).finally(() => clearTimeout(completionWatchdog));

@@ -88,6 +88,25 @@ async function testModelRestoreAndPrivacy() {
   assert.strictEqual(h.env.Network.activeMNAINotificationRequest, null);
 }
 
+async function testLiteralPromptTransport() {
+  const literal = 'math {{unfinished {{note:private}} __MNKB_LITERAL_OPEN_0__';
+  const h = loadMNAI({
+    dispatch({ payload }) {
+      const directive = /^\{\{=(\S+) (\S+)=\}\}/.exec(payload.user);
+      assert.ok(directive, 'search prompts must disable template interpretation');
+      assert.ok(!literal.includes(directive[1]) && !literal.includes(directive[2]), 'delimiters must not occur in card data');
+      assert.strictEqual(payload.user.slice(directive[0].length), literal, 'literal math and template-looking data must remain unchanged');
+    },
+    delay({ controller }) { complete(controller); },
+  });
+  await h.env.Network.callMNAIWithNotification(literal, h.options);
+  const regular = loadMNAI({
+    dispatch({ payload }) { assert.strictEqual(payload.user, '{{userInput}}'); },
+    delay({ controller }) { complete(controller); },
+  });
+  await regular.env.Network.callMNAIWithNotification('{{userInput}}', { ...regular.options, sourceAddon: '', requestId: '' });
+}
+
 async function testUserModelChangesSurvive() {
   for (const changedSource of ['Other', 'Subscription']) {
     const h = loadMNAI({ delay({ env, controller }) {
@@ -115,6 +134,49 @@ async function testTimeoutAndCancel() {
     assert.strictEqual(h.models.Subscription, 'user-subscription');
     assert.ok(h.events.indexOf('cancel') < h.events.indexOf('state:0'));
   }
+}
+
+async function testRecreatedControllerAndDelayedStartup() {
+  let removed = 0;
+  const h = loadMNAI({ delay({ controller, delayCount }) {
+    if (delayCount >= 3) complete(controller);
+  } });
+  h.env.chatAIUtils.notifyController = null;
+  h.controller.view.hidden = true;
+  h.controller.view.removeFromSuperview = () => { removed += 1; };
+  const dispatch = h.env.MNUtil.postNotification;
+  h.env.MNUtil.postNotification = (name, payload) => {
+    dispatch(name, payload);
+    if (name === 'customChat') {
+      assert.strictEqual(h.env.chatAIUtils.forceToRefresh, true, 'new MNAI controllers need their response WebView initialized');
+      h.controller.connection = null;
+      h.controller.onChat = false;
+    }
+  };
+  assert.strictEqual(await h.env.Network.callMNAIWithNotification('rank', h.options), '{"ranked":[]}');
+  assert.strictEqual(removed, 0, 'successful controllers remain reusable');
+
+  const existing = loadMNAI({
+    dispatch({ env }) { assert.strictEqual(env.chatAIUtils.forceToRefresh, true, 'an existing idle controller may also lack its response WebView'); },
+    delay({ controller }) { complete(controller); },
+  });
+  assert.strictEqual(await existing.env.Network.callMNAIWithNotification('rank', existing.options), '{"ranked":[]}');
+
+  const failed = loadMNAI();
+  failed.controller.view.hidden = true;
+  failed.controller.view.removeFromSuperview = () => { removed += 1; };
+  const post = failed.env.MNUtil.postNotification;
+  failed.env.MNUtil.postNotification = (name, payload) => {
+    post(name, payload);
+    if (name === 'customChat') {
+      failed.controller.connection = null;
+      failed.controller.onChat = false;
+    }
+  };
+  assert.strictEqual(await failed.env.Network.callMNAIWithNotification('rank', failed.options), null);
+  assert.strictEqual(failed.env.chatAIUtils.notifyController, null, 'failed startup still releases its controller');
+  assert.strictEqual(removed, 1, 'discarded native views must leave the window');
+  assert.strictEqual(failed.env.Network.activeMNAINotificationRequest, null);
 }
 
 async function testForeignResponseIsolation() {
@@ -204,6 +266,7 @@ function loadNative(scenario = {}) {
   const completions = [];
   const catalogs = [];
   const calls = [];
+  const prompts = [];
   let native;
   const env = {
     console, Set, Map, JSON, Date,
@@ -220,10 +283,14 @@ function loadNative(scenario = {}) {
       async getMNAIModelCatalog() { return { sources: [], selected: {} }; },
       buildKnowledgeCardSearchRerankPrompt(payload) { return JSON.stringify(payload); },
       buildKnowledgeAnswerCardRerankPrompt(payload) { return JSON.stringify(payload); },
-      parseKnowledgeCardSearchRerankResponse() { return { ranked: [{ id: 'a' }] }; },
-      parseKnowledgeAnswerCardRerankResponse() { return { ranked: [{ id: 'a', relevance: 90 }] }; },
+      parseKnowledgeCardSearchRerankResponse() { return scenario.queryParsed || { ranked: [{ id: 'a' }] }; },
+      parseKnowledgeAnswerCardRerankResponse(response, ids) {
+        env.answerCandidateIds = Array.from(ids);
+        return { ranked: scenario.answerRanked || [{ id: 'a', relevance: 90 }] };
+      },
       async callMNAIWithNotification(prompt, options) {
         calls.push(options);
+        prompts.push(prompt);
         return scenario.call ? scenario.call({ prompt, options, native, env }) : '{"ranked":[]}';
       },
     },
@@ -238,6 +305,9 @@ function loadNative(scenario = {}) {
     return success;
   };`, env);
   const payload = { requestId: 'request-1', query: 'query', candidates: [{ id: 'a' }, { id: 'b' }] };
+  if (scenario.expandedPayload !== undefined) {
+    env.window.expandAICardSearchRerankPayload = () => scenario.expandedPayload;
+  }
   native = {
     currentHTMLType: 'search', view: { hidden: false },
     async runAICardSearchJavaScript(script) {
@@ -248,7 +318,7 @@ function loadNative(scenario = {}) {
   const run = (host = 'aiSearchRerank', params = {}) => env.executeAIAction.call(native, {
     host, params: { requestId: 'request-1', source: 'Subscription', model: 'answer-model', ...params },
   });
-  return { native, env, run, payload, calls, completions, catalogs };
+  return { native, env, run, payload, calls, prompts, completions, catalogs };
 }
 
 async function testNativePayloadAndLifecycle() {
@@ -276,6 +346,9 @@ async function testNativePayloadAndLifecycle() {
   await failed.run();
   assert.strictEqual(failed.calls.length, 1, 'failed query stage must not dispatch the answer stage');
   assert.strictEqual(failed.completions[0].success, false);
+  const answerFailed = loadNative({ call({ options }) { return options.requestId.endsWith(':answer') ? null : '{"ranked":[]}'; } });
+  await answerFailed.run();
+  assert.match(answerFailed.completions[0].error, /请求未完成/, 'an absent response is a request failure, not invalid JSON');
 }
 
 async function testNativeDuplicateAndCancel() {
@@ -301,6 +374,39 @@ async function testNativeDuplicateAndCancel() {
   assert.strictEqual(h.completions.length, 0, 'cancelled request must not publish late results');
   assert.strictEqual(h.native._aiSearchRerankRequest, null);
   assert.strictEqual(h.env.KnowledgeBaseNetwork.activeAISearchRerankRequestId, '');
+}
+
+async function testNativeSemanticExpansion() {
+  const expandedPayload = { requestId: 'request-1', query: 'query', candidates: [{ id: 'c' }, { id: 'a' }] };
+  const h = loadNative({
+    payload: { requestId: 'request-1', query: 'query', candidates: [] },
+    queryParsed: { ranked: [], searchTerms: ['可数集'] },
+    expandedPayload, answerRanked: [{ id: 'c', relevance: 99 }],
+  });
+  assert.strictEqual(await h.run(), true, 'an empty initial recall can be completed from semantic terms');
+  assert.deepStrictEqual(h.env.answerCandidateIds, ['c', 'a']);
+  assert.deepStrictEqual(h.calls.map(call => call.requestId), ['request-1:query', 'request-1:answer'], 'semantic recall reuses the existing two requests');
+  const answerInput = JSON.parse(h.prompts[1]);
+  assert.strictEqual(answerInput.query, 'query');
+  assert.deepStrictEqual(answerInput.candidates.map(card => card.id), ['c', 'a']);
+  assert.strictEqual(h.completions[0].ranked[0].id, 'c');
+  const empty = loadNative({ payload: { requestId: 'request-1', query: 'query', candidates: [] } });
+  assert.strictEqual(await empty.run(), false);
+  assert.strictEqual(empty.calls.length, 1, 'no second call is needed when semantic recall still has no candidate');
+
+  for (const invalid of [
+    null,
+    { ...expandedPayload, query: 'replaced query' },
+    { ...expandedPayload, requestId: 'other' },
+    { ...expandedPayload, candidates: [{ id: 'c' }, { id: 'c' }] },
+    { ...expandedPayload, candidates: Array.from({ length: 49 }, (_, i) => ({ id: String(i) })) },
+  ]) {
+    const rejected = loadNative({ queryParsed: { ranked: [], searchTerms: ['可数集'] }, expandedPayload: invalid });
+    assert.strictEqual(await rejected.run(), false);
+    assert.strictEqual(rejected.calls.length, 1, 'invalid expanded data must not be sent to the answer model');
+    assert.strictEqual(rejected.completions[0].success, false);
+    assert.strictEqual(rejected.env.KnowledgeBaseNetwork.activeAISearchRerankRequestId, '');
+  }
 }
 
 async function testNativeHideAndCatalogReceipts() {
@@ -373,8 +479,10 @@ async function testPrivateBoundedWebViewRunner() {
 
 (async () => {
   await testModelRestoreAndPrivacy();
+  await testLiteralPromptTransport();
   await testUserModelChangesSurvive();
   await testTimeoutAndCancel();
+  await testRecreatedControllerAndDelayedStartup();
   await testForeignResponseIsolation();
   await testConcurrentCallsAndBusyController();
   await testModelFailureBeforeDispatch();
@@ -382,6 +490,7 @@ async function testPrivateBoundedWebViewRunner() {
   await testHideReplacementDropsResult();
   await testNativePayloadAndLifecycle();
   await testNativeDuplicateAndCancel();
+  await testNativeSemanticExpansion();
   await testNativeHideAndCatalogReceipts();
   await testNativeViewDismissalClearsFrontendPending();
   await testPrivateBoundedWebViewRunner();

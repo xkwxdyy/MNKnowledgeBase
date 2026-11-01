@@ -151,9 +151,15 @@
         textMergeState.indices = draft.indices.slice();
         textMergeState.materials = cloneCommentMutationValue(draft.materials);
         textMergeState.separatorKind = draft.separatorKind || 'space';
+        textMergeState.lastAutoJoined = '';
         renderTextMergeMaterialList();
         setTextMergeSeparator(textMergeState.separatorKind);
-        if (dom.textMergeCustomSeparator) dom.textMergeCustomSeparator.value = draft.customSeparator || '';
+        if (dom.textMergeCustomSeparator) {
+          dom.textMergeCustomSeparator.value = draft.customSeparator || '';
+          if (draft.customSeparator && typeof handleTextMergeCustomSeparatorInput === 'function') {
+            handleTextMergeCustomSeparatorInput();
+          }
+        }
         if (dom.textMergeCookingText) dom.textMergeCookingText.value = draft.cookingText || '';
         showManagedModal(dom.mergeTextModal, { initialFocus: dom.textMergeCookingText });
         updateTextMergeConfirmState();
@@ -177,15 +183,21 @@
 
     function beginCommentMutation(action, params) {
       if (state.pendingMutations.size > 0) {
-        showToast('上一项操作仍在执行，请稍候');
         return null;
       }
       const requestId = `cm-${Date.now()}-${++commentMutationSequence}`;
       const record = {
         action,
         requestId,
+        noteId: String(state.noteId || ''),
+        baseRevision: state.revision,
+        focusSelector: document.activeElement && document.activeElement.matches('.quick-move-btn')
+          ? '.quick-move-btn[data-direction="' + document.activeElement.dataset.direction + '"]' : '.comment-drag-handle',
+        focusElement: document.activeElement,
         viewSnapshot: captureCommentViewState(),
         draft: captureCommentMutationDraft(),
+        collapsedFields: [...(state.collapsedFields || [])],
+        collapsedGroups: [...htmlMDGroupCollapsedIds],
       };
       state.pendingMutations.set(requestId, record);
       setCommentMutationPendingUI();
@@ -208,14 +220,28 @@
 
       state.pendingMutations.delete(requestId);
       setCommentMutationPendingUI();
+      if (record.noteId !== String(state.noteId || '')) return {accepted: false, reason: 'different-note', requestId};
       if (result.success === true) {
         applyDeferredCommentSnapshotIfReady();
+        if (Array.isArray(result.selectedIndices) && typeof applyCommentMoveReceipt === 'function') {
+          pendingCommentMoveReceipt = {...result, noteId: record.noteId, focusSelector: record.focusSelector, collapsedFields: record.collapsedFields, collapsedGroups: record.collapsedGroups, expanded: record.viewSnapshot.expanded};
+          applyCommentMoveReceipt();
+          if (record.focusElement && record.focusElement.isConnected && !record.focusElement.closest('.comment-card')) record.focusElement.focus({preventScroll: true});
+        }
         notifyCommentInteractionSettled();
         return { accepted: true, success: true, requestId };
       }
 
-      restoreSafeSelection(record.viewSnapshot);
       applyDeferredCommentSnapshotIfReady();
+      if (record.baseRevision === state.revision) {
+        restoreSafeSelection(record.viewSnapshot);
+      } else {
+        const fingerprints = buildCommentFingerprintIndex(state.comments);
+        replaceSelection((record.viewSnapshot.selected || []).flatMap(item => {
+          const matches = fingerprints.get(item.fingerprint) || [];
+          return matches.length === 1 ? matches : [];
+        }));
+      }
       restoreCommentMutationDraft(record.draft);
       updateUI();
       const message = result.stale === true
@@ -456,7 +482,6 @@
           replaceSelection(indices);
           updateUI();
 
-          showToast(indices.length === 0 ? '未检测到新内容' : `已选中 ${indices.length} 条新内容`);
         } catch (error) {
           debugLog(`[HTML Error] applyAutoNewSelection 失败: ${error.message}`);
           showToast('自动选择失败');

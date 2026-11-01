@@ -193,15 +193,41 @@
         [dom.batchDeleteConfirmBtn, confirmBatchDelete],
         [dom.confirmModalCancelBtn, () => closeConfirmModal({ invokeCancel: true })],
         [dom.confirmModalConfirmBtn, handleConfirmModalConfirm],
+        [dom.currentFieldChip, () => {
+          state.fieldMoveMode = false;
+          if (typeof refreshFieldMoveList === 'function') refreshFieldMoveList();
+          openCompactToolsPanel('fields');
+        }],
+        [dom.ctxMergeTextBtn, openTextMergeModal],
+        [dom.ctxMergeInlineBtn, openInlineMergeModal],
+        [dom.ctxConvertInlineBtn, convertSelectedLinksToInline],
+        [dom.ctxUpdateLinkBtn, handleUpdateLink],
+        [dom.mergeAutoPairBtn, autoPairInlineMergeMaterials],
+        [dom.mediaPreviewCloseBtn, () => { if (typeof closeMediaPreviewModal === 'function') closeMediaPreviewModal(); }],
+        [dom.mediaPreviewPrevBtn, () => { if (typeof stepMediaPreview === 'function') stepMediaPreview(-1); }],
+        [dom.mediaPreviewNextBtn, () => { if (typeof stepMediaPreview === 'function') stepMediaPreview(1); }],
+        [dom.mediaPreviewZoomBtn, () => { if (typeof toggleMediaPreviewZoom === 'function') toggleMediaPreviewZoom(); }],
+        [dom.mediaPreviewSelectBtn, () => { if (typeof toggleMediaPreviewCommentSelection === 'function') toggleMediaPreviewCommentSelection(); }],
+        [dom.mediaPreviewLocateBtn, () => { if (typeof locateMediaPreviewComment === 'function') locateMediaPreviewComment(); }],
+        [dom.mediaPreviewProofBtn, () => { if (typeof openMediaPreviewProofWorkbench === 'function') openMediaPreviewProofWorkbench(); }],
       ];
     }
 
+    const MODAL_TRIGGER_BUTTON_IDS = new Set([
+      'mergeInlineLinksBtn',
+      'mergeTextCommentsBtn',
+      'batchDeleteBtn',
+    ]);
+
     function bindCommentManagerClickActions() {
       getCommentManagerClickBindings().forEach(([node, handler]) => addClickHandler(node, handler));
+      addClickHandler(dom.mediaPreviewStage, (event) => {
+        if (!event || (event.target !== dom.mediaPreviewImg && event.target !== dom.mediaPreviewStage)) return;
+        if (typeof toggleMediaPreviewZoom === 'function') toggleMediaPreviewZoom();
+      });
       addClickHandler(dom.cancelMoveBtn, () => {
         if (state.moveMode) {
           exitMoveMode();
-          showToast('已取消移动');
         }
       });
       dom.compactToolTabs.forEach((button) => {
@@ -217,12 +243,20 @@
         panel.addEventListener('click', (event) => {
           const actionButton = event.target && event.target.closest ? event.target.closest('.tool-btn') : null;
           if (!actionButton || actionButton.disabled) return;
-          setTimeout(() => closeCompactToolsPanel({ restoreFocus: false }), 0);
+          if (MODAL_TRIGGER_BUTTON_IDS.has(actionButton.id)) return;
+          if (getVisibleManagedModals().length === 0) closeCompactToolsPanel({ restoreFocus: false });
         });
       });
     }
 
     function bindCommentManagerModalClosers() {
+      if (dom.mediaPreviewModal) {
+        dom.mediaPreviewModal.addEventListener('click', (event) => {
+          if (event.target === dom.mediaPreviewModal && typeof closeMediaPreviewModal === 'function') {
+            closeMediaPreviewModal();
+          }
+        });
+      }
       if (dom.editLinkModal) {
         dom.editLinkModal.addEventListener('click', (event) => {
           if (event.target === dom.editLinkModal) closeEditLinkModal();
@@ -293,6 +327,16 @@
       if (dom.batchDeleteTypeList) {
         dom.batchDeleteTypeList.addEventListener('change', updateBatchDeleteModalState);
       }
+      if (dom.mergeInlinePreviewDetails) {
+        dom.mergeInlinePreviewDetails.addEventListener('toggle', () => {
+          if (dom.mergeInlinePreviewDetails.open) updateMergeConfirmState();
+        });
+      }
+      if (dom.mergeTextPreviewDetails) {
+        dom.mergeTextPreviewDetails.addEventListener('toggle', () => {
+          if (dom.mergeTextPreviewDetails.open) updateTextMergeConfirmState();
+        });
+      }
     }
 
     function bindCommentManagerListListeners() {
@@ -302,6 +346,11 @@
       if (dom.commentsList) {
         dom.commentsList.addEventListener('click', handleCommentsListClick);
         dom.commentsList.addEventListener('dblclick', handleCommentsListDoubleClick);
+        dom.commentsList.addEventListener('keydown', handleCommentsListKeydown);
+        dom.commentsList.addEventListener('mouseover', syncCardInlineLinkHighlight);
+        dom.commentsList.addEventListener('focusin', syncCardInlineLinkHighlight);
+        dom.commentsList.addEventListener('mouseout', clearCardInlineLinkHighlights);
+        dom.commentsList.addEventListener('focusout', clearCardInlineLinkHighlights);
         dom.commentsList.addEventListener('change', handleCommentsListChange);
         dom.commentsList.addEventListener('load', handleCommentMediaLoad, true);
         dom.commentsList.addEventListener('error', handleCommentMediaError, true);

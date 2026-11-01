@@ -18,6 +18,7 @@ JSB.newAddon = function(mainPath){
     runtimeRoot.global = runtimeRoot
   }
   JSB.require('KnowledgeBaseHandwritingDecoder');
+  JSB.require('KnowledgeBaseHandwritingPreview');
   JSB.require('KnowledgeBaseHandwritingOCR');
   JSB.require('KnowledgeBaseDefinitionConcept');
   JSB.require('KnowledgeBaseOCRPostprocess');
@@ -30,6 +31,7 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseTitleRename');
   KnowledgeBaseResearchCore.trace('addon.loaded')
   JSB.require('toolbarUsageExport');
+  JSB.require('KnowledgeBaseCommentMove');
   JSB.require('knowledgebaseWebController');
 
   const ROOT_NOTE_IDS = {
@@ -55,7 +57,7 @@ JSB.newAddon = function(mainPath){
 
   const resolveAvailableNote = function(noteOrId) {
     if (!noteOrId) return null
-    const candidate = typeof noteOrId === 'string' ? MNNote.new(noteOrId) : noteOrId
+    const candidate = typeof noteOrId === 'string' ? MNNote.new(noteOrId, false) : noteOrId
     if (!candidate) return null
     const nativeNote = getNativeNote(candidate)
     if (!nativeNote) return null
@@ -207,16 +209,9 @@ JSB.newAddon = function(mainPath){
      * 
      * 注意：此时可能还没有笔记本或文档打开
      */
-    onKBTitleRenameNativeSelection: function(sender) { KnowledgeBaseTitleRename.observe(self, sender, 'native.selection') },
-    onKBTitleRenameTemplateChanged: function(sender) { KnowledgeBaseTitleRename.observe(self, sender, 'template.changed') },
-    onKBTitleRenameDiagnostic: function() { try { KnowledgeBaseTitleRename.showDiagnostic(self) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) } },
     controllerWillLayoutSubviews: function(controller) {
       KnowledgeBaseMergeHistory.schedule()
-      KnowledgeBaseTitleRename.observe(self, controller, 'layout')
     },
-    onKBTitleRenameSelection: function(sender) { try { KnowledgeBaseTitleRename.bind(self, sender) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) } },
-    onKBTitleRenameClosed: function(sender) { try { KnowledgeBaseTitleRename.closed(self, sender) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) } },
-    onKBTitleRenameSwipe: function(gesture) { try { KnowledgeBaseTitleRename.swipe(self, gesture) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) } },
     sceneWillConnect: function() {
       try { KnowledgeBaseTitleRename.connect(self) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) }
       var researchInitStage = 'observer.register'
@@ -757,10 +752,11 @@ JSB.newAddon = function(mainPath){
     },
 
     openCommentManager: async function() {
+      const instance = self
       try {
         await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(
-          self,
-          () => MNKnowledgeBaseClass.prototype.openCommentManager.call(self)
+          instance,
+          () => MNKnowledgeBaseClass.prototype.openCommentManager.call(instance)
         )
       } catch (error) {
         KnowledgeBaseUtils.addErrorLog(error, "openCommentManager.selector")
@@ -1856,6 +1852,7 @@ JSB.newAddon = function(mainPath){
      * marginnote4app://addon/mnknowledgebase?action=openSearchWebViewWithText&text=keyword
      */
     onAddonBroadcast: async function (sender) {
+      const commentManagerInstance = self
       try {
         // 只在当前窗口响应
         if (self.window !== MNUtil.currentWindow) return;
@@ -1867,6 +1864,12 @@ JSB.newAddon = function(mainPath){
         if (addon === "mnknowledgebase") {
           let action = config.params.action
           switch (action) {
+            case 'batchRegexRenameTitles': {
+              const rawIds = config.params.noteIds
+              const noteIds = typeof rawIds === 'string' ? JSON.parse(rawIds) : rawIds
+              KnowledgeBaseTitleRename.request(self, sender, noteIds)
+              break;
+            }
             case 'toolbarUsageReceipt':
               KBToolbarUsage.receive(config.params)
               break;
@@ -1904,7 +1907,7 @@ JSB.newAddon = function(mainPath){
               break;
             }
             case "openCommentManager":
-              await self.openCommentManager()
+              await MNKnowledgeBaseClass.prototype.openCommentManager.call(commentManagerInstance)
               break;
             case "exportSubtreeContext": {
               const format = config.params.format || "markdown"
@@ -3290,7 +3293,6 @@ JSB.newAddon = function(mainPath){
       this.indentedTableItem('🧭 问题研究工作台', 'openQuestionResearchWorkbench:'),
       this.menuSeparator(),
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
-      this.indentedTableItem('🧪 左滑重命名诊断', 'onKBTitleRenameDiagnostic:'),
     ]
   }
 
@@ -8581,14 +8583,14 @@ JSB.newAddon = function(mainPath){
         reason: 'refreshSearchCardIndex.noteMissing',
         indexSource: resolvedIndexSource,
       })
-      if (showErrorHUD) {
-        MNUtil.showHUD('❌ 未找到卡片，已从索引移除')
-      }
+      const removed = !!(removeResult && removeResult.success)
+      const errorMessage = removed ? '' : (removeResult?.error || '移除失效卡片索引失败')
+      if (!removed && showErrorHUD) MNUtil.showHUD(errorMessage)
       return {
-        success: !!(removeResult && removeResult.success),
-        error: '未找到卡片',
+        success: removed,
+        error: errorMessage,
         id: rawId,
-        removedIds: removeResult?.removedIds || [rawId],
+        removedIds: removed ? (removeResult.removedIds || [rawId]) : [],
         source: removeResult?.source || 'persist-only',
       }
     }
@@ -8908,6 +8910,13 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype._loadSearchDataToWebView = async function(options = {}) {
+    const {
+      showSuccessHUD = true,
+      showErrorHUD = true,
+      refreshRequestId = '',
+      pruneUnavailableCards = false,
+    } = options || {}
+
     try {
       const startupPerfStart = Date.now()
       let startupPerfLast = startupPerfStart
@@ -8926,13 +8935,6 @@ JSB.newAddon = function(mainPath){
         }
       }
 
-      const {
-        showSuccessHUD = true,
-        showErrorHUD = true,
-        refreshRequestId = '',
-        pruneUnavailableCards = false,
-      } = options || {}
-
       logStartupPerf('loadSearchDataToWebView(start)', {
         refreshRequestId,
         showSuccessHUD,
@@ -8944,6 +8946,7 @@ JSB.newAddon = function(mainPath){
         length: cacheKey ? cacheKey.length : 0,
       })
       if (
+        pruneUnavailableCards !== true &&
         this._webViewSearchDataCache &&
         this._webViewSearchDataCache.key === cacheKey &&
         this._webViewSearchDataCache.fullIndexData
@@ -8989,7 +8992,7 @@ JSB.newAddon = function(mainPath){
         }
       }
 
-      const persistentIndexData = this.readPersistentWebViewSearchDataCache(cacheKey)
+      const persistentIndexData = pruneUnavailableCards === true ? null : this.readPersistentWebViewSearchDataCache(cacheKey)
       logStartupPerf('persistent cache read', {
         hit: !!persistentIndexData,
         totalCards: persistentIndexData?.metadata?.totalCards || persistentIndexData?.cards?.length || 0,
@@ -10150,7 +10153,7 @@ JSB.newAddon = function(mainPath){
     const normalizedHash = mediaHash == null ? "" : String(mediaHash).trim()
     if (!normalizedHash) return ""
 
-    const cache = self._commentManagerMediaCache || (self._commentManagerMediaCache = new Map())
+    const cache = this._commentManagerMediaCache || (this._commentManagerMediaCache = new Map())
     if (cache.has(normalizedHash)) {
       const cached = cache.get(normalizedHash)
       cache.delete(normalizedHash)
@@ -10160,7 +10163,9 @@ JSB.newAddon = function(mainPath){
 
     const imageData = MNUtil.getMediaByHash(normalizedHash)
     if (!imageData) return ""
-    const encoded = imageData.base64Encoding()
+    const encoded = typeof imageData.base64Encoding === "function"
+      ? imageData.base64Encoding()
+      : imageData.base64Encoding
     const base64 = encoded == null ? "" : String(encoded)
     if (!base64) return ""
 
@@ -10184,30 +10189,9 @@ JSB.newAddon = function(mainPath){
   MNKnowledgeBaseClass.prototype.getCommentManagerDrawingPreview = function(drawingHash) {
     const normalizedHash = drawingHash == null ? "" : String(drawingHash).trim()
     if (!normalizedHash) return { dataURI: "", error: "", pending: false }
-
-    const cache = self._commentManagerDrawingPreviewCache ||
-      (self._commentManagerDrawingPreviewCache = new Map())
-    if (cache.has(normalizedHash)) {
-      const cached = cache.get(normalizedHash)
-      cache.delete(normalizedHash)
-      cache.set(normalizedHash, cached)
-      return cached
-    }
-
-    let result
     try {
-      if (typeof KnowledgeBaseHandwritingOCR === "undefined" ||
-        !KnowledgeBaseHandwritingOCR ||
-        typeof KnowledgeBaseHandwritingOCR.renderDrawingDataURI !== "function") {
-        throw new Error("手写预览模块未加载")
-      }
-      const drawingBase64 = this.getCommentManagerMediaBase64(normalizedHash)
-      if (!drawingBase64) {
-        result = { dataURI: "", error: "", pending: true }
-        return result
-      }
-      const rendered = KnowledgeBaseHandwritingOCR.renderDrawingDataURI(drawingBase64)
-      result = {
+      const rendered = KnowledgeBaseHandwritingPreview.renderMediaDataURI(normalizedHash)
+      return {
         dataURI: rendered && rendered.dataURI ? String(rendered.dataURI) : "",
         approximate: !!(rendered && rendered.approximate),
         previewOnly: !!(rendered && rendered.previewOnly),
@@ -10217,33 +10201,13 @@ JSB.newAddon = function(mainPath){
       }
     } catch (error) {
       const message = error && error.message ? String(error.message) : String(error || "unknown")
-      result = { dataURI: "", error: message, pending: false }
+      const code = error && error.code ? String(error.code) : ""
+      const pending = code === "drawing-media-missing" || code === "drawing-base64-missing"
       KnowledgeBaseUtils.log("手写预览生成失败", "getCommentManagerDrawingPreview", {
-        drawingHash: normalizedHash,
-        code: error && error.code ? String(error.code) : "",
-        error: message,
+        drawingHash: normalizedHash, code, error: message, pending,
       }, "ERROR")
+      return { dataURI: "", error: pending ? "" : message, pending }
     }
-
-    if (result.dataURI) {
-      cache.set(normalizedHash, result)
-      const maxCacheEntries = 24
-      const maxCacheCharacters = 24 * 1024 * 1024
-      let totalCharacters = 0
-      cache.forEach(value => {
-        totalCharacters += value && value.dataURI ? String(value.dataURI).length : 0
-      })
-      while (cache.size > maxCacheEntries || totalCharacters > maxCacheCharacters) {
-        const oldestKey = cache.keys().next().value
-        if (oldestKey === undefined) break
-        const oldestValue = cache.get(oldestKey)
-        totalCharacters -= oldestValue && oldestValue.dataURI
-          ? String(oldestValue.dataURI).length
-          : 0
-        cache.delete(oldestKey)
-      }
-    }
-    return result
   }
 
   MNKnowledgeBaseClass.prototype.prepareCommentDataForManager = function(note, options = {}) {
@@ -10469,17 +10433,7 @@ JSB.newAddon = function(mainPath){
                   });
                 }
               }
-              if (rawComment.drawing) {
-                const drawingHash = String(rawComment.drawing)
-                const drawingPreview = this.getCommentManagerDrawingPreview(drawingHash)
-                commentData.drawingHash = drawingHash
-                commentData.drawingPreviewDataURI = drawingPreview.dataURI
-                commentData.drawingPreviewError = drawingPreview.error
-                commentData.drawingPreviewPending = drawingPreview.pending === true
-                commentData.drawingPreviewApproximate = drawingPreview.approximate === true
-                commentData.drawingPreviewOnly = drawingPreview.previewOnly === true
-                commentData.drawingPreviewDiagnostics = drawingPreview.diagnostics || []
-              }
+
               break;
 
             case "HtmlNote":
@@ -10510,17 +10464,7 @@ JSB.newAddon = function(mainPath){
                 }
               }
 
-              if (rawComment.q_hpic && rawComment.q_hpic.drawing) {
-                const drawingHash = String(rawComment.q_hpic.drawing)
-                const drawingPreview = this.getCommentManagerDrawingPreview(drawingHash)
-                commentData.drawingHash = drawingHash
-                commentData.drawingPreviewDataURI = drawingPreview.dataURI
-                commentData.drawingPreviewError = drawingPreview.error
-                commentData.drawingPreviewPending = drawingPreview.pending === true
-                commentData.drawingPreviewApproximate = drawingPreview.approximate === true
-                commentData.drawingPreviewOnly = drawingPreview.previewOnly === true
-                commentData.drawingPreviewDiagnostics = drawingPreview.diagnostics || []
-              }
+
 
               // 存储 textFirst 标志（用于判断优先显示文本还是图片）
               commentData.textFirst = note.textFirst;
@@ -10556,6 +10500,23 @@ JSB.newAddon = function(mainPath){
           });
         }
 
+        // Match MN Comment Manager: inspect raw and wrapped comments independently of type.
+        const drawingHash = [
+          rawComment && rawComment.drawing,
+          rawComment && rawComment.q_hpic && rawComment.q_hpic.drawing,
+          mnComment && mnComment.detail && mnComment.detail.drawing,
+          mnComment && mnComment.detail && mnComment.detail.q_hpic && mnComment.detail.q_hpic.drawing,
+        ].filter(Boolean)[0]
+        if (drawingHash) {
+          const preview = this.getCommentManagerDrawingPreview(drawingHash)
+          commentData.drawingHash = String(drawingHash)
+          commentData.drawingPreviewDataURI = preview.dataURI
+          commentData.drawingPreviewError = preview.error
+          commentData.drawingPreviewPending = preview.pending === true
+          commentData.drawingPreviewApproximate = preview.approximate === true
+          commentData.drawingPreviewOnly = preview.previewOnly === true
+          commentData.drawingPreviewDiagnostics = preview.diagnostics || []
+        }
         commentsData.push(commentData);
       });
 
@@ -10603,16 +10564,16 @@ JSB.newAddon = function(mainPath){
         uiContext: {
           selectionText: selection && selection.text ? String(selection.text) : "",
           selectionSource: selection && selection.source ? String(selection.source) : "",
-          preferredCommentIndex: typeof self.currentHtmlMDStudioFocusIndex === 'number'
-            ? self.currentHtmlMDStudioFocusIndex
-            : (typeof self.currentCommentManagerFocusIndex === 'number'
-              ? self.currentCommentManagerFocusIndex
+          preferredCommentIndex: typeof this.currentHtmlMDStudioFocusIndex === 'number'
+            ? this.currentHtmlMDStudioFocusIndex
+            : (typeof this.currentCommentManagerFocusIndex === 'number'
+              ? this.currentCommentManagerFocusIndex
               : -1),
         },
       };
 
-      self.currentHtmlMDStudioFocusIndex = null;
-      self.currentCommentManagerFocusIndex = null;
+      this.currentHtmlMDStudioFocusIndex = null;
+      this.currentCommentManagerFocusIndex = null;
 
       KnowledgeBaseUtils.log("评论数据准备完成", "prepareCommentDataForManager", {
         noteId: note.noteId,
@@ -10646,92 +10607,39 @@ JSB.newAddon = function(mainPath){
    * this.openCommentManager();  // 使用当前焦点卡片
    */
   MNKnowledgeBaseClass.prototype.openCommentManager = async function(note) {
+    const openSequence = this._commentOpenSequence = Number(this._commentOpenSequence || 0) + 1
+    let controller
     try {
-      KnowledgeBaseUtils.log("开始", "openCommentManager")
-
-      // 1. 获取目标卡片（参数或当前焦点卡片）
-      const targetNote = note || MNNote.getFocusNote()
-      if (!targetNote) {
-        MNUtil.showHUD("请先选中一张卡片")
-        KnowledgeBaseUtils.log("未找到目标卡片", "openCommentManager")
-        return
+      let targetNote = note || MNNote.getFocusNote()
+      if (!targetNote && typeof MNNote.getFocusNotes === 'function') {
+        const selected = MNNote.getFocusNotes()
+        if (Array.isArray(selected) && selected.length === 1) targetNote = selected[0]
       }
-
-      KnowledgeBaseUtils.log("目标卡片: " + targetNote.noteTitle, "openCommentManager")
-
-      // 2. 确保控制器已初始化
+      if (!targetNote) { MNUtil.showHUD("请先选中一张卡片"); return }
       KnowledgeBaseUtils.checkCommentWebViewController()
-      const controller = KnowledgeBaseUtils.commentWebViewController
+      controller = KnowledgeBaseUtils.commentWebViewController
       if (typeof controller.canReplaceCommentSurface === 'function' &&
-        !(await controller.canReplaceCommentSurface())) {
-        MNUtil.showHUD('问题研究工作台有未保存草稿，已阻止切换面板')
-        return
-      }
-      self.currentManagedNote = targetNote
-      KnowledgeBaseUtils.log("已保存 currentManagedNote", "openCommentManager")
-
-      KnowledgeBaseUtils.log("控制器状态", "openCommentManager", {
-        hidden: controller.view.hidden,
-        onAnimate: controller.onAnimate,
-        currentHTMLType: controller.currentHTMLType
-      })
-
-      // 4. 检查是否需要重新加载 HTML
-      const needReload = controller.currentHTMLType !== 'comment-manager' || !controller.webViewLoaded
-      KnowledgeBaseUtils.log("HTML类型检查", "openCommentManager", {
-        currentHTMLType: controller.currentHTMLType,
-        webViewLoaded: controller.webViewLoaded,
-        needReload: needReload
-      })
-
-      // 5. 如果正在动画中，等待动画完成后重新调用
-      if (controller.onAnimate) {
-        KnowledgeBaseUtils.log("正在动画中，延迟 0.5s 后重试", "openCommentManager")
-        await MNUtil.delay(0.5)
-        return this.openCommentManager(targetNote)
-      }
-
-      // 6. 如果 HTML 已正确加载，直接显示窗口并加载数据
-      if (!needReload) {
-        KnowledgeBaseUtils.log("【优化分支】comment-manager.html 已加载，直接显示窗口", "openCommentManager")
-        await controller.show()
-        await controller.loadCommentData(targetNote.noteId, {
-          reason: "open-reuse",
-        })
-        KnowledgeBaseUtils.log("数据已刷新", "openCommentManager")
-        return
-      }
-
-      // 7. 需要重新加载 HTML
-      KnowledgeBaseUtils.log("【加载分支】需要重新加载 HTML", "openCommentManager")
-      MNUtil.showHUD("正在加载评论管理器，请稍候...")
-      controller.loadCommentManagerHTML()
-      KnowledgeBaseUtils.log("loadCommentManagerHTML 调用完成", "openCommentManager")
-
-      // 8. 显示窗口
+        !(await controller.canReplaceCommentSurface())) return
+      this.currentManagedNote = targetNote
+      // A stale animation flag must not create unbounded recursive opens.
+      for (let attempt = 0; controller.onAnimate && attempt < 20; attempt += 1) await MNUtil.delay(0.1)
+      if (openSequence !== this._commentOpenSequence) return
+      controller.clearCommentRefreshCoordinator()
+      controller.onAnimate = false
+      controller.miniMode = false
+      controller.setAllButton(false)
+      if (controller.currentHTMLType !== 'comment-manager') controller.loadCommentManagerHTML()
       await controller.show()
-      KnowledgeBaseUtils.log("窗口显示完成", "openCommentManager")
-
-      // 9. 等待 WebView 真正加载完成后再注入数据，避免首次打开注入过早
-      const maxWait = 2.5
-      const step = 0.1
-      let waited = 0
-      while (!controller.webViewLoaded && waited < maxWait) {
-        await MNUtil.delay(step)
-        waited += step
-      }
-      await controller.loadCommentData(targetNote.noteId, {
-        reason: "open-first-load",
-      })
-      KnowledgeBaseUtils.log("数据已发送到 HTML 端", "openCommentManager", {
-        webViewLoaded: controller.webViewLoaded,
-        waited: waited
-      })
-
+      await controller.ensureCommentManagerReady()
+      if (openSequence !== this._commentOpenSequence) return
+      const result = await controller.loadCommentData(targetNote.noteId, { reason: 'open', force: true })
+      if (openSequence !== this._commentOpenSequence) return
+      if (!result || result.success !== true) throw new Error('评论数据未能载入')
     } catch (error) {
-      KnowledgeBaseUtils.log("发生异常: " + error.message, "openCommentManager")
+      if (openSequence !== this._commentOpenSequence) return
+      if (controller && controller.currentHTMLType === 'comment-manager') controller.dismissUnresponsiveCommentManager()
+      KnowledgeBaseUtils.log(String(error), 'openCommentManager', undefined, 'ERROR')
       MNUtil.showHUD("打开评论管理器失败：" + error.message)
-      KnowledgeBaseUtils.addErrorLog(error, "openCommentManager")
     }
   }
 

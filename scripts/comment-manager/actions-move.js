@@ -39,7 +39,8 @@
 	      uiSnapshot.actionButtonsDisabled = true;
 	      dom.cancelMoveBtn.style.display = '';
 
-	      showToast('请点击要移动到的位置');
+      closeCompactToolsPanel({restoreFocus: false});
+      updateUI();
 	    }
 
 	    function exitMoveMode() {
@@ -204,12 +205,11 @@
 	        exitMoveMode();
 	      }
 
-	      const submitted = Bridge.moveComments(noteId, block.indices, resolved.targetIndex);
+	      const submitted = submitCommentMove(block.indices, resolved.targetIndex);
 	      if (!submitted) return false;
-	      const directionLabel = moveDirection === 'up' ? '上移' : '下移';
-	      const stepLabel = resolved.moved > 1 ? `${resolved.moved} 位` : '一位';
-	      showToast(`正在将 ${block.indices.length} 条评论${directionLabel}${stepLabel}...`);
-	      clearSelection();
+
+
+
 	      return true;
 	    }
 
@@ -281,10 +281,9 @@
 	        exitMoveMode();
 	      }
 
-	      const submitted = Bridge.moveComments(noteId, [normalizedIndex], target.targetIndex);
+	      const submitted = submitCommentMove([normalizedIndex], target.targetIndex);
 	      if (!submitted) return false;
-	      showToast(`正在${moveDirection === 'up' ? '上移' : '下移'}评论 #${normalizedIndex}...`);
-	      clearSelection();
+
 	    }
 
     function quickMoveSingleCommentToEdge(commentIndex, direction) {
@@ -319,16 +318,19 @@
       }
 
       const targetIndex = moveDirection === 'up' ? 0 : getAppendTargetIndex();
-      const submitted = Bridge.moveComments(noteId, [normalizedIndex], targetIndex);
+      const submitted = submitCommentMove([normalizedIndex], targetIndex);
       if (!submitted) return false;
-      showToast(`正在${moveDirection === 'up' ? '置顶' : '置底'}评论 #${normalizedIndex}...`);
-      clearSelection();
+
       return true;
     }
 
     function closeTopLayerOnEscape() {
       if (dom.confirmModal && dom.confirmModal.classList.contains('show')) {
         closeConfirmModal({ invokeCancel: true });
+        return true;
+      }
+      if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList.contains('show')) {
+        if (typeof closeMediaPreviewModal === 'function') closeMediaPreviewModal();
         return true;
       }
       if (dom.editLinkModal && dom.editLinkModal.classList.contains('show')) {
@@ -352,12 +354,12 @@
       }
       if (state.moveMode) {
         exitMoveMode();
-        showToast('已取消移动');
+
         return true;
       }
       if (state.selectionMode === 'range' && dom.rangeSelectHint && dom.rangeSelectHint.classList.contains('show')) {
         cancelRangeSelect();
-        showToast('已取消范围选择');
+
         return true;
       }
       return false;
@@ -365,6 +367,7 @@
 
     function shouldIgnoreGlobalHotkeys(event) {
       if (!event) return true;
+      if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList.contains('show')) return true;
       if (dom.editLinkModal && dom.editLinkModal.classList.contains('show')) return true;
       if (dom.mergeInlineModal && dom.mergeInlineModal.classList.contains('show')) return true;
       if (dom.mergeTextModal && dom.mergeTextModal.classList.contains('show')) return true;
@@ -393,6 +396,25 @@
         return;
       }
 
+      if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList && dom.mediaPreviewModal.classList.contains('show')) {
+        if (typeof handleMediaPreviewKeydown === 'function' && handleMediaPreviewKeydown(event)) {
+          return;
+        }
+      }
+
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+        && String(event.key || '').toLowerCase() === 'f'
+        && (typeof openOrFocusCommentSearch === 'function' || typeof toggleOrFocusCommentSearch === 'function')
+        && (typeof getVisibleManagedModals !== 'function' || getVisibleManagedModals().length === 0)) {
+        event.preventDefault();
+        if (typeof openOrFocusCommentSearch === 'function') {
+          openOrFocusCommentSearch();
+        } else {
+          toggleOrFocusCommentSearch();
+        }
+        return;
+      }
+
       if (shouldIgnoreGlobalHotkeys(event)) return;
 
       const isAltMove = event.altKey && !event.metaKey && !event.ctrlKey;
@@ -411,35 +433,32 @@
     }
 
 	    function performMoveToIndex(targetIndex, options = {}) {
-	      const { hint = '', exitMoveModeAfter = false } = options;
+	      const { exitMoveModeAfter = false } = options;
 	      const sorted = requireSelectedIndices(state.selectedIndices);
 	      if (!sorted) return false;
 	      const noteId = requireNoteId();
 	      if (!noteId) return false;
 
 	      Bridge.logToNative && Bridge.logToNative(`[HTML] moveComments -> ${sorted} -> ${targetIndex}`);
-	      const submitted = Bridge.moveComments(noteId, sorted, targetIndex);
+	      const submitted = submitCommentMove(sorted, targetIndex);
 	      if (!submitted) return false;
-	      showToast(`正在移动 ${sorted.length} 条评论...${hint ? ' ' + hint : ''}`);
 
 	      if (exitMoveModeAfter) {
 	        exitMoveMode();
 	      }
-	      clearSelection();
+
 	      return true;
 	    }
 
 	    function performMoveToField(fieldName, toBottom, options = {}) {
-	      const { hint = '' } = options;
-	      const sorted = requireSelectedIndices(state.selectedIndices);
+		      const sorted = requireSelectedIndices(state.selectedIndices);
 	      if (!sorted) return false;
 	      const noteId = requireNoteId();
 	      if (!noteId) return false;
 
 	      const submitted = Bridge.moveCommentsToField(noteId, sorted, fieldName, !!toBottom);
 	      if (!submitted) return false;
-	      showToast(`正在移动 ${sorted.length} 条评论...${hint ? ' ' + hint : ''}`);
-	      clearSelection();
+
 	      return true;
 	    }
 
@@ -638,11 +657,37 @@
       insertPoint.className = 'insert-point show';
       insertPoint.dataset.targetIndex = targetIndex;
 
+      if (
+        typeof KnowledgeBaseCommentMove !== 'undefined'
+        && KnowledgeBaseCommentMove
+        && typeof KnowledgeBaseCommentMove.plan === 'function'
+        && state.selectedIndices
+        && state.selectedIndices.size > 0
+        && Array.isArray(state.comments)
+        && state.comments.length > 0
+        && state.selectedIndices.size < state.comments.length
+      ) {
+        try {
+          const plan = KnowledgeBaseCommentMove.plan(
+            state.comments.length,
+            Array.from(state.selectedIndices),
+            targetIndex,
+          );
+          if (!plan.changed) {
+            insertPoint.classList.add('is-noop');
+            insertPoint.setAttribute('aria-hidden', 'true');
+          }
+        } catch (_) {
+          // Ignore invalid target indices during speculative planning
+        }
+      }
+
       const positionHint = position ? ` (${position})` : '';
       const fieldHint = fieldName !== '摘录' ? `「${fieldName}」区${positionHint}` : positionHint;
 
       insertPoint.innerHTML = `
-        <div class="insert-line">━━━ 移到这里 ━━━</div>
+        <div class="insert-line">移到这里</div>
+        <div class="insert-context">${escapeHtml(describeCommentLanding(targetIndex))}</div>
         <div class="field-hint">${escapeHtml(fieldHint)}</div>
       `;
 

@@ -77,7 +77,6 @@
       if (!submitted) return false;
 
       // 显示操作提示
-      showToast(`正在提取 ${sorted.length} 条评论...`);
 
       // 清空选择
       clearSelection();
@@ -130,16 +129,6 @@
       return false;
     }
 
-    function showDeleteProgressToast(totalCount, linkIndices, normalIndices) {
-      if (linkIndices.length > 0 && normalIndices.length > 0) {
-        showToast(`正在删除 ${totalCount} 条评论（${linkIndices.length} 条双向删除，${normalIndices.length} 条普通删除）...`);
-      } else if (linkIndices.length > 0) {
-        showToast(`正在双向删除 ${linkIndices.length} 条链接评论...`);
-      } else {
-        showToast(`正在删除 ${normalIndices.length} 条评论...`);
-      }
-    }
-
     function confirmDelete(indices) {
       const sorted = getUniqueSortedIndices(indices);
       if (sorted.length === 0) {
@@ -155,7 +144,6 @@
       logDeleteClassification(linkIndices, normalIndices);
       const submitted = performDeleteByClassification(noteId, sorted, linkIndices, normalIndices);
       if (!submitted) return false;
-      showDeleteProgressToast(sorted.length, linkIndices, normalIndices);
       clearSelection();
       return true;
     }
@@ -178,7 +166,6 @@
 		      if (!submitted) return false;
 
 	      // 显示操作提示
-	      showToast(`正在删除 ${sorted.length} 条评论（普通删除，不删除反向链接）...`);
 
       // 清空选择
 	      clearSelection();
@@ -228,7 +215,6 @@
       if (!submitted) return false;
 
       // 显示操作提示
-      showToast('正在更新链接...');
 
       // 清空选择
       clearSelection();
@@ -252,7 +238,6 @@
       const submitted = Bridge.updateCommentLink(noteId, [normalizedCommentIndex], normalizedLinkIndex);
       if (!submitted) return false;
 
-      showToast('正在更新链接...');
       return true;
     }
 
@@ -273,7 +258,6 @@
       const submitted = Bridge.replacePlaceholderLink(noteId, [normalizedCommentIndex], normalizedLinkIndex);
       if (!submitted) return false;
 
-      showToast('正在核对占位卡片...');
       return true;
     }
 

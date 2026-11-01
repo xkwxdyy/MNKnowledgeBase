@@ -183,6 +183,29 @@ try {
     if (width === 375 || width === 1280) await page.screenshot({ path: path.join(output, `ai-search-${width}.png`), fullPage: true });
   }
   checks.push('AI results and controls fit 320/375/768/1280 px; desktop/mobile screenshots saved');
+
+  await page.evaluate(() => {
+    deactivateAICardSearch();
+    setCardsForDataset('knowledge', [
+      { id: 'semantic-answer', title: '可数集的可数并仍可数', type: '命题', indexSource: 'main' },
+      { id: 'semantic-other-source', title: '可数集的可数并仍可数', type: '命题', indexSource: 'intermediate' },
+    ]);
+    state.searchSources = ['main'];
+  });
+  await page.waitForFunction(() => !state.isFilteringResults);
+  requestId = await startSearch('把每项都可以编号的集合依次合在一起，所得元素仍能排成序列吗？');
+  const expansion = await page.evaluate((id) => {
+    const initial = takeAICardSearchRerankPayload(id);
+    const expanded = expandAICardSearchRerankPayload(id, ['可数集', '可数并']);
+    return { initialIds: initial.candidates.map(c => c.id), expandedIds: expanded.candidates.map(c => c.id) };
+  }, requestId);
+  assert.deepEqual(expansion.initialIds, []);
+  assert.deepEqual(expansion.expandedIds, ['semantic-answer']);
+  await page.evaluate((id) => completeAICardSearchRerank({ requestId: id, success: true, ranked: [{ id: 'semantic-answer', relevance: 99 }] }), requestId);
+  await page.waitForFunction(() => !state.aiCardSearch.loading);
+  assert.equal(await page.evaluate(() => state.aiCardSearch.modelReranked), true);
+  assert.deepEqual(await page.evaluate(() => state.filteredCards.map(c => c.id)), ['semantic-answer']);
+  checks.push('empty local recall expands from model terms; source filtering and final candidate identity remain enforced');
   assert.deepEqual(errors, []);
   const result = { checks, pageErrors: errors, runtime: 'Chromium + simulated Native transport; no live MNAI service or device calls' };
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(result, null, 2));

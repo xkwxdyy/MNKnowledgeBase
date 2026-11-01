@@ -18,6 +18,7 @@
       indices: [],
       materials: [],
       separatorKind: 'space',
+      lastAutoJoined: '',
     };
 
     function getTextMergeCommentByIndex(index) {
@@ -88,6 +89,7 @@
           <div class="merge-material-meta">
             <span>#${escapeHtml(String(material.index))}</span>
             <span>${escapeHtml(material.label)}</span>
+            <span class="merge-material-used-tag" hidden>已用</span>
           </div>
           <div class="merge-material-content">${escapeHtml(material.text)}</div>
         </button>
@@ -102,20 +104,64 @@
       return TEXT_MERGE_SEPARATOR_MAP[textMergeState.separatorKind] || ' ';
     }
 
+    function syncTextMergeMaterialsAndPreview(cookingValue) {
+      if (dom.textMergeMaterialList && dom.textMergeMaterialList.querySelectorAll) {
+        const buttons = dom.textMergeMaterialList.querySelectorAll('.merge-material');
+        buttons.forEach((button) => {
+          const idx = parseInt(button.dataset.textMaterialIndex, 10);
+          const material = Number.isNaN(idx) ? null : textMergeState.materials[idx];
+          const rawText = material ? String(material.text || '').trim() : '';
+          const used = rawText.length > 0 && Boolean(cookingValue && cookingValue.includes(rawText));
+          button.classList.toggle('is-used', used);
+          const tag = button.querySelector('.merge-material-used-tag');
+          if (tag) tag.hidden = !used;
+        });
+      }
+      if (dom.mergeTextPreviewBody) {
+        const trimmed = String(cookingValue || '').trim();
+        if (!trimmed) {
+          dom.mergeTextPreviewBody.textContent = '暂无内容';
+        } else if (typeof renderMarkdownPreview === 'function') {
+          dom.mergeTextPreviewBody.innerHTML = renderMarkdownPreview(trimmed);
+        } else {
+          dom.mergeTextPreviewBody.textContent = trimmed;
+        }
+      }
+    }
+
+    function syncAutoJoinedTextOnSeparatorChange() {
+      if (!dom.textMergeCookingText) return;
+      const current = dom.textMergeCookingText.value || '';
+      if (
+        current.length > 0
+        && textMergeState.lastAutoJoined
+        && current === textMergeState.lastAutoJoined
+      ) {
+        const nextJoined = buildTextMergeJoinedText();
+        dom.textMergeCookingText.value = nextJoined;
+        textMergeState.lastAutoJoined = nextJoined;
+        updateTextMergeConfirmState();
+      }
+    }
+
     function setTextMergeSeparator(kind) {
       if (!TEXT_MERGE_SEPARATOR_MAP[kind]) return;
       textMergeState.separatorKind = kind;
       if (dom.textMergeCustomSeparator) dom.textMergeCustomSeparator.value = '';
-      if (!dom.textMergeSeparatorGroup) return;
-      Array.from(dom.textMergeSeparatorGroup.querySelectorAll('.text-merge-separator')).forEach((button) => {
-        button.classList.toggle('active', button.dataset.separatorKind === kind);
-      });
+      if (dom.textMergeSeparatorGroup) {
+        Array.from(dom.textMergeSeparatorGroup.querySelectorAll('.text-merge-separator')).forEach((button) => {
+          button.classList.toggle('active', button.dataset.separatorKind === kind);
+        });
+      }
+      syncAutoJoinedTextOnSeparatorChange();
     }
 
     function updateTextMergeConfirmState() {
       if (!dom.mergeTextConfirmBtn || !dom.textMergeCookingText) return;
-      dom.mergeTextConfirmBtn.disabled = dom.textMergeCookingText.value.trim().length === 0
+      const cookingValue = dom.textMergeCookingText.value || '';
+      dom.mergeTextConfirmBtn.disabled = cookingValue.trim().length === 0
         || textMergeState.indices.length < 2;
+      syncTextMergeMaterialsAndPreview(cookingValue);
     }
 
     function buildTextMergeJoinedText() {
@@ -144,13 +190,18 @@
         showToast('没有可载入的文本');
         return;
       }
+      const startedEmpty = !dom.textMergeCookingText || dom.textMergeCookingText.value.length === 0;
       insertTextMergeTextAtCursor(joined);
+      if (startedEmpty && dom.textMergeCookingText) {
+        textMergeState.lastAutoJoined = dom.textMergeCookingText.value;
+      }
     }
 
     function rebuildTextMergeCookingText() {
       if (!dom.textMergeCookingText) return;
       const joined = buildTextMergeJoinedText();
       dom.textMergeCookingText.value = joined;
+      textMergeState.lastAutoJoined = joined;
       dom.textMergeCookingText.focus();
       const nextCursor = joined.length;
       dom.textMergeCookingText.setSelectionRange(nextCursor, nextCursor);
@@ -160,6 +211,7 @@
     function clearTextMergeCookingText() {
       if (!dom.textMergeCookingText) return;
       dom.textMergeCookingText.value = '';
+      textMergeState.lastAutoJoined = '';
       dom.textMergeCookingText.focus();
       updateTextMergeConfirmState();
     }
@@ -173,19 +225,24 @@
 
       textMergeState.indices = block.indices.slice();
       textMergeState.materials = materials;
+      textMergeState.lastAutoJoined = '';
+      if (dom.textMergeCustomSeparator) dom.textMergeCustomSeparator.value = '';
+      if (dom.mergeTextPreviewDetails) dom.mergeTextPreviewDetails.open = false;
       renderTextMergeMaterialList();
       setTextMergeSeparator('space');
+      const initialJoined = buildTextMergeJoinedText();
+      if (dom.textMergeCookingText) dom.textMergeCookingText.value = initialJoined;
+      textMergeState.lastAutoJoined = initialJoined;
 
-      if (dom.textMergeCookingText) dom.textMergeCookingText.value = '';
       showManagedModal(dom.mergeTextModal, { initialFocus: dom.textMergeCookingText });
       updateTextMergeConfirmState();
-      if (dom.textMergeCookingText) setTimeout(() => dom.textMergeCookingText.focus(), 0);
     }
 
     function closeTextMergeModal() {
       hideManagedModal(dom.mergeTextModal);
       textMergeState.indices = [];
       textMergeState.materials = [];
+      textMergeState.lastAutoJoined = '';
       notifyCommentInteractionSettled();
     }
 
@@ -224,6 +281,7 @@
       Array.from(dom.textMergeSeparatorGroup.querySelectorAll('.text-merge-separator')).forEach((button) => {
         button.classList.remove('active');
       });
+      syncAutoJoinedTextOnSeparatorChange();
     }
 
     function confirmTextMerge() {
@@ -243,7 +301,10 @@
       const submitted = Bridge.mergeTextComments(noteId, indicesToMerge, text);
       if (!submitted) return false;
       closeTextMergeModal();
-      showToast(`正在合并 ${indicesToMerge.length} 条文本评论...`);
+      if (state.compactPanel && typeof closeCompactToolsPanel === 'function') {
+        closeCompactToolsPanel({ restoreFocus: false });
+      }
+
       clearSelection();
       return true;
     }

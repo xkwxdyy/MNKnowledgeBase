@@ -11,7 +11,7 @@
     }
 
     function selectAll() {
-      replaceSelection(getCommentIndicesFromComments(state.comments));
+      replaceSelection(getVisibleCommentIndices());
       updateUI();
     }
 
@@ -93,7 +93,8 @@
 
     function invertSelection() {
       const newSet = new Set();
-      state.comments.forEach((c) => {
+      const visibleIndices = new Set(getVisibleCommentIndices());
+      state.comments.filter(c => visibleIndices.has(c.index)).forEach((c) => {
         if (!state.selectedIndices.has(c.index)) {
           newSet.add(c.index);
         }
@@ -166,17 +167,15 @@
         updateRangeSelection();
       } else {
         // 第二次点击：按可视顺序选中范围
-        const rangeIndices = getCommentIndicesBetween(state.rangeSelectStart, index);
+        const visible = new Set(getVisibleCommentIndices());
+        const rangeIndices = getCommentIndicesBetween(state.rangeSelectStart, index).filter(i => visible.has(i));
         if (rangeIndices.length === 0) {
           showToast('未能识别评论范围');
           return;
         }
         replaceSelection(rangeIndices);
-        const firstSelected = rangeIndices[0];
-        const lastSelected = rangeIndices[rangeIndices.length - 1];
 
         // 自动确认范围选择（不需要用户再点击确认按钮）
-        showToast(`已选择 ${state.selectedIndices.size} 条评论（#${firstSelected} ~ #${lastSelected}）`);
 
         // 退出范围选择模式
         dom.rangeSelectHint.classList.remove('show');
@@ -313,11 +312,12 @@
       // 切回手动模式（但保持选择）
       state.selectionMode = 'manual';
       setSelectionModeButtonActive('manual');
-
-      showToast(`已选择 ${state.selectedIndices.size} 条评论`);
+      updateUI();
     }
 
     function cancelRangeSelect() {
+      state.selectionMode = 'manual';
+      setSelectionModeButtonActive('manual');
       // 清空选择
       state.selectedIndices.clear();
       state.rangeSelectStart = null;
@@ -347,10 +347,10 @@
       const btnId = n === 1 ? 'last1Btn' : 'last2Btn';
       flashButton(btnId);
 
-      const selected = replaceSelection(state.comments.slice(-n));
+      replaceSelection(state.comments.slice(-n));
 
       updateUI();
-      showToast(`已选择最后 ${selected.length} 条评论`);
+
     }
 
     function selectAutoNewContent() {
@@ -362,7 +362,7 @@
 
       debugLog('[HTML] request auto new content');
       Bridge.requestAutoNewContent(noteId);
-      showToast('正在检测新内容...');
+
     }
 
     // 按钮闪烁效果
@@ -414,6 +414,7 @@
           || state.pendingMutations.size > 0
           || totalCount === 0;
       }
+      if (typeof updateCommentWorkspaceUI === 'function') updateCommentWorkspaceUI();
 	    }
 
     // ========================================

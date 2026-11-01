@@ -197,6 +197,13 @@ async function assertNativeModelContract() {
   );
   assert.strictEqual(context.KnowledgeBaseConfig.saved, true);
 
+  const originalModelNames = chatAIConfig.modelNames;
+  chatAIConfig.modelNames = (source) => source === 'Subscription'
+    ? ['deepseek-flash-nothinking', 'claude-haiku-4-5'] : originalModelNames(source);
+  const updatedCatalog = await Network.getMNAIModelCatalog();
+  assert.strictEqual(updatedCatalog.selected.model, 'deepseek-flash-nothinking', 'current DeepSeek models precede the legacy fallback when the old model is unavailable');
+  chatAIConfig.modelNames = originalModelNames;
+
   context.KnowledgeBaseConfig.config.aiSearchModelSource = 'Subscription';
   context.KnowledgeBaseConfig.config.aiSearchModel = 'gpt-5.6-luna';
   context.KnowledgeBaseConfig.config.aiSearchModelExplicitlySelected = true;

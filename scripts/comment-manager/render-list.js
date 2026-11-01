@@ -33,6 +33,9 @@
     }
 
     function resetCommentRenderCaches() {
+      if (typeof clearCardInlineLinkHighlights === 'function') {
+        clearCardInlineLinkHighlights();
+      }
       commentCardNodeMap = new Map();
       commentCheckboxNodeMap = new Map();
       fieldHeaderNodeMap = new Map();
@@ -123,11 +126,11 @@
         ? `<button type="button" class="proof-structure-open-btn" data-field-name="${escapeHtml(normalizedFieldName)}" title="阅读${escapeHtml(normalizedFieldName)}全文、手写与路线图">${escapeHtml(normalizedFieldName)}阅读</button>`
         : '';
       fieldHeader.innerHTML = `
-        ${isCustomField ? '<input type="checkbox" class="field-checkbox">' : ''}
-        <span class="field-icon">${fieldIconMap[fieldName] || '📄'}</span>
+        <button type="button" class="icon-btn field-fold-btn" aria-label="折叠或展开字段" aria-expanded="true">${uiIcon('chevron', 16)}</button>
+        ${isCustomField ? '<label class="comment-select-hit"><input type="checkbox" class="field-checkbox" aria-label="选择字段标题"></label>' : ''}
         <span class="field-title">${escapeHtml(fieldName)}</span>
         ${proofStructureButton}
-        <span class="field-count">${comments.length} 条</span>
+        <span class="field-count" role="button" tabindex="0" title="点击全选或取消该字段下的评论">${comments.length} 条</span>
       `;
     }
 
@@ -168,8 +171,7 @@
       const count = Array.isArray(group.comments) ? group.comments.length : 0;
       const title = group.title || group.type || 'HtmlMD';
       header.innerHTML = `
-        <input type="checkbox" class="htmlmd-group-checkbox">
-        <span class="htmlmd-group-icon">${escapeHtml(group.icon || '📌')}</span>
+        <label class="comment-select-hit"><input type="checkbox" class="htmlmd-group-checkbox" aria-label="选择分组评论"></label>
         <span class="htmlmd-group-title">${escapeHtml(title)}</span>
         <span class="htmlmd-group-type">${escapeHtml(group.type || '')}</span>
         <span class="htmlmd-group-count">${count} 条</span>
@@ -335,6 +337,8 @@
       syncHtmlMDGroupCollapseVisibility();
       updateUI();
       restoreCommentViewStateAfterRender();
+      if (typeof applyCommentFilters === 'function') applyCommentFilters();
+      if (typeof applyCommentMoveReceipt === 'function') applyCommentMoveReceipt();
     }
 
     function renderFieldCommentsSynchronously(entries) {
@@ -398,20 +402,24 @@
       state.isCommentsRendering = false;
       const isLoading = state.loadStatus === 'loading';
       const isError = state.loadStatus === 'error';
-      const icon = isLoading ? '⏳' : (isError ? '⚠️' : '💬');
       const message = isLoading
         ? '正在读取当前卡片…'
         : (isError ? (state.loadError || '评论数据加载失败') : '当前卡片暂无评论');
       const stateClass = isLoading ? 'loading-state' : (isError ? 'error-state' : 'ready-empty-state');
+      const retryAction = !isLoading
+        ? `<button type="button" class="text-btn empty-retry-btn" data-empty-retry="true">${isError ? '重新同步' : '刷新卡片'}</button>`
+        : '';
       dom.commentsList.innerHTML = `
         <div class="empty-state ${stateClass}">
-          <div class="empty-icon">${icon}</div>
           <div>${escapeHtml(message)}</div>
+          ${retryAction}
         </div>
       `;
       resetFieldNavigatorState();
       updateUI();
       restoreCommentViewStateAfterRender();
+      if (typeof applyCommentFilters === 'function') applyCommentFilters();
+      if (typeof applyCommentMoveReceipt === 'function') applyCommentMoveReceipt();
     }
 
     function resolveRenderableFields() {

@@ -13,7 +13,7 @@ const toolbarSource = fs.readFileSync(
   'utf8',
 );
 
-const { drawing } = require('./fixtures/handwriting.js');
+const { drawing, field } = require('./fixtures/handwriting.js');
 function createInkArchive() { return drawing().toString('base64'); }
 
 function loadHandwritingService(mediaById = {}, runtime = {}) {
@@ -205,6 +205,16 @@ async function run() {
   const ocrSVG = Buffer.from(service.renderDrawingDataURI(validDrawing, { purpose: 'ocr' }).dataURI.split(',')[1], 'base64').toString('utf8');
   assert.match(ocrSVG, /stroke="#1d1d1f"/, 'OCR must use dark ink');
   assert.doesNotMatch(ocrSVG, /#ff0000/, 'OCR must not inherit preview colors');
+  for (const value of [drawing({ commonLength: 18, marker: 321, pathFields: [field(8, 0, 1)] }), drawing({ commonLength: 19 })]) {
+    const compatible = service.renderDrawingDataURI(value.toString('base64'), { purpose: 'ocr' });
+    assert.strictEqual(compatible.pointCount, 2);
+    assert.strictEqual(compatible.previewOnly, false);
+    assert.strictEqual(compatible.diagnostics[0].code, 'legacy-preview');
+    assert.match(Buffer.from(compatible.dataURI.split(',')[1], 'base64').toString(), /d="M 11\.00 22\.00 L 13\.00 24\.00"/);
+    assert.throws(() => service.renderDrawingDataURI(value.toString('base64'), { purpose: 'export' }));
+  }
+  assert.throws(() => service.renderDrawingDataURI(drawing({ commonLength: 19, declaredPoints: 3 }).toString('base64'), { purpose: 'ocr' }), e => e.code === 'invalid-point-count');
+  assert.throws(() => service.renderDrawingDataURI(drawing({ commonLength: 19, points: [[NaN, 2, 3]] }).toString('base64'), { purpose: 'ocr' }), e => e.code === 'invalid-point');
   let rejectedRasterCreates = 0;
   const restrictedService = loadHandwritingService({
     restricted: { base64Encoding: () => drawing({ marker: 99 }).toString('base64') },

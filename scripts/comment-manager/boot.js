@@ -42,7 +42,9 @@
       mirrorConsoleToNative();
 
       // 绑定事件
+      hydrateUiIcons();
       attachEventListeners();
+      bindCommentWorkspace();
       handleCompactLayoutResize();
 
       if (shouldLoadTestData()) {
@@ -53,6 +55,14 @@
       renderComments();
       setSelectionModeButtonActive(state.selectionMode);
       updateUI();
+      window.__MNKBCommentReady = true;
+      setTimeout(() => {
+        if (!state.hasNativeData && state.loadStatus === 'loading') {
+          state.loadStatus = 'error';
+          state.loadError = '当前卡片读取超时，请点击同步重试或关闭后重新打开。';
+          renderEmptyCommentsState();
+        }
+      }, 10000);
 
       // 全局错误上报，方便定位无响应问题
       window.onerror = function(message, source, lineno, colno, error) {

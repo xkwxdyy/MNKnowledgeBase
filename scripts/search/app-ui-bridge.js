@@ -22,7 +22,6 @@ function handleBridgeSetSearchResults(results, options = {}) {
           }
           scheduleSearch({ triggerNative: false });
           if (options.focus) {
-            expandFiltersForSearchInput();
             focusSearchInput({ bypassSuppression: true, ensure: true });
           }
           return true;

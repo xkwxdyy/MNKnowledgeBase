@@ -45,7 +45,7 @@
       try {
         if (window.Bridge && typeof Bridge.copyText === 'function') {
           Bridge.copyText(text);
-          showToast('✅ 已复制到剪贴板');
+          showToast('已复制评论文本', 1400);
           return;
         }
       } catch (err) {
@@ -55,14 +55,14 @@
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text)
           .then(() => {
-            showToast('✅ 已复制到剪贴板');
+            showToast('已复制评论文本', 1400);
           })
           .catch((error) => {
             console.error('复制失败:', error);
-            copyToClipboardFallback(text);
+            copyToClipboardFallback(text, '已复制评论文本');
           });
       } else {
-        copyToClipboardFallback(text);
+        copyToClipboardFallback(text, '已复制评论文本');
       }
     }
 
@@ -87,14 +87,16 @@
         }
 
         // 由 Native 端读取评论内容并转发给 mnpinner（避免 URL 过长）
-        Bridge.pinTextCommentToPinner(noteId, {
+        const submitted = Bridge.pinTextCommentToPinner(noteId, {
           commentIndex: index,
           section: 'focus',
           position: 'top',
           afterPin: 'openEditor',
         });
+        if (submitted !== false) {
+          showToast('已发送到 MNPinner', 1500);
+        }
 
-        showToast('📌 已发送 Pin 请求');
       } catch (error) {
         console.error('pinCommentText 失败:', error);
         showToast('Pin 失败: ' + error.message);
@@ -105,7 +107,7 @@
      * 降级复制方法（兼容旧浏览器 / WebView 无 clipboard 权限）
      * @param {string} text - 要复制的文本
      */
-    function copyToClipboardFallback(text) {
+    function copyToClipboardFallback(text, successMessage = '已复制到剪贴板') {
       const textArea = document.createElement('textarea');
       textArea.value = text;
       textArea.style.position = 'fixed';
@@ -119,7 +121,7 @@
       try {
         const successful = document.execCommand('copy');
         if (successful) {
-          showToast('✅ 已复制到剪贴板');
+          showToast(successMessage, 1400);
         } else {
           showToast('❌ 复制失败');
         }
@@ -149,8 +151,13 @@
         );
       }
       if (dom.mergeTextModal && dom.mergeTextModal.classList.contains('show')) {
+        const currentCooking = dom.textMergeCookingText ? dom.textMergeCookingText.value : '';
+        const autoBaseline = (typeof textMergeState !== 'undefined' && textMergeState && typeof textMergeState.lastAutoJoined === 'string')
+          ? textMergeState.lastAutoJoined
+          : '';
+        const hasEditedCooking = Boolean(currentCooking.trim()) && currentCooking !== autoBaseline;
         return !!(
-          (dom.textMergeCookingText && dom.textMergeCookingText.value.trim())
+          hasEditedCooking
           || (dom.textMergeCustomSeparator && dom.textMergeCustomSeparator.value.length > 0)
         );
       }
@@ -158,7 +165,9 @@
     }
 
     function resetCommentManagerInteractionForClose() {
+      if (typeof cancelCommentDrag === 'function') cancelCommentDrag();
       if (dom.confirmModal && dom.confirmModal.classList.contains('show')) closeConfirmModal();
+      if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList.contains('show') && typeof closeMediaPreviewModal === 'function') closeMediaPreviewModal();
       if (dom.editLinkModal && dom.editLinkModal.classList.contains('show')) closeEditLinkModal();
       if (dom.mergeInlineModal && dom.mergeInlineModal.classList.contains('show')) closeInlineMergeModal();
       if (dom.mergeTextModal && dom.mergeTextModal.classList.contains('show')) closeTextMergeModal();

@@ -10,6 +10,7 @@
     "auto-move-structural-link-regression.js",
     "comment-manager-auto-refresh-visibility-regression.js",
     "comment-manager-bridge-wiring-regression.js",
+    "comment-manager-content-linkage-lifecycle-regression.js",
     "comment-manager-focus-lifecycle-regression.js",
     "comment-manager-handwriting-preview-regression.js",
     "comment-manager-ime-keyboard-regression.js",
@@ -93,7 +94,7 @@
     "reading-scene-commands-regression.js",
     "ocr-minus-normalization-regression.js",
     "managed-reading-scenes-regression.js",
-    "title-rename-gesture-regression.js",
+    "title-rename-menu-regression.js",
     "intermediate-knowledge-workflow-regression.js",
     "organization-regression.js",
     "migration-selection-guard-regression.js",
@@ -101,7 +102,9 @@
     "intermediate-knowledge-merge-regression.js",
     "native-merge-result-regression.js",
     "handwriting-decoder-regression.js",
-    "mnutils-api-reuse-regression.js"
+    "mnutils-api-reuse-regression.js",
+    "comment-manager-move-contract-regression.js",
+    "comment-manager-native-recovery-regression.js"
   ],
   "integration": [
     "definition-concept-toolbar-regression.js",
@@ -125,13 +128,16 @@
     "subtree-content-export-regression.js",
     "toolbar-usage-export-regression.js",
     "toolbar-usage-native-io-regression.js",
-    "legacy-toolbar-organization-regression.js"
+    "legacy-toolbar-organization-regression.js",
+    "title-rename-toolbar-regression.js"
   ],
   "browser": [
     "ai-card-search.browser.mjs",
     "proof-reader.browser.mjs",
     "search-ui-interaction.browser.mjs",
     "definition-merge.browser.mjs",
-    "organization.browser.mjs"
+    "organization.browser.mjs",
+    "comment-manager-interactions.browser.mjs",
+    "comment-manager-modal-keyboard.browser.mjs"
   ]
 }

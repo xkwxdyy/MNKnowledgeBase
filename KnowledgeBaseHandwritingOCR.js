@@ -55,7 +55,10 @@ var KnowledgeBaseHandwritingOCR = (function () {
   }
 
   function renderDrawingDataURI(base64, options) {
-    var rendered = KnowledgeBaseHandwritingDecoder.renderBase64(base64, options && options.purpose || "preview");
+    var purpose = options && options.purpose || "preview";
+    var rendered = purpose === "ocr"
+      ? KnowledgeBaseHandwritingDecoder.renderManualOCRBase64(base64)
+      : KnowledgeBaseHandwritingDecoder.renderBase64(base64, purpose);
     rendered.dataURI = "data:image/svg+xml;base64," + encodeBase64(rendered.svg);
     delete rendered.svg;
     return rendered;
