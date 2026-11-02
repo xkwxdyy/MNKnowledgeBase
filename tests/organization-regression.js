@@ -175,12 +175,26 @@ const text = text => ({ type: 'markdownComment', text });
   }
 
   const old = runtime(); const card = new old.Note('OLD', '命题', [text('excerpt'), field('证明'), { type:'drawingComment', paint:'proof' }, field('应用'), text('application'), field('所需知识'), text('needed'), field('相关思考'), { type:'HtmlComment', text:'<span>remark is content</span>' }, field('remark'), text('archive')]);
-  const processed = old.T.processOldTemplateCard(card);
+  const processed = old.T.processOldTemplateCard(card, { preserveCoreFields: true });
   for (const value of ['excerpt', 'application', 'needed', '<span>remark is content</span>']) assert.ok(processed.comments.some(c => c.text === value));
   assert.ok(processed.comments.some(c => c.paint === 'proof'));
   assert.ok(processed.childNotes.some(n => n.comments.some(c => c.text === 'archive')));
-  const length = processed.childNotes.length; old.T.processOldTemplateCard(processed); assert.equal(processed.childNotes.length, length);
+  const length = processed.childNotes.length; old.T.processOldTemplateCard(processed, { preserveCoreFields: true }); assert.equal(processed.childNotes.length, length);
   assert.equal(old.T.isOldTemplateCard(new old.Note('HTML', '命题', [field('<span>remark is content</span>')])), false);
+
+  const legacyMerge = runtime();
+  const legacySource = new legacyMerge.Note('LEGACY', '命题', [field('证明'), text('legacy proof'),
+    field('应用'), text('legacy application'), field('remark'), text('historical text')]);
+  const legacyTarget = new legacyMerge.Note('MODERN', '命题', [field('证明'), field('应用')]);
+  const legacyPlan = await legacyMerge.prepare(legacySource, legacyTarget, 'merge');
+  const legacyResult = await legacyMerge.call('organizationexecute', legacyPlan);
+  assert.equal(legacyResult.success, true, legacyResult.error);
+  for (const [name, body] of [['证明', 'legacy proof'], ['应用', 'legacy application']]) {
+    const targetField = legacyMerge.T.findFieldObjectByNormalizedName(legacyTarget, name);
+    assert(targetField.excludingFieldBlockIndexArr.some(index => legacyTarget.comments[index].text === body),
+      'semantic merging must preserve destination field ownership instead of splitting old core content');
+  }
+  assert(legacyTarget.childNotes.some(child => child.comments.some(comment => comment.text === 'historical text')));
 
   const ai = runtime(), ba = new ai.Note('BA', '命题'), aa = new ai.Note('AA', '命题');
   const ap = await ai.prepare(ba, aa, 'merge');
@@ -219,7 +233,7 @@ const text = text => ({ type: 'markdownComment', text });
   mapped.T.getSafeComments = (n, manager) => manager && n === mappedSource ? n.comments.slice(1) : n.comments;
   const originalMapping = mapped.T.getRawCommentIndicesForManagerIndices;
   mapped.T.getRawCommentIndicesForManagerIndices = function(n, indices) { return n === mappedSource ? indices.map(i => i + 1) : originalMapping.call(this,n,indices); };
-  mapped.T.processOldTemplateCard(mappedSource);
+  mapped.T.processOldTemplateCard(mappedSource, { preserveCoreFields: true });
   assert.deepEqual(mappedSource.comments.map(c => c.text), ['raw only','应用','keep']);
   assert.deepEqual(mappedSource.childNotes[0].comments.map(c => c.text), ['remark','archive']);
 

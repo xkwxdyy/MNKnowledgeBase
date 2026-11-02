@@ -7468,13 +7468,13 @@ class KnowledgeBaseTemplate {
 
   /**
    * 处理旧模板卡片
-   * - 核心字段保留完整评论、媒体及链接。
-   * - 历史字段按原名称转存为子卡片，完成校验后移除原字段。
+   * - 原卡片保留摘录，手写、图片、应用和其他正文分别转存。
+   * - 语义合并显式使用字段保留规则，避免改变合并目标的正文归属。
    * 
    * @param {MNNote} oldNote - 要处理的旧模板卡片
    */
   // Only exact, normalized labels are field markers. Unknown HTML remains content.
-  static legacyFieldName(comment) {
+  static legacyFieldName(comment, includeHistoricalSections = false) {
     if (!comment || this.getSafeCommentType(comment) !== "HtmlComment") return "";
     const label = String(this.getSafeCommentText(comment) || "").trim()
       .replace(/^<!--\s*|\s*-->$/g, "").replace(/^[^A-Za-z\u4e00-\u9fff]+/, "")
@@ -7482,6 +7482,8 @@ class KnowledgeBaseTemplate {
     const fields = ["摘录", "摘录区", "证明", "原理", "反例", "应用", "所需知识", "所需命题",
       "所需知识命题", "所需结论", "相关思考", "相关链接", "所属", "包含", "关键词",
       "归纳总结", "remark", "相关定义", "相关命题", "相关概念"];
+    if (includeHistoricalSections) fields.push("解释", "证明关键点", "证明过程相关知识",
+      "证明体现的思想方法", "相关定理性质", "相关反例", "关键词、标签");
     return fields.find(name => name.toLowerCase() === label.toLowerCase()) || "";
   }
 
@@ -7503,6 +7505,88 @@ class KnowledgeBaseTemplate {
     if (block.indices.length) blocks.push(block);
     return { blocks, keepFields: blocks.filter(item => item.keep).map(item => item.field),
       childFields: blocks.filter(item => !item.keep).map(item => item.field) };
+  }
+
+  static isEmptyLegacyComment(comment) {
+    if (!["textComment", "markdownComment"].includes(this.getSafeCommentType(comment))) return false;
+    const raw = comment.detail || comment;
+    if ([comment, raw].some(value => value.paint || value.drawing || value.audio || value.q_hpic || value.q_htext)) return false;
+    return /^(?:\s|[\u200b-\u200d\u2060\ufeff])*(?:[-*+](?:\s|[\u200b-\u200d\u2060\ufeff])*)?$/.test(this.getSafeCommentText(comment));
+  }
+
+  static getLegacyCommentContentSignature(comment) {
+    const normalize = value => {
+      if (value == null || typeof value !== "object") return value;
+      if (Array.isArray(value)) return value.map(normalize);
+      return Object.keys(value).sort().map(key => [key, normalize(value[key])]);
+    };
+    // PaintNote/HtmlNote noteid records the owner; native cloning rebinds it.
+    // LinkNote noteid is the linked content and must remain part of the check.
+    const keys = Object.keys(comment).filter(key => this.getSafeCommentType(comment) === "LinkNote" || !["noteid", "noteId"].includes(key));
+    return JSON.stringify(keys.sort().map(key => [key, normalize(comment[key])]));
+  }
+
+  static previewOldTemplateSplit(note) {
+    const comments = this.getSafeComments(note, true);
+    const firstField = comments.findIndex(comment => this.getSafeCommentType(comment) === "HtmlComment");
+    const excerpts = [], handwriting = [], images = [], sections = [], discarded = [];
+    let section = { field: "其他内容", header: [], body: [] };
+    const finishSection = () => {
+      if (section.body.length) sections.push(section);
+      else discarded.push(...section.header);
+    };
+    comments.forEach((comment, index) => {
+      const type = this.getSafeCommentType(comment);
+      if ((firstField < 0 || index < firstField) &&
+          ["mergedImageComment", "mergedImageCommentWithDrawing", "mergedTextComment", "mergedMarkdownComment"].includes(type)) {
+        excerpts.push(index);
+        return;
+      }
+      const field = this.legacyFieldName(comment, true);
+      if (field) {
+        finishSection();
+        section = { field, header: [index], body: [] };
+      } else if (["drawingComment", "imageCommentWithDrawing", "mergedImageCommentWithDrawing"].includes(type)) {
+        handwriting.push(index);
+      } else if (["imageComment", "mergedImageComment"].includes(type)) {
+        images.push(index);
+      } else if (this.isEmptyLegacyComment(comment)) {
+        discarded.push(index);
+      } else {
+        // Unknown HTML and native media are content, never disposable field labels.
+        section.body.push(index);
+      }
+    });
+    finishSection();
+    const blocks = [{ field: "摘录", indices: excerpts, keep: true }];
+    if (handwriting.length) blocks.push({ field: "手写", indices: handwriting, keep: false });
+    images.forEach(index => blocks.push({ field: "图片", indices: [index], keep: false }));
+    for (const application of [true, false]) {
+      const indices = sections.filter(item => (item.field === "应用") === application)
+        .flatMap(item => [...item.header, ...item.body]);
+      if (indices.length) blocks.push({ field: application ? "应用" : "其他内容", indices: indices.sort((a, b) => a - b), keep: false });
+    }
+    return { blocks, discarded };
+  }
+
+  static getCardMigrationParent(note) {
+    if (note.parentNote) return note.parentNote;
+    if (String(note.notebookId || "") !== String(MNUtil.currentNotebookId || "")) return null;
+    // A selected native object's inverse parent can be unavailable while the
+    // notebook's ordered child lists still retain the persisted relationship.
+    const pending = Array.from(MNUtil.currentNotebook && MNUtil.currentNotebook.notes || []);
+    const seen = new Set(), parents = [];
+    while (pending.length) {
+      const current = pending.shift();
+      if (!current || seen.has(String(current.noteId))) continue;
+      if (seen.size >= 5000) throw new Error("整理范围过大，无法核验来源父卡片");
+      seen.add(String(current.noteId));
+      const children = Array.from(current.childNotes || []);
+      if (children.some(child => String(child.noteId) === String(note.noteId))) parents.push(current);
+      pending.push(...children);
+    }
+    if (parents.length > 1) throw new Error("来源父卡片无法唯一确认，未开始整理");
+    return parents.length ? new MNNote(parents[0], "MbBookNote") : null;
   }
 
   // Native clone/merge of the selected source can leave later UI writes outside
@@ -7529,11 +7613,11 @@ class KnowledgeBaseTemplate {
     const focus = MNNote.getFocusNote();
     if (focus) selected.push(focus);
     if (!selected.some(n => protectedNotes.has(String(n.noteId || "")))) return false;
-    const candidates = sources.map(n => n.parentNote).concat([fallbackNote]);
+    const candidates = sources.map(n => this.getCardMigrationParent(n)).concat([fallbackNote]);
     const retained = candidates.find(n => n && n.noteId && !protectedNotes.has(String(n.noteId)) && String(n.notebookId || notebookId) === notebookId);
     if (!retained) throw new Error("当前选中来源缺少可保留的父卡片，未开始整理");
     const fingerprint = n => JSON.stringify([n.title || n.noteTitle, n.colorIndex, n.excerptText, n.excerptPic,
-      n.parentNote && n.parentNote.noteId, n.groupNoteId, this.getSafeComments(n, false),
+      this.getCardMigrationParent(n)?.noteId, n.groupNoteId, this.getSafeComments(n, false),
       Array.from(n.childNotes || []).map(child => String(child.noteId))]);
     const before = new Map(Array.from(protectedNotes, ([id]) => [id, fingerprint(fresh(id))]));
     const assertUnchanged = () => {
@@ -7555,28 +7639,51 @@ class KnowledgeBaseTemplate {
   }
 
   static processOldTemplateCard(oldNote, options = {}) {
-    const note = this.toNoExcerptVersion(oldNote, oldNote.parentNote, {
+    const note = this.toNoExcerptVersion(oldNote, this.getCardMigrationParent(oldNote), {
       allowTextExcerpt: true, allowMediaExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false,
     });
-    const plan = this.previewOldTemplateCard(note);
-    const removed = [];
+    const plan = options.preserveCoreFields === true ? this.previewOldTemplateCard(note) : this.previewOldTemplateSplit(note);
+    const discarded = plan.discarded || [];
+    const removed = this.getRawCommentIndicesForManagerIndices(note, discarded);
+    if (removed.length !== discarded.length) throw new Error("旧卡空字段位置无法唯一确认，未移除原内容");
     // Copy all archives successfully before removing any source comment.
     plan.blocks.filter(block => !block.keep).forEach(block => {
       const rawIndices = this.getRawCommentIndicesForManagerIndices(note, block.indices);
       if (rawIndices.length !== block.indices.length) throw new Error("旧卡评论位置无法唯一确认，未移除原内容");
+      const comments = this.getSafeComments(note, true);
+      if (!block.indices.some(index => !this.legacyFieldName(comments[index], options.preserveCoreFields !== true) && !this.isEmptyLegacyComment(comments[index]))) {
+        removed.push(...rawIndices);
+        return;
+      }
       const child = note.clone(false);
       child.title = "历史内容：" + block.field;
       const retainedIndices = this.resolveClonedCommentIndicesBySourceIndices(note, rawIndices, child);
-      if (retainedIndices.some(index => index < 0)) throw new Error("旧卡评论副本不完整，未移除原内容");
+      if (retainedIndices.some(index => index < 0) || new Set(retainedIndices).size !== rawIndices.length) throw new Error("旧卡评论副本不完整，未移除原内容");
       const keep = new Set(retainedIndices);
       child.removeCommentsByIndexArr(Array.from({ length: child.comments.length }, (_, i) => i)
         .filter(index => !keep.has(index)).reverse());
       if (child.comments.length !== block.indices.length) throw new Error("旧卡内容转存校验失败，请撤销本次操作");
+      const sourceComments = this.getSafeComments(note, false);
+      const expected = rawIndices.slice().sort((a, b) => a - b).map(index => this.getLegacyCommentContentSignature(sourceComments[index]));
+      const actual = this.getSafeComments(child, false).map(comment => this.getLegacyCommentContentSignature(comment));
+      if (expected.some((signature, index) => signature !== actual[index])) throw new Error("旧卡内容转存不一致，未移除原内容");
       note.addChild(child);
+      if (!Array.from(note.childNotes || []).some(item => item === child || (child.noteId && item.noteId === child.noteId))) {
+        throw new Error("旧卡子卡片归属校验失败，未移除原内容");
+      }
       if (options.refresh !== false) child.refresh();
       removed.push(...rawIndices);
     });
-    if (removed.length) note.removeCommentsByIndexArr(removed.sort((a, b) => b - a));
+    if (removed.length) {
+      const indices = new Set(removed);
+      const expected = this.getSafeComments(note, false).filter((_, index) => !indices.has(index))
+        .map(comment => this.getLegacyCommentContentSignature(comment));
+      note.removeCommentsByIndexArr(removed.sort((a, b) => b - a));
+      const actual = this.getSafeComments(note, false).map(comment => this.getLegacyCommentContentSignature(comment));
+      if (actual.length !== expected.length || expected.some((signature, index) => signature !== actual[index])) {
+        throw new Error("旧卡原评论清理校验失败，请撤销本次操作");
+      }
+    }
     note._kbNeedsLegacyTemplate = true;
     if (options.refresh !== false) note.refresh();
     return note;
@@ -7587,7 +7694,8 @@ class KnowledgeBaseTemplate {
   static ensureLegacyCardTemplate(note, noteType) {
     const type = this.types[noteType];
     if (!type) throw new Error("无法确定旧卡片类型，未执行制卡");
-    const template = this.requireMakeCardTemplate(type.templateNoteId, noteType);
+    const configuredTemplate = this.requireMakeCardTemplate(type.templateNoteId, noteType);
+    const template = configuredTemplate.MNComments ? configuredTemplate : MNNote.new(configuredTemplate, false);
     const present = new Set(this.parseNoteComments(note).htmlCommentsTextArr.map(text => this.normalizeFieldName(text)));
     const missing = this.parseNoteComments(template).htmlCommentsObjArr
       .filter(field => !present.has(this.normalizeFieldName(field.text))).map(field => field.index);

@@ -29,6 +29,7 @@
     "main-index-supplementary-root-regression.js",
     "make-card-conversion-regression.js",
     "old-template-recognition-regression.js",
+    "legacy-card-split-regression.js",
     "markdown-link-escaping-regression.js",
     "math-term-ai-search-regression.js",
     "merge-classification-belonging-regression.js",
@@ -138,6 +139,7 @@
     "definition-merge.browser.mjs",
     "organization.browser.mjs",
     "comment-manager-interactions.browser.mjs",
-    "comment-manager-modal-keyboard.browser.mjs"
+    "comment-manager-modal-keyboard.browser.mjs",
+    "workbench-ui.browser.mjs"
   ]
 }

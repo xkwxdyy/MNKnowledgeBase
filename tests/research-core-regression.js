@@ -494,7 +494,7 @@ async function tests() {
     const scene = main.slice(sceneStart, main.indexOf('\n    /**', sceneStart)).replace(/,\s*$/, '')
     for (const failure of ['', 'config', 'date', 'observer', 'runtime']) {
       const calls = [], traces = [], errors = [], instance = { window: {} }
-      const ctx = { self: instance, mainPath: '/fixture', ROOT_NOTE_IDS: {},
+      const ctx = { self: instance, mainPath: '/fixture', ROOT_NOTE_IDS: {}, knowledgeBaseRuntimeOwners: new Set(),
         KnowledgeBaseTitleRename: { connect() {}, disconnect() {}, clear() {}, fail() {} },
         NSNotificationCenter: { defaultCenter: () => ({ addObserverSelectorName: (owner, selector, name) => {
           calls.push('observer.register')
@@ -527,7 +527,7 @@ async function tests() {
     }
     const disconnectStart = main.indexOf('sceneDidDisconnect: function()')
     const disconnect = main.slice(disconnectStart, main.indexOf('\n    /**', disconnectStart)).replace(/,\s*$/, '')
-    for (const failure of ['', 'core-disconnect', 'legacy-undo']) {
+    for (const failure of ['', 'core-disconnect', 'legacy-remove']) {
       const calls = [], traces = [], instance = { window: {} }, observers = []
       const nativeCenter = {
         addObserverSelectorName(owner, selector, name) { observers.push({ owner, selector, name }); calls.push('native.add') },
@@ -537,15 +537,16 @@ async function tests() {
           for (let index = observers.length - 1; index >= 0; index--) if (observers[index].owner === owner && observers[index].name === name) observers.splice(index, 1)
         },
       }
-      const ctx = { self: instance, mainPath: '/fixture', ROOT_NOTE_IDS: {},
+      const ctx = { self: instance, mainPath: '/fixture', ROOT_NOTE_IDS: {}, knowledgeBaseRuntimeOwners: new Set(),
         KnowledgeBaseTitleRename: { connect() {}, disconnect() {}, clear() {}, fail() {} },
         NSNotificationCenter: { defaultCenter: () => nativeCenter },
         KnowledgeBaseResearchCore: { trace: (stage, details = {}) => traces.push({ stage, ...details }), getRuntime: () => ({ connect: () => calls.push('core.connect'), disconnect: () => { calls.push('core.disconnect'); if (failure === 'core-disconnect') throw Error('core-disconnect-failed') } }) },
         KnowledgeBaseConfig: { config: { autoApplyCircularPatch: false }, init: () => {} }, resolveAvailableNote: () => null, safeGetChildNotes: () => ({ childNotes: [] }),
-        MNUtil: { getDateObject: () => ({ year: 2026, month: 10, day: 22 }), addObserver: () => {}, removeObservers: () => calls.push('legacy.remove'), showHUD: () => {}, undoGrouping: block => { calls.push('legacy.undo'); if (failure === 'legacy-undo') throw Error('legacy-undo-failed'); block() } },
+        MNUtil: { getDateObject: () => ({ year: 2026, month: 10, day: 22 }), addObserver: () => {}, removeObservers: () => { calls.push('legacy.remove'); if (failure === 'legacy-remove') throw Error('legacy-remove-failed') }, showHUD: () => {}, undoGrouping: block => { calls.push('legacy.undo'); if (failure === 'legacy-undo') throw Error('legacy-undo-failed'); block() } },
         KnowledgeBaseUtils: { addErrorLog: () => {} }, MNKnowledgeBaseClass: { prototype: { requestLiteratureReadingModeSync: () => {} } },
       }
       ctx.global = ctx; vm.createContext(ctx)
+      vm.runInContext(main.match(/function disconnectKnowledgeBaseScene\(owner\) \{[\s\S]*?\n  \}/)[0], ctx)
       vm.runInContext('this.connect = ({' + scene + '}).sceneWillConnect; this.disconnect = ({' + disconnect + '}).sceneDidDisconnect', ctx)
       ctx.connect(); assert.equal(observers.length, 1)
       calls.length = 0

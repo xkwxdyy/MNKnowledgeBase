@@ -71,6 +71,7 @@ Object.assign(Template, {
   getQuickReadingMakeCardPolicy() { return { mode: 'normal', noteType: '命题' }; },
   mergeTemplateAndAutoMoveNoteContent(note) {
     assert.equal(Template.isOldTemplateCard(note), false, 'Migration must precede template merging: '+note.comments.map(c=>c.text).join('|'));
+    Template.ensureLegacyCardTemplate(note, '命题');
     calls.push('merge');
   },
   templateMergedCardMake() { calls.push('make'); },
@@ -107,10 +108,10 @@ for (const label of ['归纳总结', 'remark', 'Remark']) {
     assert.deepEqual(calls.filter(call => call !== 'require-template'), entry === 'preprocess' ? ['migrate']
       : entry === 'makeNote-preprocess' ? ['migrate', 'merge'] : ['migrate', 'merge', 'make']);
     assert.ok(note.comments.includes(excerpt), 'Original excerpt must survive migration');
-    for (const value of ['proof body', 'drawing', 'image', url]) assert.equal(note.comments.filter(comment => comment.text === value).length, 1, value + ' stays in its core field');
+    for (const value of ['proof body', 'drawing', 'image', url]) assert.equal(note.comments.filter(comment => comment.text === value).length, 0, value + ' leaves the original card');
     assert.equal(note.childNotes[0], originalChild, 'Existing children must remain');
     const migrated = note.childNotes.slice(1).flatMap(child => child.comments);
-    for (const value of ['summary body', label]) {
+    for (const value of ['summary body', label, 'proof body', 'drawing', 'image', url]) {
       assert.equal(migrated.filter(comment => comment.text === value).length, 1, value + ' must survive exactly once');
     }
     if (entry !== 'preprocess') assert.equal(Template.isOldTemplateCard(note), false, 'A fully made card must not migrate again');
@@ -119,8 +120,7 @@ for (const label of ['归纳总结', 'remark', 'Remark']) {
     assert.equal(note.childNotes.length, childCount, 'Repeated migration cannot archive the same content twice');
   }
 }
-// The ordinary finalizer treats trailing application prose as newly appended
-// proof content. Legacy conversion must opt out only for the already filed card.
+// Strong make must rebuild an empty template after splitting the old content.
 let autoMoves = 0;
 Object.assign(Template, {
   templateMergedCardMake: realFinalizer,
@@ -148,7 +148,9 @@ Template.makeLegacyCard(preserved, { noteType: '命题', undoGrouping: false });
 assert.equal(autoMoves, 0, 'legacy application must not enter ordinary new-content classification');
 assert.equal(localRefreshes, 0, 'legacy archive migration relies on the outer UI refresh, not nested comment-writing refreshes');
 assert.deepEqual(Array.from(Template.previewOldTemplateCard(preserved).blocks.find(b => b.field === '应用').indices,
-  i => preserved.comments[i].text), ['应用', 'application', 'unknown HTML body', 'unknown body tail']);
+  i => preserved.comments[i].text), ['应用']);
+assert.deepEqual(preserved.childNotes.find(n => n.title === '历史内容：应用').comments.map(c => c.text),
+  ['应用', 'application', 'unknown HTML body', 'unknown body tail']);
 for (const entry of ['makeCard', 'makeNote']) {
   context.KnowledgeBaseConfig.config.preProcessMode = false;
   const ordinaryLegacy = applicationNote();
@@ -156,7 +158,9 @@ for (const entry of ['makeCard', 'makeNote']) {
   else Template.makeNote(ordinaryLegacy, false, false, false, {undoGrouping:false,throwOnFailure:true});
   assert.equal(autoMoves, 0, entry + ' must preserve already assigned legacy application content');
   assert.deepEqual(Array.from(Template.previewOldTemplateCard(ordinaryLegacy).blocks.find(b => b.field === '应用').indices,
-    i => ordinaryLegacy.comments[i].text), ['应用', 'application', 'unknown HTML body', 'unknown body tail']);
+    i => ordinaryLegacy.comments[i].text), ['应用']);
+  assert.deepEqual(ordinaryLegacy.childNotes.find(n => n.title === '历史内容：应用').comments.map(c => c.text),
+    ['应用', 'application', 'unknown HTML body', 'unknown body tail']);
 }
 Template.templateMergedCardMake(applicationNote(), '命题');
 assert.equal(autoMoves, 1, 'ordinary make-card classification retains its existing behavior');
@@ -171,4 +175,12 @@ Template.ensureLegacyCardTemplate(offset, '命题');
 assert.equal(offset.comments[0].text, 'unmanaged raw content', 'raw-only comment is not selected by a manager index');
 assert.deepEqual(offset.comments.slice(-4).map(c => c.text), ['应用','application','unknown HTML body','unknown body tail'],
   'move the entire explicit legacy application block, including unknown HTML, using raw indices');
+const nativeTemplate = { comments: ['证明', '相关链接', '应用'].map(text => ({ type: 'HtmlNote', text })) };
+let templateWraps = 0;
+context.MNNote = { new(value) { assert.equal(value, nativeTemplate); templateWraps++; return new Note(value.comments.map(c => field(c.text))); } };
+Template.requireMakeCardTemplate = () => nativeTemplate;
+const nativeTarget = new Note([{type:'mergedMarkdownComment',text:'native excerpt'}]);
+Template.ensureLegacyCardTemplate(nativeTarget, '命题');
+assert.equal(templateWraps, 1, 'the production preflight returns a native MbBookNote, which must be wrapped before parsing HTML fields');
+assert.deepEqual(Array.from(Template.parseNoteComments(nativeTarget).htmlCommentsTextArr), ['证明', '相关链接', '应用']);
 console.log('old template recognition: legacy labels, modern exclusions, preflight, direct make, preprocessing and content preservation passed');

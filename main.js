@@ -9,6 +9,35 @@
  * @returns {Class} 返回定义的插件类
  */
 JSB.newAddon = function(mainPath){
+  const knowledgeBaseRuntimeOwners = new Set()
+  function disconnectKnowledgeBaseScene(owner) {
+    knowledgeBaseRuntimeOwners.delete(owner)
+    if (typeof MNKnowledgeBaseInstance !== 'undefined' && MNKnowledgeBaseInstance === owner) {
+      global.MNKnowledgeBaseInstance = Array.from(knowledgeBaseRuntimeOwners).pop()
+    }
+    try { KnowledgeBaseTitleRename.disconnect(owner) }
+    catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'sceneDidDisconnect.titleRename') }
+    // Native observer removal must survive unrelated cleanup failures.
+    try {
+      NSNotificationCenter.defaultCenter().removeObserverName(owner, 'MNKBResearchCommand')
+      KnowledgeBaseResearchCore.trace('observer.removed')
+    } catch (error) {
+      KnowledgeBaseResearchCore.trace('observer.remove-failed', { errorCode: 'observer-remove-failed' })
+    }
+    try {
+      if (typeof KnowledgeBaseResearchCore !== 'undefined') KnowledgeBaseResearchCore.getRuntime().disconnect(owner)
+    } catch (error) {
+      KnowledgeBaseResearchCore.trace('scene.research.disconnect-failed', { errorCode: String(error && error.name || 'disconnect-error') })
+    }
+    try {
+      MNUtil.removeObservers(owner, [
+        'AddonBroadcast', 'MNKBResearchCommand', 'ProcessNewExcerpt',
+        'UITextViewTextDidBeginEditingNotification', 'UITextViewTextDidEndEditingNotification', 'PopupMenuOnNote',
+      ])
+    } catch (error) { MNUtil.showHUD(error) }
+  }
+
+
   // JSB does not guarantee Node's global alias; initialize it before loading KB modules.
   if (typeof global === 'undefined') {
     const runtimeRoot = typeof globalThis !== 'undefined'
@@ -213,6 +242,7 @@ JSB.newAddon = function(mainPath){
       KnowledgeBaseMergeHistory.schedule()
     },
     sceneWillConnect: function() {
+      knowledgeBaseRuntimeOwners.add(self)
       try { KnowledgeBaseTitleRename.connect(self) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) }
       var researchInitStage = 'observer.register'
       KnowledgeBaseResearchCore.trace('scene.connect.started')
@@ -308,33 +338,7 @@ JSB.newAddon = function(mainPath){
      * - 释放占用的资源
      */
     sceneDidDisconnect: function() {
-      KnowledgeBaseTitleRename.disconnect(self)
-      // Unregister even when Core or legacy cleanup cannot finish.
-      try {
-        NSNotificationCenter.defaultCenter().removeObserverName(self, 'MNKBResearchCommand')
-        KnowledgeBaseResearchCore.trace('observer.removed')
-      } catch (error) {
-        KnowledgeBaseResearchCore.trace('observer.remove-failed', { errorCode: 'observer-remove-failed' })
-      }
-      try {
-        if (typeof KnowledgeBaseResearchCore !== 'undefined') KnowledgeBaseResearchCore.getRuntime().disconnect(self)
-      } catch (error) {
-        KnowledgeBaseResearchCore.trace('scene.research.disconnect-failed', { errorCode: String(error && error.name || 'disconnect-error') })
-      }
-      MNUtil.undoGrouping(()=>{
-        try {
-          MNUtil.removeObservers(self, [
-            'AddonBroadcast',
-            'MNKBResearchCommand',
-            'ProcessNewExcerpt',
-            'UITextViewTextDidBeginEditingNotification',
-            'UITextViewTextDidEndEditingNotification',
-            'PopupMenuOnNote',
-          ])
-        } catch (error) {
-          MNUtil.showHUD(error);
-        }
-      })
+      disconnectKnowledgeBaseScene(self)
     },
     
     /**
@@ -1992,7 +1996,7 @@ JSB.newAddon = function(mainPath){
      * - 释放全局资源
      */
     addonWillDisconnect: function() {
-      // 示例中为空实现
+      Array.from(knowledgeBaseRuntimeOwners).forEach(disconnectKnowledgeBaseScene)
     },
     
     /**

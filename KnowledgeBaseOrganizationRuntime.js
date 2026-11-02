@@ -291,7 +291,7 @@
                   allowTextExcerpt: true, allowMediaExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false
                 });
                 if (!source || !source.noteId || string(source.noteId) === pair.targetId) throw new Error('摘录转换未返回有效来源卡片');
-                if (wasLegacy) source = KnowledgeBaseTemplate.processOldTemplateCard(source, { refresh: false });
+                if (wasLegacy) source = KnowledgeBaseTemplate.processOldTemplateCard(source, { refresh: false, preserveCoreFields: true });
                 if (source.noteId !== originalId) KnowledgeBaseTemplate.updateAllIncomingLinks(originalURL, target.noteURL, { refresh: false });
                 if (source.noteId !== originalId) { replacement.set(originalId, source.noteId); deleted.add(originalId); }
                 // Source archives created during migration are included here.
