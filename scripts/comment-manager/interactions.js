@@ -305,12 +305,12 @@ function describeCommentLanding(targetIndex) {
   const i = position < 0 ? source.length : position;
   return `${i ? commentPlainText(source[i - 1]).slice(0, 50) : '卡片开头'} → ${i < source.length ? commentPlainText(source[i]).slice(0, 50) : '卡片末尾'}`;
 }
-function submitCommentMove(indices, targetIndex) {
+function submitCommentMove(indices, targetIndex, options = {}) {
   if (!state.noteId || state.pendingMutations.size || state.isCommentsRendering) return false;
   try {
     const plan = KnowledgeBaseCommentMove.plan(state.comments.length, indices, targetIndex);
     if (!plan.changed) return false;
-    return Bridge.moveComments(state.noteId, plan.selected, targetIndex);
+    return Bridge.moveComments(state.noteId, plan.selected, targetIndex, options);
   } catch (error) { showToast(error.message); return false; }
 }
 function applyCommentMoveReceipt() {

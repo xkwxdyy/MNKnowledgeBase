@@ -673,7 +673,7 @@ function createCardMetaElement(card, color) {
 
   const typeBadge = document.createElement('span');
   typeBadge.className = 'card-type';
-  typeBadge.style.background = color;
+  typeBadge.style.setProperty('--card-type-color', color);
   typeBadge.textContent = card.type || '未知类型';
   meta.appendChild(typeBadge);
 

@@ -14,6 +14,61 @@ for (let count=1;count<=7;count++) for(let mask=1;mask<(1<<count);mask++) for(le
 for (const args of [[3,[],1],[3,[3],1],[3,[1.5],1],[3,[1],4],[3,[1],-1]]) assert.throws(()=>move.plan(...args));
 assert.equal(move.dragTarget(5,20,0,120,30,300),0);
 assert.equal(move.dragTarget(5,20,500,120,30,300),19);
+
+// Row arrows preserve the existing selection, including duplicate-text comments.
+function checkRowMove({ selected = [], direction = 'down', edge = false, batch = false, fail = false } = {}) {
+  const ui = {
+    console, KnowledgeBaseCommentMove: move,
+    window: { addEventListener() {} },
+    document: { activeElement: null, documentElement: { classList: { toggle() {} } } },
+    state: {
+      noteId: 'fixture', revision: 'before', pendingMutations: new Map(),
+      comments: Array.from({length: 4}, (_, index) => ({index, text: 'same'})),
+      fields: [], selectedIndices: new Set(selected), collapsedFields: new Set(),
+    },
+    dom: {}, htmlMDGroupCollapsedIds: new Set(),
+    commentCardNodeMap: new Map(), fieldHeaderByIndexMap: new Map(),
+    normalizeCommentIndex: Number, getCommentPositionByIndex: index => index,
+    getAppendTargetIndex: () => 4,
+    showToast() {}, debugLog() {}, formatLogPayload() {},
+    notifyCommentInteractionSettled() {}, syncHtmlMDGroupCollapseVisibility() {},
+    captureCommentViewState: () => ({selected: [...ui.state.selectedIndices].map(index => ({index, fingerprint: 'same'})), expanded: []}),
+    replaceSelection: indices => { ui.state.selectedIndices = new Set(indices); },
+    restoreSafeSelection: snapshot => { ui.state.selectedIndices = new Set(snapshot.selected.map(item => item.index)); },
+    applyDeferredCommentSnapshotIfReady() {},
+    sendURLToNative(action, params) { ui.request = params; },
+  };
+  vm.createContext(ui);
+  for (const file of ['actions-move.js', 'interactions.js', 'bridge-api.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/' + file), 'utf8'), ui);
+  }
+  ui.Bridge = ui.window.Bridge;
+  ui.updateUI = ui.applyCommentFilters = () => {};
+  if (batch) ui.moveSelectionBySteps(direction);
+  else if (edge) ui.quickMoveSingleCommentToEdge(1, direction);
+  else ui.quickMoveSingleComment(1, direction);
+  assert(ui.request, 'the move must reach the native transport');
+  assert.equal('preserveSelection' in ui.request, false, 'selection policy stays in the frontend');
+  const plan = move.plan(4, JSON.parse(ui.request.indexArr), ui.request.targetIndex);
+  if (!fail) {
+    ui.state.comments = plan.order.map((oldIndex, index) => ({...ui.state.comments[oldIndex], index}));
+    ui.state.revision = 'after';
+  }
+  ui.Bridge.completeAction({
+    requestId: ui.request.requestId, noteId: 'fixture', success: !fail,
+    order: plan.order, selectedIndices: plan.selectedIndices,
+    preferredCommentIndex: plan.selectedIndices[0], currentRevision: 'after',
+  });
+  const expected = fail ? selected : batch ? plan.selectedIndices : selected.map(index => plan.order.indexOf(index));
+  assert.deepEqual([...ui.state.selectedIndices], expected);
+  assert.equal(ui.state.pendingMutations.size, 0);
+}
+for (const direction of ['up', 'down']) for (const edge of [false, true]) {
+  for (const selected of [[], [0, 2], [1], [1, 2]]) checkRowMove({direction, edge, selected});
+  checkRowMove({direction, edge, selected: [0, 2], fail: true});
+}
+checkRowMove({selected: [1, 2], batch: true});
+
 const source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
 const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =');
 const end=source.indexOf('\n/**',source.indexOf('knowledgebaseWebController.prototype.moveComments =',start));

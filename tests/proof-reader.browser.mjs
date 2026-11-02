@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PROOF_PLAYWRIGHT || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, '.tmp/proof-reader-round2');
+const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/proof-reader-round2');
 await fs.mkdir(output, { recursive: true });
 const ink = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="840" height="260" viewBox="0 0 840 260"><rect width="840" height="260" fill="white"/><g fill="#183b76" font-family="Georgia,serif" font-style="italic"><text x="45" y="70" font-size="29">n = 1:  1 = 1(1 + 1) / 2</text><text x="45" y="136" font-size="29">S(k + 1) = k(k + 1)/2 + (k + 1)</text><text x="192" y="202" font-size="31">= (k + 1)(k + 2) / 2</text></g><path d="M185 220 Q380 230 664 216" fill="none" stroke="#a83131" stroke-width="3"/></svg>').toString('base64');
 const comments = [
@@ -22,7 +22,7 @@ const comments = [
   { index: 14, detailedType: 'markdownComment', htmlMarkdownType: 'check', htmlMarkdownContent: '检验 $n=2$：左边 $1+2=3$，右边 $2\\times3/2=3$。' },
 ];
 const payload = { noteId: 'DEMO-NOTE', noteTitle: '前 n 个正整数的和', revision: 'revision-1', requestId: 1, field: { name: '证明', index: 4, startIndex: 5, endIndex: 14, commentIndices: comments.map(item => item.index) }, comments };
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], channel: 'chrome', headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.route('http://proof-reader.test/**', async route => {

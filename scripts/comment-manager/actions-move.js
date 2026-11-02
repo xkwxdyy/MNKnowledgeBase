@@ -281,7 +281,7 @@
 	        exitMoveMode();
 	      }
 
-	      const submitted = submitCommentMove([normalizedIndex], target.targetIndex);
+	      const submitted = submitCommentMove([normalizedIndex], target.targetIndex, { preserveSelection: true });
 	      if (!submitted) return false;
 
 	    }
@@ -318,7 +318,7 @@
       }
 
       const targetIndex = moveDirection === 'up' ? 0 : getAppendTargetIndex();
-      const submitted = submitCommentMove([normalizedIndex], targetIndex);
+      const submitted = submitCommentMove([normalizedIndex], targetIndex, { preserveSelection: true });
       if (!submitted) return false;
 
       return true;

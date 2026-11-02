@@ -2,54 +2,35 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>MNKnowledgeBase · 归类卡片标题整理</title>
+  <link rel="stylesheet" href="./styles/workbench-tokens.css" />
   <style>
-    /* Hallmark · genre: modern-minimal · macrostructure: Map / Diagram · theme: Cobalt · enrichment: none · nav: N9 · footer: Ft2 */
     :root {
       color-scheme: light dark;
       accent-color: var(--accent);
-      --paper: oklch(98.5% 0.004 250);
-      --paper-2: oklch(96.8% 0.006 250);
-      --paper-3: oklch(94.8% 0.008 250);
-      --ink: oklch(24% 0.02 258);
-      --ink-2: oklch(36% 0.018 257);
-      --muted: oklch(57% 0.018 257);
-      --rule: oklch(87% 0.012 250);
-      --rule-strong: oklch(78% 0.018 250);
-      --accent: oklch(58% 0.20 256);
-      --accent-soft: oklch(93% 0.045 256);
-      --accent-ink: oklch(98% 0.004 250);
-      --graphite: oklch(22% 0.016 260);
-      --success: oklch(48% 0.12 155);
-      --warning: oklch(57% 0.14 72);
-      --highlight: oklch(88% 0.14 92);
-      --highlight-branch: oklch(91% 0.09 245);
-      --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --font-body: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --paper: var(--color-paper);
+      --paper-2: var(--color-paper-2);
+      --paper-3: var(--color-paper-3);
+      --ink: var(--color-ink);
+      --ink-2: var(--color-ink);
+      --muted: var(--color-muted);
+      --rule: var(--color-rule);
+      --rule-strong: var(--color-rule-strong);
+      --accent: var(--color-accent);
+      --accent-soft: var(--color-accent-soft);
+      --accent-ink: var(--color-accent-ink);
+      --graphite: var(--color-ink);
+      --success: var(--color-accent-strong);
+      --warning: var(--color-amber);
+      --highlight: var(--color-amber-soft);
+      --highlight-branch: var(--color-blue-soft);
+
+
+
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --paper: oklch(18% 0.015 255);
-        --paper-2: oklch(21.5% 0.018 255);
-        --paper-3: oklch(25% 0.02 255);
-        --ink: oklch(94% 0.01 250);
-        --ink-2: oklch(84% 0.014 252);
-        --muted: oklch(68% 0.02 255);
-        --rule: oklch(32% 0.02 255);
-        --rule-strong: oklch(44% 0.026 255);
-        --accent: oklch(68% 0.16 256);
-        --accent-soft: oklch(28% 0.055 256);
-        --accent-ink: oklch(15% 0.015 255);
-        --graphite: oklch(8% 0.01 260);
-        --success: oklch(72% 0.13 155);
-        --warning: oklch(76% 0.14 75);
-        --highlight: oklch(42% 0.12 92);
-        --highlight-branch: oklch(38% 0.1 245);
-      }
-    }
+
     * { box-sizing: border-box; }
     ::selection { background: var(--accent-soft); color: var(--ink); }
     html, body { min-height: 100%; overflow-x: clip; }
@@ -57,36 +38,36 @@
     button, input, select { font: inherit; }
     button { cursor: pointer; }
     button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .app { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
-    .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 20px 24px 16px; border-bottom: 1px solid var(--rule); background: color-mix(in oklab, var(--paper) 92%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; }
-    .eyebrow, .mono-label { color: var(--muted); font: 600 10px/1.2 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
+    .app { height: 100vh; height: 100dvh; min-width: 0; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--rule); background: color-mix(in oklab, var(--paper) 92%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; }
+    .eyebrow, .mono-label { color: var(--muted); font: 600 12px/1.2 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
     h1, h2, h3, p { margin: 0; }
-    h1 { margin-top: 7px; color: var(--ink); font: 600 clamp(24px, 3vw, 38px)/1.05 var(--font-display); letter-spacing: -.035em; }
+    h1 { margin-top: 0; color: var(--ink); font: 650 var(--text-lg)/1.4 var(--font-display); letter-spacing: -.035em; }
     .lede { margin-top: 9px; max-width: 780px; color: var(--muted); }
     .top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-    .status { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 1px solid var(--rule); color: var(--muted); background: var(--paper-2); font: 500 11px var(--font-mono); }
+    .status { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 1px solid var(--rule); color: var(--muted); background: var(--paper-2); font: 500 12px var(--font-mono); }
     .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
     .status[data-kind="warning"]::before { background: var(--warning); }
-    .btn { border: 1px solid var(--rule-strong); border-radius: 6px; padding: 7px 11px; color: var(--ink-2); background: var(--paper); transition: border-color .18s ease, color .18s ease, background .18s ease; }
+    .btn { border: 1px solid var(--rule-strong); border-radius: var(--radius-md); padding: 7px 11px; color: var(--ink-2); background: var(--paper); transition: border-color .18s ease, color .18s ease, background .18s ease; }
     .btn:hover { border-color: var(--accent); color: var(--accent); }
     .btn.primary { border-color: var(--accent); color: var(--accent-ink); background: var(--accent); }
-    .btn.primary:hover { color: var(--accent-ink); background: oklch(52% 0.2 256); }
+    .btn.primary:hover { color: var(--accent-ink); background: var(--color-accent-strong); }
     .btn:disabled { cursor: not-allowed; opacity: .45; }
     .file-btn { position: relative; overflow: hidden; }
     .file-btn input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
 
     .toolbar { display: flex; align-items: center; gap: 10px; padding: 11px 24px; border-bottom: 1px solid var(--rule); background: var(--paper-2); }
-    .toolbar .root-label { color: var(--muted); font: 600 10px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
-    .toolbar select { min-width: min(560px, 70vw); border: 1px solid var(--rule-strong); border-radius: 6px; padding: 8px 10px; color: var(--ink); background: var(--paper); }
-    .toolbar input { width: 190px; border: 1px solid var(--rule-strong); border-radius: 6px; padding: 8px 10px; color: var(--ink); background: var(--paper); }
+    .toolbar .root-label { color: var(--muted); font: 600 12px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+    .toolbar select { min-width: 0; width: min(560px, 100%); border: 1px solid var(--rule-strong); border-radius: var(--radius-md); padding: 8px 10px; color: var(--ink); background: var(--paper); }
+    .toolbar input { min-width: 0; width: 190px; border: 1px solid var(--rule-strong); border-radius: var(--radius-md); padding: 8px 10px; color: var(--ink); background: var(--paper); }
     .toolbar .count { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 
-    .main { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; }
+    .main { min-height: 0; min-width: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) 350px; }
     .map-panel { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto 1fr; border-right: 1px solid var(--rule); }
     .map-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--rule); }
-    .map-head h2 { margin-top: 5px; color: var(--ink); font: 600 18px/1.1 var(--font-display); }
+    .map-head h2 { margin-top: 0; color: var(--ink); font: 600 18px/1.1 var(--font-display); }
     .map-head p { margin-top: 5px; color: var(--muted); font-size: 12px; }
-    .map-hint { color: var(--accent); font: 500 11px var(--font-mono); text-align: right; }
+    .map-hint { color: var(--accent); font: 500 12px var(--font-mono); text-align: right; }
     .map-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; background: var(--paper); }
     .mindmap-stage { position: relative; min-width: 900px; min-height: 620px; padding: 22px; }
     .mindmap-lines { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
@@ -94,15 +75,15 @@
     .mindmap-lines path.compressed-path { stroke-dasharray: 6 5; }
     .mindmap-lines path.selected-path { stroke: var(--accent); stroke-width: 2.5; }
     .mindmap-nodes { position: relative; }
-    .mind-node { position: absolute; width: 260px; min-height: 82px; padding: 11px 12px; border: 1px solid var(--rule-strong); border-radius: 9px; color: var(--ink-2); background: var(--paper); box-shadow: 0 1px 2px color-mix(in oklab, var(--ink) 5%, transparent); text-align: left; cursor: pointer; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
+    .mind-node { position: absolute; width: 260px; min-height: 82px; padding: 11px 12px; border: 1px solid var(--rule-strong); border-radius: var(--radius-panel); color: var(--ink-2); background: var(--paper); box-shadow: 0 1px 2px color-mix(in oklab, var(--ink) 5%, transparent); text-align: left; cursor: pointer; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
     .mind-node:hover { border-color: var(--accent); transform: translateY(-1px); }
     .mind-node.root { color: var(--ink-2); border-color: var(--accent); background: var(--paper); }
     .mind-node.selected { border: 2px solid var(--accent); background: var(--accent-soft); }
     .mind-node.root.selected { border-color: var(--accent); background: var(--accent-soft); }
     .mind-node .node-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .mind-node .node-type { color: var(--muted); font: 600 10px var(--font-mono); letter-spacing: .05em; }
+    .mind-node .node-type { color: var(--muted); font: 600 12px var(--font-mono); letter-spacing: .05em; }
     .mind-node.root .node-type { color: var(--accent); }
-    .mind-node .node-count { color: var(--muted); font: 10px var(--font-mono); white-space: nowrap; }
+    .mind-node .node-count { color: var(--muted); font: 12px var(--font-mono); white-space: nowrap; }
     .mind-node.root .node-count { color: var(--muted); }
     .mind-node .node-title { display: -webkit-box; margin-top: 8px; overflow: hidden; color: var(--ink); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; outline: none; }
     .mind-node .node-title[contenteditable="true"] { cursor: text; box-shadow: inset 0 -2px 0 var(--accent); }
@@ -111,50 +92,50 @@
     .mind-node.root .node-title { color: var(--ink); }
     .mind-node .node-marker { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
     .mind-node.root .node-marker { background: var(--accent); }
-    .empty-map { display: grid; place-items: center; min-height: 560px; color: var(--muted); }
+    .empty-map { display: grid; place-items: center; min-height: 360px; color: var(--muted); }
 
     .inspector { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; background: var(--paper-2); }
     .inspector-head { padding: 15px 16px 12px; border-bottom: 1px solid var(--rule); }
-    .inspector-head h2 { margin-top: 6px; color: var(--ink); font: 600 18px/1.1 var(--font-display); }
+    .inspector-head h2 { margin-top: 0; color: var(--ink); font: 600 18px/1.1 var(--font-display); }
     .inspector-head p { margin-top: 6px; color: var(--muted); font-size: 12px; }
     .inspector-body { padding: 15px 16px 28px; }
     .overlap-summary { padding: 12px; border: 1px solid color-mix(in oklab, var(--accent) 32%, var(--rule)); background: var(--paper); }
-    .overlap-summary .overlap-label { color: var(--muted); font: 600 10px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
-    .overlap-summary .overlap-value { margin-top: 7px; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
-    .overlap-summary .overlap-meta { margin-top: 7px; color: var(--muted); font-size: 11px; }
+    .overlap-summary .overlap-label { color: var(--muted); font: 600 12px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
+    .overlap-summary .overlap-value { margin-top: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+    .overlap-summary .overlap-meta { margin-top: 0; color: var(--muted); font-size: 12px; }
     .option { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
     .option input { margin-top: 3px; accent-color: var(--accent); }
-    .option span small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .option span small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
     .plan-box { margin-top: 18px; padding: 12px; border: 1px solid var(--rule); background: var(--paper); }
-    .plan-box .plan-number { margin-top: 7px; color: var(--ink); font: 600 30px var(--font-display); }
-    .plan-box p { margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .plan-box .plan-number { margin-top: 0; color: var(--ink); font: 600 30px var(--font-display); }
+    .plan-box p { margin-top: 3px; color: var(--muted); font-size: 12px; }
     .plan-items { display: grid; gap: 7px; margin-top: 11px; }
-    .plan-item { padding: 8px; border-left: 2px solid var(--accent); background: var(--accent-soft); font-size: 11px; }
+    .plan-item { padding: 8px; border-left: 2px solid var(--accent); background: var(--accent-soft); font-size: 12px; }
     .plan-item strong { display: block; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
     .plan-item span { display: block; margin-top: 3px; color: var(--success); overflow-wrap: anywhere; }
-    .plan-more { color: var(--muted); font-size: 11px; }
+    .plan-more { color: var(--muted); font-size: 12px; }
     .final-step { margin-top: 18px; padding: 12px; border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--rule)); background: var(--accent-soft); }
     .final-step strong { color: var(--ink); font-size: 12px; }
-    .final-step p { margin-top: 5px; color: var(--ink-2); font-size: 11px; }
+    .final-step p { margin-top: 5px; color: var(--ink-2); font-size: 12px; }
     .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: color-mix(in oklab, var(--graphite) 42%, transparent); }
     .modal-backdrop[hidden] { display: none; }
-    .modal { width: min(460px, 100%); padding: 18px; border: 1px solid var(--rule-strong); border-radius: 10px; background: var(--paper); box-shadow: 0 18px 50px color-mix(in oklab, var(--graphite) 25%, transparent); }
-    .modal h2 { margin-top: 7px; color: var(--ink); font: 600 21px/1.1 var(--font-display); }
+    .modal { width: min(460px, 100%); padding: 18px; border: 1px solid var(--rule-strong); border-radius: var(--radius-panel); background: var(--paper); box-shadow: 0 18px 50px color-mix(in oklab, var(--graphite) 25%, transparent); }
+    .modal h2 { margin-top: 0; color: var(--ink); font: 600 21px/1.1 var(--font-display); }
     .modal p { margin-top: 8px; color: var(--muted); font-size: 12px; }
     .modal-summary { margin-top: 13px; padding: 10px; border-left: 2px solid var(--accent); color: var(--ink-2); background: var(--accent-soft); font-size: 12px; }
     .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 17px; }
     .modal-actions .cancel { grid-column: 1 / -1; color: var(--muted); border-color: transparent; background: transparent; }
-    .footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 47px; padding: 8px 18px; border-top: 1px solid var(--rule); color: var(--muted); background: var(--paper); font-size: 11px; }
+    .footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 47px; padding: 8px 18px; border-top: 1px solid var(--rule); color: var(--muted); background: var(--paper); font-size: 12px; }
     .footer strong { color: var(--ink-2); font-weight: 600; }
     .footer-actions { display: flex; align-items: center; gap: 7px; }
     .toast { position: fixed; right: 18px; bottom: 62px; z-index: 10; max-width: min(430px, calc(100vw - 36px)); padding: 10px 12px; border: 1px solid var(--rule-strong); color: var(--ink); background: var(--paper); box-shadow: 0 5px 18px color-mix(in oklab, var(--ink) 12%, transparent); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s ease, transform .2s ease; }
     .toast.show { opacity: 1; transform: none; }
-    code { font: 10px var(--font-mono); }
+    code { font: 12px var(--font-mono); }
     h1, .map-head h2, .inspector-head h2, .modal h2 { text-wrap: balance; }
     .lede, .map-head p, .inspector-head p, .modal p, .final-step p { text-wrap: pretty; }
     .status, .toolbar .count, .mind-node .node-count, .plan-box .plan-number { font-variant-numeric: tabular-nums; }
-    @media (max-width: 980px) { .main { grid-template-columns: 1fr; } .map-panel { min-height: 660px; border-right: 0; border-bottom: 1px solid var(--rule); } .inspector { min-height: 420px; } .toolbar { flex-wrap: wrap; } .toolbar .count { margin-left: 0; } }
-    @media (max-width: 620px) { .topbar { display: block; padding: 16px; } .top-actions { justify-content: flex-start; margin-top: 14px; } .toolbar { padding: 10px 16px; } .toolbar select, .toolbar input { min-width: 0; width: 100%; } .map-head { display: block; padding: 13px 16px; } .map-hint { margin-top: 8px; text-align: left; } .footer { align-items: flex-start; flex-direction: column; } .footer-actions { width: 100%; } .footer-actions .btn { flex: 1; } }
+    @media (max-width: 980px) { .main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(360px, 55vh) auto; overflow-y: auto; } .map-panel { min-height: 0; border-right: 0; border-bottom: 1px solid var(--rule); } .inspector { min-height: 420px; } .toolbar { flex-wrap: wrap; } .toolbar .count { margin-left: 0; } }
+    @media (max-width: 620px) { .topbar { display: block; padding: var(--space-3); } .top-actions { justify-content: flex-start; margin-top: 14px; } .toolbar { padding: 10px 16px; } .toolbar select, .toolbar input { min-width: 0; width: 100%; } .map-head { display: block; padding: 13px 16px; } .map-hint { margin-top: 8px; text-align: left; } .footer { align-items: flex-start; flex-direction: column; } .footer-actions { width: 100%; } .footer-actions .btn { flex: 1; } }
     @media (pointer: coarse), (any-pointer: coarse) { .btn { min-height: 44px; padding: 8px 14px; } .toolbar select, .toolbar input { min-height: 44px; } .option { min-height: 44px; align-items: center; } }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
   </style>
@@ -163,20 +144,20 @@
   <div class="app">
     <header class="topbar">
       <div>
-        <div class="eyebrow">MNKnowledgeBase · 标题整理工作台</div>
+
         <h1>归类卡片标题整理</h1>
-        <p class="lede">这里只改归类卡片。命题卡和知识点卡片不参与编辑；确认保存时，可同步更新子孙卡片的前缀和链接。</p>
+        <p class="lede">编辑归类标题；保存时可同步更新子孙卡片的前缀和链接。</p>
       </div>
-      <div class="top-actions"><div class="status" id="status">演示数据已载入</div><label class="btn file-btn">载入完整 JSON<input id="fileInput" type="file" accept="application/json,.json"></label><button class="btn" id="resetBtn" type="button">重置预览</button></div>
+      <div class="top-actions"><div class="status" id="status">演示数据已载入</div><label class="btn file-btn">载入 JSON<input id="fileInput" type="file" accept="application/json,.json"></label><button class="btn" id="resetBtn" type="button">重置预览</button></div>
     </header>
     <div class="toolbar"><span class="root-label">根节点</span><input id="rootSearch" type="search" placeholder="筛选归类卡片…" aria-label="筛选归类卡片"><select id="rootSelect" aria-label="选择根节点"></select><span class="count" id="rootCount">—</span></div>
     <main class="main">
       <section class="map-panel">
-        <div class="map-head"><div><div class="eyebrow">Classification map</div><h2>归类卡片思维导图</h2><p>按卡片树层级展示父子关系；虚线表示中间隔着未显示的普通卡片。</p></div><div class="map-hint">点击标题直接编辑 · 黄=全部分支 · 蓝=部分分支</div></div>
+        <div class="map-head"><div><h2>归类卡片思维导图</h2><p>按卡片树层级展示父子关系；虚线表示中间隔着未显示的普通卡片。</p></div><div class="map-hint">点击标题直接编辑 · 黄=全部分支 · 蓝=部分分支</div></div>
         <div class="map-scroll"><div class="mindmap-stage" id="mindmapStage"><svg class="mindmap-lines" id="mindmapLines" aria-hidden="true"></svg><div class="mindmap-nodes" id="mindmapNodes"></div></div></div>
       </section>
       <aside class="inspector">
-        <div class="inspector-head"><div class="eyebrow">Live link preview</div><h2>连续公共前缀</h2><p>点击思维导图中的标题直接编辑；黄色部分从标题开头连续匹配，遇到首个差异后停止。</p></div>
+        <div class="inspector-head"><h2>连续公共前缀</h2><p>点击思维导图中的标题直接编辑；黄色部分从标题开头连续匹配，遇到首个差异后停止。</p></div>
         <div class="inspector-body">
           <div class="overlap-summary" id="overlapSummary"><div class="overlap-label">当前节点与下级的连续重合</div><div class="overlap-value">—</div><div class="overlap-meta">选择一个节点开始编辑</div></div>
           <label class="option"><input id="syncChildren" type="checkbox" checked><span>下级归类卡片同步跟随<small>黄色是全部分支共享的前缀，蓝色是仅部分分支共享的延伸；各自遇到差异立即停止。</small></span></label>

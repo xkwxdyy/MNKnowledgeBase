@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.DEFINITION_MERGE_PLAYWRIGHT || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, '.tmp/definition-merge-fix-20261022/browser');
+const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/definition-merge-fix-20261022/browser');
 await fs.mkdir(output, { recursive: true });
 
 const payload = {
@@ -41,7 +41,7 @@ const payload = {
 };
 
 const report = { result: 'running', viewports: [1280, 390], checks: [], screenshots: output };
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], channel: 'chrome', headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   const pageErrors = [];

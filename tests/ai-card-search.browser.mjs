@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = path.join(root, '.tmp/ai-card-search-verification');
+const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/ai-card-search-verification');
 await fs.mkdir(output, { recursive: true });
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
-  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization)\.css|scripts\/search\/[\w-]+\.js|resources\/search\/math-term-corpus\.runtime\.js)$/.test(pathname)) {
+  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js|resources\/search\/math-term-corpus\.runtime\.js)$/.test(pathname)) {
     response.writeHead(404).end();
     return;
   }
@@ -33,7 +33,7 @@ let browser;
 const errors = [];
 const checks = [];
 try {
-  browser = await chromium.launch({ executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless: true });
+  browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, reducedMotion: 'reduce' });
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript(() => { window.MNKBBridge = { postMessage: () => true }; });

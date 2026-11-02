@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <title>MNKnowledgeBase · 搜索知识库</title>
   <script>
@@ -14,6 +14,7 @@
     window.__MNKB_STARTUP_PERF_LOG__ = window.__MNKB_STARTUP_PERF_LOG__ === true;
     window.__MNKB_SEARCH_DEBUG__ = window.__MNKB_SEARCH_DEBUG__ === true;
   </script>
+  <link rel="stylesheet" href="./styles/workbench-tokens.css" />
   <link rel="stylesheet" href="./styles/search.css" />
   <link rel="stylesheet" href="./styles/organization.css">
 </head>
@@ -21,10 +22,10 @@
   <div class="topbar">
     <div class="topbar-main">
       <div class="quick-action-grid" role="group" aria-label="常用快捷操作">
-        <button id="locateMNSelectionBtn" class="btn quick-btn" type="button" title="定位 MarginNote 当前选中的卡片" aria-label="定位 MarginNote 当前选中的卡片">📍</button>
-        <button id="toggleFiltersBtn" class="btn quick-btn filter-toggle" type="button" aria-controls="filtersPanel" aria-expanded="true" aria-label="收起筛选工具栏">🔻</button>
-        <button id="refreshBtn" class="btn quick-btn" type="button" title="刷新搜索列表" aria-label="刷新搜索列表">🔄</button>
-        <button id="clearBtn" class="btn quick-btn" type="button" title="清空搜索与筛选条件" aria-label="清空搜索与筛选条件">🗑️</button>
+        <button id="locateMNSelectionBtn" class="btn quick-btn" type="button" title="定位 MarginNote 当前选中的卡片" aria-label="定位 MarginNote 当前选中的卡片"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6 7-12a7 7 0 0 0-14 0c0 6 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></button>
+        <button id="toggleFiltersBtn" class="btn quick-btn filter-toggle" type="button" aria-controls="filtersPanel" aria-expanded="true" aria-label="收起筛选工具栏"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7v7l-4-2v-5Z"/></svg></button>
+        <button id="refreshBtn" class="btn quick-btn" type="button" title="刷新搜索列表" aria-label="刷新搜索列表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
+        <button id="clearBtn" class="btn quick-btn" type="button" title="清空搜索与筛选条件" aria-label="清空搜索与筛选条件"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg></button>
       </div>
       <div class="search-input-wrap">
         <div class="search-input-caption">
@@ -76,10 +77,10 @@
           <option value="">本地检索</option>
         </select>
       </label>
-      <button id="aiCardSearchRefreshModelsBtn" class="ai-card-search-panel__icon-btn" type="button" title="刷新在线模型列表" aria-label="刷新在线模型列表">↻</button>
+      <button id="aiCardSearchRefreshModelsBtn" class="ai-card-search-panel__icon-btn" type="button" title="刷新在线模型列表" aria-label="刷新在线模型列表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
       <span id="aiCardSearchStatus" role="status" aria-live="polite" aria-atomic="true"></span>
       <button id="aiCardSearchRetryBtn" class="ai-card-search-panel__retry-btn" type="button" title="重新发送 AI 精排" aria-label="重新发送 AI 精排" hidden>重试精排</button>
-      <button id="aiCardSearchCloseBtn" class="ai-card-search-panel__close" type="button" title="退出智能检索" aria-label="退出智能检索">×</button>
+      <button id="aiCardSearchCloseBtn" class="ai-card-search-panel__close" type="button" title="退出智能检索" aria-label="退出智能检索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
   </section>
 

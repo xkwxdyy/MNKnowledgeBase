@@ -169,7 +169,6 @@ function setRefreshReloading(loading, options = {}) {
   }
   if (!dom.refreshBtn) return;
   dom.refreshBtn.disabled = state.isRefreshReloading;
-  dom.refreshBtn.textContent = '🔄';
   dom.refreshBtn.setAttribute('aria-busy', state.isRefreshReloading ? 'true' : 'false');
   dom.refreshBtn.setAttribute('aria-label', state.isRefreshReloading ? '正在刷新搜索列表' : '刷新搜索列表');
   dom.refreshBtn.title = state.isRefreshReloading ? '正在刷新搜索列表' : '刷新搜索列表';

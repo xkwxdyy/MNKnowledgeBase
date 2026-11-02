@@ -181,7 +181,7 @@
       updateUI();
     }
 
-    function beginCommentMutation(action, params) {
+    function beginCommentMutation(action, params, options = {}) {
       if (state.pendingMutations.size > 0) {
         return null;
       }
@@ -195,6 +195,7 @@
           ? '.quick-move-btn[data-direction="' + document.activeElement.dataset.direction + '"]' : '.comment-drag-handle',
         focusElement: document.activeElement,
         viewSnapshot: captureCommentViewState(),
+        preserveSelection: options.preserveSelection === true,
         draft: captureCommentMutationDraft(),
         collapsedFields: [...(state.collapsedFields || [])],
         collapsedGroups: [...htmlMDGroupCollapsedIds],
@@ -224,7 +225,10 @@
       if (result.success === true) {
         applyDeferredCommentSnapshotIfReady();
         if (Array.isArray(result.selectedIndices) && typeof applyCommentMoveReceipt === 'function') {
-          pendingCommentMoveReceipt = {...result, noteId: record.noteId, focusSelector: record.focusSelector, collapsedFields: record.collapsedFields, collapsedGroups: record.collapsedGroups, expanded: record.viewSnapshot.expanded};
+          const selectedIndices = record.preserveSelection && Array.isArray(result.order)
+            ? record.viewSnapshot.selected.map(item => result.order.indexOf(item.index)).filter(index => index >= 0)
+            : result.selectedIndices;
+          pendingCommentMoveReceipt = {...result, selectedIndices, noteId: record.noteId, focusSelector: record.focusSelector, collapsedFields: record.collapsedFields, collapsedGroups: record.collapsedGroups, expanded: record.viewSnapshot.expanded};
           applyCommentMoveReceipt();
           if (record.focusElement && record.focusElement.isConnected && !record.focusElement.closest('.comment-card')) record.focusElement.focus({preventScroll: true});
         }
@@ -262,7 +266,7 @@
       let mutationRequest = null;
       try {
         if (COMMENT_MUTATION_ACTION_NAMES.has(action)) {
-          mutationRequest = beginCommentMutation(action, params);
+          mutationRequest = beginCommentMutation(action, params, options);
           if (!mutationRequest) return false;
           postToNative(action, mutationRequest.params);
         } else {
@@ -369,9 +373,12 @@
         toBottom: !!toBottom,
       })),
 
-      moveComments: createIndexedBridgeMethod('moveComments', '移动', (targetIndex) => ({
-        targetIndex,
-      })),
+      moveComments(noteId, indexArr, targetIndex, options = {}) {
+        return bridgeInvoke('moveComments', buildNativeIndexPayload(noteId, indexArr, { targetIndex }), {
+          errorPrefix: '移动',
+          preserveSelection: options.preserveSelection === true,
+        });
+      },
 
       deleteComments: createIndexedBridgeMethod('deleteComments', '删除'),
       deleteBidirectionalLinks: createIndexedBridgeMethod('deleteBidirectionalLinks', '双向删除'),

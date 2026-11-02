@@ -648,9 +648,7 @@ function updateFilterToggleLabel() {
   const count = getActiveFilterCount();
   dom.toggleFiltersBtn.dataset.activeCount = count > 0 ? String(count) : '';
   const isQuickButton = dom.toggleFiltersBtn.classList.contains('quick-btn');
-  dom.toggleFiltersBtn.textContent = isQuickButton
-    ? '🔻'
-    : (count > 0 ? `筛选 · ${count}` : '筛选');
+  if (!isQuickButton) dom.toggleFiltersBtn.textContent = count > 0 ? `筛选 · ${count}` : '筛选';
   dom.toggleFiltersBtn.title = isFilterPanelCollapsed
     ? (count > 0 ? `展开筛选，当前有 ${count} 项生效` : '展开筛选')
     : (count > 0 ? `收起筛选，当前有 ${count} 项生效` : '收起筛选');
@@ -689,13 +687,11 @@ function dismissFilterPanel(options = {}) {
   applyFilterPanelState(true, { skipSave: !persist });
 
   if (options.restoreToggleFocus && dom.toggleFiltersBtn) {
-    requestAnimationFrame(() => {
-      try {
-        dom.toggleFiltersBtn.focus({ preventScroll: true });
-      } catch (error) {
-        dom.toggleFiltersBtn.focus();
-      }
-    });
+    try {
+      dom.toggleFiltersBtn.focus({ preventScroll: true });
+    } catch (error) {
+      dom.toggleFiltersBtn.focus();
+    }
   }
   return true;
 }

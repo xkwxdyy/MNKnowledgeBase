@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const allowed = new Set(JSON.parse(await fs.readFile(path.join(root, 'build/payload.json'), 'utf8')));
-const out = path.join(root, '.tmp/organization-verification'); await fs.mkdir(out, { recursive:true });
+const out = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/organization-verification'); await fs.mkdir(out, { recursive:true });
 const server = http.createServer(async (request, response) => {
   const file = new URL(request.url,'http://localhost').pathname.slice(1);
   if (!allowed.has(file)) return response.writeHead(404).end();
@@ -15,7 +15,7 @@ const server = http.createServer(async (request, response) => {
   catch { response.writeHead(404).end(); }
 });
 await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
-const browser = await chromium.launch({ executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless:true });
+const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless:true });
 const checks=[], errors=[];
 try {
   const page = await browser.newPage({ viewport:{width:1360,height:950} });

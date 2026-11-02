@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 const {chromium} = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
-const output = new URL('../.tmp/comment-modal-keyboard-20261031/', import.meta.url);
+const output = process.env.MNKB_BROWSER_OUTPUT ? new URL('file://' + process.env.MNKB_BROWSER_OUTPUT.replace(/\/$/, '') + '/') : new URL('../.tmp/comment-modal-keyboard-20261031/', import.meta.url);
 await fs.mkdir(output, {recursive: true});
-const browser = await chromium.launch({executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless: true});
+const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless: true});
 try {
   const page = await browser.newPage({viewport: {width: 1000, height: 650}, hasTouch: true});
   const errors = [], results = [];

@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = path.join(root, '.tmp/search-ui-verification');
+const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/search-ui-verification');
 await fs.mkdir(output, { recursive: true });
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
   // Serve only the page and runtime assets; never expose .tmp or repository metadata.
-  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
+  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
     response.writeHead(404).end();
     return;
   }
@@ -31,7 +31,7 @@ let browser;
 const errors = [];
 const checks = [];
 try {
-  browser = await chromium.launch({
+  browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],
     executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined,
     headless: true,
   });

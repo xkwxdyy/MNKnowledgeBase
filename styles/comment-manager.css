@@ -1295,7 +1295,7 @@
   border-radius: var(--radius-sm);
   color: var(--color-muted);
   background: var(--color-paper-2);
-  font: var(--text-xs)/1.2 var(--font-mono);
+  font: var(--text-sm)/1.2 var(--font-mono);
 }
 
 .field-header.selected {
@@ -1346,7 +1346,7 @@
   font-size: var(--text-xs);
 }
 
-.comment-index { color: var(--color-ink); font: 700 var(--text-xs)/1 var(--font-mono); }
+.comment-index { color: var(--color-ink); font: 700 var(--text-sm)/1 var(--font-mono); }
 
 .comment-type-label {
   padding: var(--space-1) var(--space-2);
@@ -1354,7 +1354,7 @@
   border-radius: var(--radius-sm);
   color: var(--color-muted);
   background: var(--color-paper-2);
-  font: var(--text-xs)/1.2 var(--font-mono);
+  font: var(--text-sm)/1.2 var(--font-mono);
 }
 
 .comment-checkbox,

@@ -6,14 +6,14 @@ import vm from 'node:vm';
 import handwritingFixtures from './fixtures/handwriting.js';
 import {fileURLToPath} from 'node:url';
 const {chromium}=await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
-const root=fileURLToPath(new URL('../',import.meta.url)),out=path.join(root,'.tmp/comment-interactions-verification');
+const root=fileURLToPath(new URL('../',import.meta.url)),out=process.env.MNKB_BROWSER_OUTPUT || path.join(root,'.tmp/comment-interactions-verification');
 await fs.mkdir(out,{recursive:true});
 // Native property-form media is converted by the production preview module.
 const previewContext=vm.createContext({MNUtil:{getMediaByHash:()=>({base64Encoding:handwritingFixtures.drawing().toString('base64')})}});
 for(const file of ['KnowledgeBaseHandwritingDecoder.js','KnowledgeBaseHandwritingPreview.js']) vm.runInContext(await fs.readFile(path.join(root,file),'utf8'),previewContext);
 const inkPreview=previewContext.KnowledgeBaseHandwritingPreview.renderMediaDataURI('synthetic-drawing').dataURI;
 
-const browser=await chromium.launch({executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined,headless:true});
+const browser=await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined,headless:true});
 const results=[],errors=[];
 try {
  const page=await browser.newPage({viewport:{width:1000,height:650}});page.on('pageerror',e=>errors.push(e.stack));
