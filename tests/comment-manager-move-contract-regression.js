@@ -14,6 +14,15 @@ for (let count=1;count<=7;count++) for(let mask=1;mask<(1<<count);mask++) for(le
 for (const args of [[3,[],1],[3,[3],1],[3,[1.5],1],[3,[1],4],[3,[1],-1]]) assert.throws(()=>move.plan(...args));
 assert.equal(move.dragTarget(5,20,0,120,30,300),0);
 assert.equal(move.dragTarget(5,20,500,120,30,300),19);
+// Relative stepping: small travel moves one slot at a time and clamps at both ends.
+assert.equal(move.stepTarget(5,20,0,32),5);
+assert.equal(move.stepTarget(5,20,15,32),5);
+assert.equal(move.stepTarget(5,20,16,32),6);
+assert.equal(move.stepTarget(5,20,-16,32),4);
+assert.equal(move.stepTarget(5,20,140,32),9);
+assert.equal(move.stepTarget(5,20,-1000,32),0);
+assert.equal(move.stepTarget(5,20,1000,32),19);
+assert.equal(move.stepTarget(0,1,500,32),0);
 
 // Row arrows preserve the existing selection, including duplicate-text comments.
 function checkRowMove({ selected = [], direction = 'down', edge = false, batch = false, fail = false } = {}) {
@@ -68,6 +77,25 @@ for (const direction of ['up', 'down']) for (const edge of [false, true]) {
   checkRowMove({direction, edge, selected: [0, 2], fail: true});
 }
 checkRowMove({selected: [1, 2], batch: true});
+
+// The row menu promises a single-comment move even when that row is part of a
+// multi-selection. The batch destination button continues to use its selection.
+for (const selected of [[0, 1], [0, 1, 3], [], [0], [1]]) {
+  const calls = [];
+  const ui = {
+    state: { selectedIndices: new Set(selected), selectionAnchor: null },
+    normalizeCommentIndex: value => Number(value),
+    replaceSelection(indices) { ui.state.selectedIndices = new Set(indices); },
+    updateUI() {},
+    openCompactToolsPanel(panel) { calls.push([panel, ...ui.state.selectedIndices]); },
+  };
+  vm.createContext(ui);
+  vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/actions-move.js'), 'utf8'), ui);
+  ui.openMoveDestinationForComment(0);
+  assert.deepEqual([...ui.state.selectedIndices], [0], 'row destination must never include other selected comments');
+  assert.equal(ui.state.selectionAnchor, 0);
+  assert.deepEqual(calls, [['organize', 0]]);
+}
 
 const source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
 const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =');

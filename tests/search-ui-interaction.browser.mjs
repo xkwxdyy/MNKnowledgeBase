@@ -192,10 +192,16 @@ try {
   assert.equal(await page.locator(':focus').getAttribute('id'), 'searchInput', 'returning to search must not have its focus stolen');
   await page.locator('#sidebarPanelBtn').click();
   await page.setViewportSize({ width: 1280, height: 812 });
-  await page.waitForFunction(() => !document.querySelector('#sidebar').classList.contains('show'));
-  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarPanelBtn', 'viewport expansion must not strand focus on a hidden close control');
+  await page.waitForFunction(() => document.querySelector('#sidebar').classList.contains('show'));
+  const desktopModalRect = await page.locator('#sidebar').boundingBox();
+  assert.ok(desktopModalRect.x > 40 && desktopModalRect.x + desktopModalRect.width < 1240, 'wide viewport must present a centered floating glass window');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarCloseBtn', 'viewport expansion must retain focus on the visible close control');
   assert.equal(await page.locator('#sidebar').getAttribute('aria-hidden'), 'false');
-  checks.push('drawer close/Escape restores the opener; sticky close remains reachable; search and viewport changes retain usable focus');
+  await page.screenshot({ path: path.join(output, 'search-floating-workbench-1280.png') });
+  await page.locator('#sidebarCloseBtn').click();
+  assert.equal(await page.locator('#sidebar').getAttribute('aria-hidden'), 'true');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarPanelBtn');
+  checks.push('floating glass workbench close/Escape restores the opener; sticky close remains reachable; search and viewport changes retain usable focus');
 
   await page.evaluate(() => {
     state.searchHistory = { normal: [], ai: [] };
@@ -432,6 +438,32 @@ try {
   assert.ok(chipRect.height >= 44, 'touch filter removal needs a 44px target');
   await touchPage.close();
   checks.push('320px touch: 44px shortcuts, usable search field, filter panel fits');
+  const safetyPage = await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});
+  safetyPage.on('pageerror',error=>errors.push(error.message));
+  await safetyPage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  await safetyPage.evaluate(()=>{
+    sendURLToNative=()=>true;
+    setCardsForDataset('knowledge',[{id:'SAFE-A',title:'目标知识点',type:'命题'}]);
+    window.safetyRequests=[];postBridge=(action,params)=>{window.safetyRequests.push({action,params});return true;};
+  });
+  await safetyPage.waitForFunction(()=>document.querySelector('.card[data-id="SAFE-A"]')&&!state.isRenderingResults);
+  await safetyPage.locator('.card[data-id="SAFE-A"] .card-title').click();
+  await safetyPage.evaluate(()=>{document.querySelector('#organizationCustom').open=true;setSidebarOperation('merge',{save:false});});
+  const mergeButton=safetyPage.locator('#mergeDuplicateKnowledgeNoteToTargetNoteBtn');
+  await mergeButton.focus();
+  await safetyPage.keyboard.down('Enter');await safetyPage.keyboard.down('Enter');await safetyPage.keyboard.up('Enter');
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),0,'holding Enter cannot confirm a destructive action');
+  await mergeButton.press('Enter');
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),1);
+  await safetyPage.evaluate(()=>{
+    const request=window.safetyRequests[0];
+    completeSidebarAction({action:request.action,section:request.params.sidebarSection,requestId:request.params.sidebarRequestId,
+      success:false,uncertain:true,message:'模拟原生结果未知'});
+    handleMoveSidebarAction('SAFE-A');handleAddTemplateCardAction('SAFE-A');
+  });
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),1,'unknown merge results block move and template retries');
+  await safetyPage.close();
+  checks.push('sidebar Enter repeat cannot confirm; unknown native results block other mutation sections');
   assert.deepEqual(errors, [], 'page must not raise uncaught JavaScript errors');
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors }, null, 2));
   console.log(`search UI browser regression ok (${checks.length} groups); screenshots: ${output}`);

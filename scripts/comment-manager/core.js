@@ -769,7 +769,7 @@
         dom.compactPanelBackdrop.classList.add('show');
         dom.compactPanelBackdrop.setAttribute('aria-hidden', 'false');
       }
-      setCompactPanelTitle(normalizedPanel === 'fields' ? '字段导航' : '整理评论');
+      setCompactPanelTitle(normalizedPanel === 'fields' ? '字段导航' : '移动到字段或位置');
       dom.compactToolTabs.forEach((button) => {
         const active = button.dataset.compactPanel === normalizedPanel;
         button.classList.toggle('active', active);

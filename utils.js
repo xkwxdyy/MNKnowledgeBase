@@ -2076,7 +2076,7 @@ class KnowledgeBaseTemplate {
     } catch (_) {}
     try {
       const text = String(value);
-      if (text === "null" || text === "<null>" || text === "NSNull") return true;
+      if (text === "null" || text === "<null>" || text === "NSNull" || text === "[object NSNull]") return true;
     } catch (_) {}
     return false;
   }
@@ -3339,9 +3339,18 @@ class KnowledgeBaseTemplate {
     return created;
   }
 
+  static assertSynchronousMakeAvailable(note) {
+    if (typeof KnowledgeBaseDefinitionConcept === 'undefined') return;
+    const runtime = KnowledgeBaseDefinitionConcept.getRuntime();
+    if (typeof runtime.isPending !== 'function' || runtime.isPending(note)) {
+      throw new Error("卡片仍在后台识别，未执行移动或制卡；请等待识别完成后重新操作");
+    }
+  }
+
   static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {
     addToReview = !!addToReview && this.shouldAutoAddToReview()
-    if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
+    if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
+    if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeCard(current, addToReview, reviewEverytime, { ...options, silent: true }))) return note
     this.assertMakeCardTemplateAvailable(note, { ...options, directMakeCard: true })
@@ -3660,7 +3669,8 @@ class KnowledgeBaseTemplate {
    */
   static makeNote(note, addToReview = true, reviewEverytime = true, focus = true, options = {}) {
     addToReview = !!addToReview && this.shouldAutoAddToReview()
-    if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
+    if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
+    if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeNote(current, addToReview, reviewEverytime, false, { ...options, silent: true }))) return note
     this.assertMakeCardTemplateAvailable(note, options)
@@ -4124,14 +4134,14 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} note - 要处理的卡片
    * @returns {number} 返回删除的评论数量
    */
-  static keepOnlyExcerpt(note) {
+  static keepOnlyExcerpt(note, options = {}) {
     if (note) {
-      this.keepOnlyExcerptAndTitle(note); // 先保留标题
+      this.keepOnlyExcerptAndTitle(note, options); // 先保留标题
       note.noteTitle = "";
     }
   }
 
-  static keepOnlyExcerptAndTitle(note) {
+  static keepOnlyExcerptAndTitle(note, options = {}) {
     if (note) {
       // 获取所有评论的详细类型
       const comments = note.MNComments;
@@ -4161,6 +4171,7 @@ class KnowledgeBaseTemplate {
         }
       }
       
+      if (options.preserveNativeExcerpts === true) this.assertMergeCommentRemovalSafe(note, indicesToRemove);
       // 从后往前删除评论（避免索引变化问题）
       indicesToRemove.sort((a, b) => b - a);
       for (const index of indicesToRemove) {
@@ -4870,6 +4881,9 @@ class KnowledgeBaseTemplate {
         || (!!options.allowMediaExcerpt && !!note.excerptPic)
       if (shouldConvert) {
         const oldNoteId = note.noteId
+        const excerptSafety = typeof KnowledgeBaseMergeTransaction !== "undefined" ? KnowledgeBaseMergeTransaction : null
+        const sourceExcerptSnapshot = excerptSafety && typeof excerptSafety.captureNativeExcerptSnapshot === "function"
+          ? excerptSafety.captureNativeExcerptSnapshot(note.note || note) : null
         const parentNoteId = String(parentNote && parentNote.noteId || "")
         const requestedDocId = String(note.docMd5 || note.docId || "").trim()
         const requestedPageNumber = Number(note.startPage)
@@ -4924,16 +4938,38 @@ class KnowledgeBaseTemplate {
         }
         
         const sourceTitle = note.noteTitle
+        const sourceChildren = Array.from(note.childNotes || [])
+        const sourceChildIds = sourceChildren.map(child => String(child.noteId || ""))
+        if (sourceChildIds.some(id => !id) || new Set(sourceChildIds).size !== sourceChildIds.length) {
+          throw new Error("non-excerpt-child-identity-unverified")
+        }
+        const assertConvertedChildren = () => {
+          const current = MNNote.new(newNote.noteId, false)
+          if (!current) throw new Error("non-excerpt-child-target-unavailable")
+          const actual = Array.from(current.childNotes || []).map(child => String(child.noteId || ""))
+          if (actual.length !== sourceChildIds.length || actual.some((id, index) => id !== sourceChildIds[index]) ||
+            Array.from(note.childNotes || []).length !== 0) {
+            throw new Error("non-excerpt-child-transfer-unverified；请执行原生撤销并核验子树")
+          }
+        }
         let index = note.indexInBrotherNotes
 
         // The native merge can return without transferring the excerpt. Do not treat
         // a truthy wrapper or an increased comment count as proof of success.
         try {
+          // Native merge transfers comments; migrate the existing child trees before retiring their parent.
+          for (const child of sourceChildren) {
+            if (typeof newNote.addChild !== "function") throw new Error("non-excerpt-child-transfer-unavailable")
+            newNote.addChild(child)
+          }
+          if (sourceChildren.length) assertConvertedChildren()
           note.noteTitle = ""
           note.mergeInto(newNote)
           if (!this.hasConvertedExcerptSource(newNote, oldNoteId)) {
             throw new Error("non-excerpt-merge-unverified")
           }
+          if (excerptSafety && sourceExcerptSnapshot !== null) excerptSafety.assertNativeExcerptSnapshot(oldNoteId, sourceExcerptSnapshot)
+          if (sourceChildren.length) assertConvertedChildren()
         } catch (error) {
           try { note.noteTitle = sourceTitle } catch (_) {}
           logConversionDiagnostic("转非摘录合并未通过来源核验，已停止后续处理", "ERROR", {
@@ -4985,6 +5021,7 @@ class KnowledgeBaseTemplate {
             sourceGroupNoteId: sourceGroupNoteIdAfterMerge,
             detached: false
           }, "ERROR")
+          throw new Error("non-excerpt-source-parent-retained；请执行原生撤销并核验卡片")
         }
 
         if (parentNote) newNote.moveTo(index)
@@ -7591,7 +7628,7 @@ class KnowledgeBaseTemplate {
 
   // Native clone/merge of the selected source can leave later UI writes outside
   // its undo group. Move only the selection to a retained card before writing.
-  static async prepareCardMigrationSelection(sourceNotes, fallbackNote = null) {
+  static async prepareCardMigrationSelection(sourceNotes, fallbackNote = null, options = {}) {
     const sources = Array.from(sourceNotes || []).filter(Boolean);
     if (!sources.length) return false;
     const notebookId = String(MNUtil.currentNotebookId || "");
@@ -7613,7 +7650,8 @@ class KnowledgeBaseTemplate {
     const focus = MNNote.getFocusNote();
     if (focus) selected.push(focus);
     if (!selected.some(n => protectedNotes.has(String(n.noteId || "")))) return false;
-    const candidates = sources.map(n => this.getCardMigrationParent(n)).concat([fallbackNote]);
+    const parents = sources.map(n => this.getCardMigrationParent(n));
+    const candidates = options.preferFallback === true ? [fallbackNote].concat(parents) : parents.concat([fallbackNote]);
     const retained = candidates.find(n => n && n.noteId && !protectedNotes.has(String(n.noteId)) && String(n.notebookId || notebookId) === notebookId);
     if (!retained) throw new Error("当前选中来源缺少可保留的父卡片，未开始整理");
     const fingerprint = n => JSON.stringify([n.title || n.noteTitle, n.colorIndex, n.excerptText, n.excerptPic,
@@ -8596,9 +8634,7 @@ class KnowledgeBaseTemplate {
         const removedIds = []
         noteItems.forEach((item) => {
           const noteForIndex = item.note
-          const indexedNote = (instance && typeof instance.convertExcerptToNoExcerptIfNeeded === "function")
-            ? (instance.convertExcerptToNoExcerptIfNeeded(noteForIndex) || noteForIndex)
-            : noteForIndex
+          const indexedNote = noteForIndex
           const indexedNoteId = indexedNote && indexedNote.noteId ? String(indexedNote.noteId) : item.noteId
           const staleIds = indexedNoteId === item.noteId ? [] : [item.noteId]
           const incrementalResult = KnowledgeBaseIndexer.upsertIncrementalIndexEntry(indexedNote, mode, {
@@ -9614,6 +9650,7 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} sourceNote - 源卡片 (B)，将被合并的卡片
    */
   static renewKnowledgeNotesInTransaction(targetNote, sourceNote, options = {}) {
+    this.assertKnowledgeMergeRelation(targetNote, sourceNote);
     if (typeof KnowledgeBaseMergeTransaction !== "undefined") {
       return KnowledgeBaseMergeTransaction.run(this, targetNote, sourceNote, options,
         (target, source, legacyOptions) => this.renewKnowledgeNotesLegacyInTransaction(target, source, legacyOptions));
@@ -9621,7 +9658,106 @@ class KnowledgeBaseTemplate {
     return this.renewKnowledgeNotesLegacyInTransaction(targetNote, sourceNote, options);
   }
 
+  static assertMergeCommentRemovalSafe(note, managerIndices) {
+    const comments = this.getSafeComments(note, false);
+    const rawIndices = this.getRawCommentIndicesForManagerIndices(note, managerIndices);
+    if (rawIndices.length !== new Set(managerIndices).size) throw new Error("合并失败：待移除评论的位置无法核验");
+    const wouldRemoveOwnedExcerpt = rawIndices.some(index => {
+      const comment = comments[index];
+      return comment && comment.type === "LinkNote";
+    });
+    if (wouldRemoveOwnedExcerpt) {
+      throw new Error("合并失败：字段中的原生摘录不能通过提取后删除的方式合并，请使用原生摘录合并流程");
+    }
+  }
+
+  static assertKnowledgeMergeRelation(targetNote, sourceNote) {
+    if (!targetNote || !sourceNote) throw new Error("合并失败：缺少来源卡片或目标卡片");
+    const sourceId = this.normalizeNoteIdForCompare(sourceNote.noteId);
+    const targetId = this.normalizeNoteIdForCompare(targetNote.noteId);
+    if (!sourceId || !targetId || sourceId === targetId) throw new Error("合并失败：来源卡片和目标卡片必须不同且有效");
+    const currentNotes = [targetNote, sourceNote].map(n => {
+      if (typeof MNUtil.getNoteById !== "function") return n;
+      const native = MNUtil.getNoteById(n.noteId, false);
+      if (!native) throw new Error("合并失败：卡片已不存在，请刷新后重新操作");
+      return native;
+    });
+    for (const n of currentNotes) {
+      const groupId = this.isNSNullLike(n.groupNoteId) ? "" : this.normalizeNoteIdForCompare(n.groupNoteId);
+      if (groupId && groupId !== this.normalizeNoteIdForCompare(n.noteId)) {
+        throw new Error("合并失败：卡片已作为其他卡片的摘录保留，请选择完整知识卡片");
+      }
+    }
+    const notebooks = currentNotes.map(n => this.isNSNullLike(n.notebookId) ? "" : String(n.notebookId));
+    if (notebooks[0] && notebooks[1] && notebooks[0] !== notebooks[1]) throw new Error("合并失败：来源与目标不属于同一学习集");
+    const visited = new Set();
+    for (let n = currentNotes[0]; n; n = n.parentNote) {
+      const noteId = this.normalizeNoteIdForCompare(n.noteId);
+      if (noteId === sourceId) throw new Error("合并失败：目标位于来源子树中");
+      if (!noteId || visited.has(noteId)) throw new Error("合并失败：卡片父级存在循环或身份不明");
+      visited.add(noteId);
+    }
+  }
+
+  static knowledgeMergeCommentSignature(comment) {
+    const canonical = (value, field = "") => {
+      if (this.isNSNullLike(value)) return null;
+      if (Array.isArray(value)) return value.map(item => canonical(item));
+      if (typeof value !== "object") return typeof value === "function" ? undefined : value;
+      return Object.keys(value).sort().reduce((result, key) => {
+        if (field === "q_hpic" && ["size", "selList"].includes(key)) return result;
+        result[key] = canonical(value[key], key); return result;
+      }, {});
+    };
+    const converted = typeof Database !== "undefined" && typeof Database.transArrayToJSCompatible === "function"
+      ? Database.transArrayToJSCompatible([comment])[0] : comment;
+    const content = canonical(converted);
+    if (!content || typeof content !== "object") throw new Error("评论内容无法核验，合并已停止");
+    delete content.commentId;
+    // Native merge adds provenance to ordinary comments; LinkNote identity owns the source excerpt.
+    if (String(comment.type) !== "LinkNote") { delete content.noteid; delete content.noteId; }
+    return JSON.stringify(content);
+  }
+
+  static mergeKnowledgeSourceChecked(targetNote, sourceNote) {
+    const signatures = note => this.getSafeComments(note, false).map(comment => this.knowledgeMergeCommentSignature(comment));
+    const targetBefore = signatures(targetNote), sourceBefore = signatures(sourceNote);
+    const nativeSource = typeof MNUtil.getNoteById === "function" ? MNUtil.getNoteById(sourceNote.noteId, false) : sourceNote.note || sourceNote;
+    if (!nativeSource) throw new Error("合并来源已不存在，合并未执行");
+    const snapshotAPI = typeof KnowledgeBaseMergeTransaction !== "undefined" ? KnowledgeBaseMergeTransaction : null;
+    const hasTextExcerpt = !this.isNSNullLike(nativeSource.excerptText) && !!String(nativeSource.excerptText || "").trim();
+    const hasExcerpt = hasTextExcerpt || (sourceNote.isBlankNote !== true && this.noteHasExtractableExcerpt(nativeSource));
+    if (hasExcerpt && (!snapshotAPI || typeof snapshotAPI.captureNativeExcerptSnapshot !== "function" ||
+        typeof snapshotAPI.assertNativeExcerptSnapshot !== "function")) throw new Error("缺少主摘录核验接口，合并未执行");
+    const excerptSnapshot = hasExcerpt ? snapshotAPI.captureNativeExcerptSnapshot(nativeSource) : null;
+    sourceNote.mergeInto(targetNote);
+    const after = this.getSafeComments(targetNote, false), afterKeys = signatures(targetNote);
+    if (targetBefore.some((key, index) => key !== afterKeys[index])) throw new Error("原生合并修改了目标原内容，内容核验失败");
+    const extra = after.length - targetBefore.length - sourceBefore.length;
+    if (extra !== 0 && extra !== 1) throw new Error("原生合并副本数量异常，内容核验失败");
+    if (hasExcerpt && extra !== 1) throw new Error("原生合并没有保留来源主摘录，内容核验失败");
+    if (extra === 1) {
+      const shell = after[targetBefore.length];
+      if (!shell || shell.type !== "LinkNote" ||
+          this.normalizeNoteIdForCompare(shell.noteid || shell.noteId) !== this.normalizeNoteIdForCompare(sourceNote.noteId)) {
+        throw new Error("原生合并新增摘录的来源无法核验");
+      }
+    }
+    if (sourceBefore.some((key, index) => key !== afterKeys[targetBefore.length + extra + index])) {
+      throw new Error("原生合并未完整保留来源副本，内容核验失败");
+    }
+    if (hasExcerpt) snapshotAPI.assertNativeExcerptSnapshot(sourceNote.noteId, excerptSnapshot);
+  }
+
   static renewKnowledgeNotesLegacyInTransaction(targetNote, sourceNote, options = {}) {
+    this.assertKnowledgeMergeRelation(targetNote, sourceNote);
+    if (typeof MNUtil.getNoteById === "function") {
+      for (const note of [targetNote, sourceNote]) {
+        const native = MNUtil.getNoteById(note.noteId, false);
+        if (!native) throw new Error("合并卡片已不存在，操作未执行");
+        if (note.note && note.note !== native) note.note = native;
+      }
+    }
     if (!targetNote || !sourceNote) {
       throw new Error("合并失败：缺少来源卡片或目标卡片");
     }
@@ -9645,6 +9781,14 @@ class KnowledgeBaseTemplate {
     const targetType = this.getNoteType(targetNote);
     const sourceType = this.getNoteType(sourceNote);
     const fieldMapping = this.buildFieldMapping(sourceType, targetType);
+    const excerptIndicesBeforeMerge = this.getExcerptBlockIndexArr(sourceNote, true);
+    if (keepOnlyExcerpt && excerptIndicesBeforeMerge.length === 0 && !this.noteHasExtractableExcerpt(sourceNote)) {
+      throw new Error("合并失败：来源卡片没有摘录区内容");
+    }
+    const sourceFieldsBeforeMerge = this.parseNoteComments(sourceNote).htmlCommentsObjArr;
+    if (keepOnlyExcerpt || sourceFieldsBeforeMerge.length > 0) {
+      this.assertMergeCommentRemovalSafe(sourceNote, this.getInverseCommentsIndexArr(sourceNote, excerptIndicesBeforeMerge));
+    }
     if (!keepOnlyExcerpt) {
       const targetFields = new Set(this.parseNoteComments(targetNote).htmlCommentsObjArr
         .map(field => this.normalizeFieldName(field.text)));
@@ -9658,6 +9802,7 @@ class KnowledgeBaseTemplate {
       });
     }
 
+    try {
     sourceNote.convertLinksToNewVersion();
     sourceNote.cleanupBrokenLinks();
     sourceNote.fixMergeProblematicLinks();
@@ -9688,10 +9833,9 @@ class KnowledgeBaseTemplate {
     if (keepOnlyExcerpt) {
       KnowledgeBaseUtils.log("仅保留摘录模式", "renewKnowledgeNotesInTransaction");
       const excerptIndices = this.getExcerptBlockIndexArr(sourceNote, true);
-      if (excerptIndices.length === 0) throw new Error("合并失败：来源卡片没有摘录区内容");
       sourceNote.removeCommentsByIndexArr(this.getInverseCommentsIndexArr(sourceNote, excerptIndices));
       sourceNote.title = "";
-      sourceNote.mergeInto(targetNote);
+      this.mergeKnowledgeSourceChecked(targetNote, sourceNote);
       this.autoMoveNewContentToField(targetNote, "摘录", toBottom, false);
       return finishMerge();
     }
@@ -9701,7 +9845,7 @@ class KnowledgeBaseTemplate {
     if (!sourceHtmlComments || sourceHtmlComments.length === 0) {
       KnowledgeBaseUtils.log("无字段结构", "renewKnowledgeNotesInTransaction");
       sourceNote.noteTitle = "";
-      sourceNote.mergeInto(targetNote);
+      this.mergeKnowledgeSourceChecked(targetNote, sourceNote);
       this.autoMoveNewContentToField(targetNote, "摘录", toBottom, false);
       return finishMerge();
     }
@@ -9729,31 +9873,40 @@ class KnowledgeBaseTemplate {
         return;
       }
 
-      this.extractComments(sourceNote, currentFieldObj.excludingFieldBlockIndexArr, { createChildUndoGrouping: false }).mergeInto(targetNote);
+      const sourceComments = this.getSafeComments(sourceNote, false);
+      const rawIndices = this.getRawCommentIndicesForManagerIndices(sourceNote, currentFieldObj.excludingFieldBlockIndexArr);
+      if (rawIndices.length !== currentFieldObj.excludingFieldBlockIndexArr.length) throw new Error("来源字段评论位置无法核验");
+      const expected = rawIndices.map(index => this.knowledgeMergeCommentSignature(sourceComments[index]));
+      const extracted = this.extractComments(sourceNote, currentFieldObj.excludingFieldBlockIndexArr, {
+        createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false,
+      });
+      const copied = extracted && this.getSafeComments(extracted, false).map(comment => this.knowledgeMergeCommentSignature(comment));
+      const copiedNative = extracted && (extracted.note || extracted);
+      const copiedTextExcerpt = copiedNative && !this.isNSNullLike(copiedNative.excerptText) && !!String(copiedNative.excerptText || "").trim();
+      if (!copied || copied.length !== expected.length || copied.some((key, index) => key !== expected[index]) ||
+          Array.from(extracted.childNotes || []).length || copiedTextExcerpt ||
+          (extracted.isBlankNote !== true && this.noteHasExtractableExcerpt(extracted))) {
+        throw new Error("字段副本不完整或包含额外内容，来源字段已保留");
+      }
+      this.mergeKnowledgeSourceChecked(targetNote, extracted);
       this.cleanupExtractedContentLinks(sourceNote, currentFieldObj.excludingFieldBlockIndexArr);
       sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
       this.autoMoveNewContentToField(targetNote, targetFieldName, toBottom, false);
       KnowledgeBaseUtils.log("结束处理字段" + fieldName, "renewKnowledgeNotesInTransaction");
     });
 
-    if (sourceNote.comments.length > 0) {
-      const excerptIndices = this.getExcerptBlockIndexArr(sourceNote, true);
-      if (excerptIndices.length > 0) {
-        KnowledgeBaseUtils.log("合并摘录区", "renewKnowledgeNotesInTransaction");
-        sourceNote.removeCommentsByIndexArr(this.getInverseCommentsIndexArr(sourceNote, excerptIndices));
-        sourceNote.title = "";
-        sourceNote.mergeInto(targetNote);
-        this.autoMoveNewContentToField(targetNote, "摘录", toBottom, false);
-      } else {
-        KnowledgeBaseUtils.log("无摘录残留，直接删除源卡片", "renewKnowledgeNotesInTransaction");
-        sourceNote.delete(false);
-      }
-    } else {
-      KnowledgeBaseUtils.log("删除卡片", "renewKnowledgeNotesInTransaction");
-      sourceNote.delete(false);
-    }
+    // The main document excerpt is outside comments and must retain its native backing note.
+    const excerptIndices = this.getExcerptBlockIndexArr(sourceNote, true);
+    sourceNote.removeCommentsByIndexArr(this.getInverseCommentsIndexArr(sourceNote, excerptIndices));
+    sourceNote.title = "";
+    this.mergeKnowledgeSourceChecked(targetNote, sourceNote);
+    this.autoMoveNewContentToField(targetNote, "摘录", toBottom, false);
 
     return finishMerge();
+    } catch (error) {
+      error.searchMutationUncertain = true;
+      throw error;
+    }
   }
 
   static async finalizeKnowledgeMergeResult(result) {
@@ -9771,13 +9924,28 @@ class KnowledgeBaseTemplate {
       if (typeof KnowledgeBaseMergeTransaction !== "undefined" && typeof KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup === "function") {
         mergeOptions = { ...options, _preparedMerge: KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup(this, targetNote, sourceNote, options) };
       }
-      let result = null, failure = null, completed = false;
+      let result = null, failure = null, completed = false, accepting = true, entered = false;
       const execute = () => {
-        try { result = this.renewKnowledgeNotesInTransaction(targetNote, sourceNote, mergeOptions); completed = true; }
-        catch (error) { failure = error; }
+        if (!accepting || entered) return;
+        entered = true;
+        try {
+          result = this.renewKnowledgeNotesInTransaction(targetNote, sourceNote, mergeOptions);
+          if (result && (result.success || result.committed) && !result.requiresUndo && typeof options.afterMergeInTransaction === "function") {
+            options.afterMergeInTransaction(result);
+          }
+          completed = true;
+        } catch (error) {
+          if (result && (result.success || result.committed)) error.searchMutationUncertain = true;
+          failure = error;
+        }
       };
-      if (options.undoGrouping === false) execute();
-      else MNUtil.undoGrouping(execute);
+      try {
+        if (options.undoGrouping === false) execute();
+        else MNUtil.undoGrouping(execute);
+      } catch (error) {
+        if (result && (result.success || result.committed)) error.searchMutationUncertain = true;
+        throw error;
+      } finally { accepting = false; }
       if (failure) throw failure;
       if (!completed) throw new Error("原生合并回调未完成，不能确认合并结果");
       if (result && result.pendingVerification) result.verification = this.finalizeKnowledgeMergeResult(result);
@@ -9786,7 +9954,7 @@ class KnowledgeBaseTemplate {
       MNUtil.copyJSON(error);
       if (options.showHUD !== false) MNUtil.showHUD("❌ 合并失败，请查看日志");
       if (options.throwOnError === true) throw error;
-      return { success: false, error: error && error.message ? error.message : String(error) };
+      return { success: false, requiresUndo: !!(error && error.searchMutationUncertain), error: error && error.message ? error.message : String(error) };
     }
   }
 
@@ -15076,7 +15244,7 @@ class KnowledgeBaseTemplate {
     return false
   }
 
-	  static async addTemplate(note, focusLastNote = true) {
+	  static async addTemplate(note, focusLastNote = true, options = {}) {
     const diagnosticSession = KnowledgeBaseUtils.beginPersistentDiagnosticSession(
       'addTemplate',
       {
@@ -15097,6 +15265,34 @@ class KnowledgeBaseTemplate {
     let templateNoteId
     let lastClassificationNote, newClassificationNote
     let createdTemplateNotes = []
+    let creationFailure = null
+    const runCreation = (block, trigger) => {
+      let entered = false, completed = false, returned = false, mutationStarted = false
+      const execute = () => {
+        if (entered || returned) return
+        entered = true
+        try {
+          if (typeof options.beforeCreate === "function") options.beforeCreate()
+          mutationStarted = true
+          block()
+          if (typeof options.afterCreate === "function") options.afterCreate(lastClassificationNote)
+          completed = true
+        } catch (error) {
+          creationFailure = mutationStarted
+            ? Object.assign(new Error(`${error.message || error}；模板可能已部分创建，请执行原生撤销后刷新`), { searchMutationUncertain: true })
+            : error
+        }
+      }
+      try { this.runUndoGroupingWithoutGlobalDBRefresh(execute, trigger) }
+      catch (error) {
+        creationFailure = creationFailure || (mutationStarted
+          ? Object.assign(new Error(`${error.message || error}；模板可能已部分创建，请执行原生撤销后刷新`), { searchMutationUncertain: true })
+          : error)
+      }
+      finally { returned = true }
+      if (!completed && !creationFailure) creationFailure = new Error("模板创建回调未完成，不能确认创建结果")
+      if (creationFailure) throw creationFailure
+    }
     const trackCreatedTemplateNote = (createdNote) => {
       if (createdNote) {
         createdTemplateNotes.push(createdNote)
@@ -15219,7 +15415,7 @@ class KnowledgeBaseTemplate {
             titleType = intelligentType || noteType;  // 标题中显示的类型
             templateNoteId = this.types["归类"].templateNoteId;  // 始终使用归类模板
             
-            this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+            runCreation(() => {
               let stepStart = KnowledgeBaseUtils.persistentDiagnosticStepStart(diagnosticSession, 'case4.cloneClassificationNote', {
                 templateNoteId,
               })
@@ -15301,7 +15497,7 @@ class KnowledgeBaseTemplate {
             intelligentType = this.getTypeFromInputText(userInputTitle);
             titleType = intelligentType || type;  // 标题中显示的类型
 
-            this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+            runCreation(() => {
               let lastNote = null
               
               // 创建第一个兄弟卡片（始终使用归类模板）
@@ -15389,7 +15585,7 @@ class KnowledgeBaseTemplate {
             lastNote = note
             switch (this.getNoteType(note)) {
               case "归类":
-                this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                runCreation(() => {
                   titlesArray.forEach(title => {
                     // 对每个标题尝试智能识别
                     intelligentType = this.getTypeFromInputText(title);
@@ -15411,7 +15607,7 @@ class KnowledgeBaseTemplate {
                 if (intelligentType) {
                   type = intelligentType;
                   // 直接执行创建逻辑，无需弹窗选择
-                  this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                  runCreation(() => {
                     titlesArray.forEach(title => {
                       newClassificationNote = this.createClassificationNoteAsChildNote(lastNote, title, type);
                       trackCreatedTemplateNote(newClassificationNote)
@@ -15438,7 +15634,7 @@ class KnowledgeBaseTemplate {
                     return;
                   }
                   type = typeArr[userInputRes - 1]
-                  this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                  runCreation(() => {
                     titlesArray.forEach(title => {
                       newClassificationNote = this.createClassificationNoteAsChildNote(lastNote, title, type)
                       trackCreatedTemplateNote(newClassificationNote)
@@ -15477,7 +15673,7 @@ class KnowledgeBaseTemplate {
             lastNote = note
             switch (this.getNoteType(note)) {
               case "归类":
-                this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                runCreation(() => {
                   titlesArray.forEach(title => {
                     // 对每个标题尝试智能识别
                     intelligentType = this.getTypeFromInputText(title);
@@ -15501,7 +15697,7 @@ class KnowledgeBaseTemplate {
                 intelligentType = singleDefinitionType || this.getTypeFromInputText(userInputTitle);
                 if (intelligentType) {
                   type = intelligentType;
-                  this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                  runCreation(() => {
                     titlesArray.forEach(title => {
                       newClassificationNote = this.createClassificationNoteAsChildNote(lastNote, title, type);
                       trackCreatedTemplateNote(newClassificationNote)
@@ -15532,7 +15728,7 @@ class KnowledgeBaseTemplate {
                   }
                   type = typeArr[userInputRes - 1]
                   // KnowledgeBaseUtils.log(type, "addTemplate:type")
-                  this.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                  runCreation(() => {
                     titlesArray.forEach(title => {
                       newClassificationNote = this.createClassificationNoteAsChildNote(lastNote, title, type)
                       trackCreatedTemplateNote(newClassificationNote)
@@ -15557,6 +15753,7 @@ class KnowledgeBaseTemplate {
       }
 
 
+      if (creationFailure) throw creationFailure
       finalizeTemplateCreation()
       // 明确返回创建的分类卡片（如果有），以便外部 await 可以接收到
       KnowledgeBaseConfig.config.lastClassificationNoteId = lastClassificationNote ? lastClassificationNote.noteId : null;
@@ -15576,6 +15773,7 @@ class KnowledgeBaseTemplate {
       })
       KnowledgeBaseUtils.log(error, "addTemplate")
       MNUtil.showHUD(error);
+      if (options.throwOnFailure === true) throw error
     }
 	  }
 
@@ -21607,12 +21805,13 @@ class KnowledgeBaseTemplate {
   static noteHasExtractableExcerpt(note) {
     if (!note || this.isNSNullLike(note)) return false;
     try {
-      if (String(note.excerptText || "").trim()) return true;
-      if (note.excerptPic) return true;
+      if (!this.isNSNullLike(note.excerptText) && String(note.excerptText || "").trim()) return true;
       if (note.note) {
-        if (String(note.note.excerptText || "").trim()) return true;
-        if (note.note.excerptPic) return true;
+        if (!this.isNSNullLike(note.note.excerptText) && String(note.note.excerptText || "").trim()) return true;
       }
+      if (note.isBlankNote === true) return false;
+      if (!this.isNSNullLike(note.excerptPic) && note.excerptPic) return true;
+      if (note.note && !this.isNSNullLike(note.note.excerptPic) && note.note.excerptPic) return true;
     } catch (_) {
       return false;
     }

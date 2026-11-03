@@ -525,16 +525,16 @@ async function run() {
     moveAndMakeStart,
   );
   const moveAndMakeSource = knowledgeBaseWebControllerSource.slice(moveAndMakeStart, moveAndMakeEnd);
-  assert.strictEqual(
-    (moveAndMakeSource.match(/processedNote = KnowledgeBaseTemplate\.makeNote\(/g) || []).length,
-    4,
-    'all WebView move-and-make actions must retain the final returned note',
-  );
-  assert.strictEqual(
-    (moveAndMakeSource.match(/focusInMindMapSafely\(processedNote, 0\.5\)/g) || []).length,
-    2,
-    'both locating WebView actions must focus the final returned note',
-  );
+  for (const action of ['moveFocusNoteToTargetNoteAsChildAndMakeNote', 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndLocate',
+    'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReview', 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate']) {
+    assert(moveAndMakeSource.includes(`case '${action}':`), `${action} must enter the checked move pipeline`);
+  }
+  assert.match(moveAndMakeSource, /runCheckedSearchMove\([\s\S]*?processedNote = KnowledgeBaseTemplate\.makeNote\(processedNote, false, false, false,/,
+    'WebView move-and-make must retain the final note and defer selection-independent review');
+  assert.match(moveAndMakeSource, /reviewSearchMovedNote\(processedNote\)/,
+    'review must target the final processed note explicitly');
+  assert.match(moveAndMakeSource, /if \(locateAfterMove\) focusInMindMapSafely\(processedNote, 0\.5\)/,
+    'both locating actions must use the final checked note');
   assert.doesNotMatch(
     moveAndMakeSource,
     /focusInMindMapSafely\(focusNote, 0\.5\)/,

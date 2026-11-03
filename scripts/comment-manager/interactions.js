@@ -282,6 +282,13 @@ function updateCommentWorkspaceUI() {
   bar.hidden = !state.selectedIndices.size && !state.moveMode;
   bar.classList.toggle('picking-position', state.moveMode);
   if (dom.moveModeHint) dom.moveModeHint.hidden = !state.moveMode;
+  const scope = document.getElementById('selectionScope');
+  if (scope) {
+    scope.textContent = bar.hidden ? '' : describeSelectionScope();
+    scope.hidden = state.moveMode || !scope.textContent;
+  }
+  const trayClear = document.getElementById('trayClearBtn');
+  if (trayClear) trayClear.hidden = state.moveMode;
   const visible = new Set(getVisibleCommentIndices());
   const hidden = [...state.selectedIndices].filter(index => !visible.has(index)).length;
   document.getElementById('hiddenSelectedCount').textContent = hidden ? ` · ${hidden} 隐藏` : '';
@@ -354,31 +361,100 @@ function applyCommentMoveReceipt() {
     if (target) target.focus({preventScroll: true});
   }
 }
+// Short location text for the selection tray and destination sheet.
+function describeSelectionScope() {
+  const indices = getUniqueSortedIndices(state.selectedIndices);
+  if (!indices.length) return '';
+  const fields = Array.isArray(state.fields) ? state.fields : [];
+  const names = new Set();
+  indices.forEach(index => {
+    const header = fields.find(f => f.index === index);
+    names.add(getFieldDisplayName(header || findFieldContainingPosition(getCommentPositionByIndex(index))));
+  });
+  if (indices.length === 1) {
+    const index = indices[0], header = fields.find(f => f.index === index);
+    if (header) return `「${getFieldDisplayName(header)}」字段标题`;
+    const field = findFieldContainingPosition(getCommentPositionByIndex(index));
+    if (field && field.comments.length) {
+      return `「${getFieldDisplayName(field)}」第 ${getCommentPositionByIndex(index) - field.startIndex + 1}/${field.comments.length} 条`;
+    }
+    return `「${getFieldDisplayName(field)}」`;
+  }
+  const block = getSelectedContiguousBlock();
+  const where = names.size === 1 ? `「${[...names][0]}」` : `跨 ${names.size} 个字段`;
+  return `${where} · ${block && block.contiguous ? '连续' : '不连续'}`;
+}
 function refreshFieldMoveList() {
   const list = document.getElementById('fieldMoveList');
   if (!list) return;
-  list.hidden = !state.fieldMoveMode;
-  dom.fieldNavList.hidden = state.fieldMoveMode;
   list.replaceChildren();
-  if (!state.fieldMoveMode) return;
+  const selected = [...state.selectedIndices];
+  const busy = state.pendingMutations.size > 0 || state.isCommentsRendering;
+  const summary = document.getElementById('moveDestinationSummary');
+  if (summary) summary.textContent = selected.length ? `移动 ${selected.length} 条 · 现在位于${describeSelectionScope()}` : '先在列表中选择要移动的评论';
   const fields = state.fields.some(f => f.index < 0) ? state.fields : [{name:'摘录',index:-1,comments:[],startIndex:0,endIndex:-1}, ...state.fields];
   fields.forEach(field => {
+    const name = getFieldDisplayName(field);
     const row = document.createElement('div'); row.className = 'field-move-row';
-    const label = document.createElement('span'); label.textContent = field.name + (field.comments.length ? '' : ' · 空'); row.appendChild(label);
+    const info = document.createElement('div'); info.className = 'field-move-info';
+    const label = document.createElement('span'); label.className = 'field-move-name'; label.textContent = name;
+    const meta = document.createElement('span'); meta.className = 'field-move-meta';
+    const own = field.comments.filter(c => state.selectedIndices.has(c.index)).length;
+    meta.textContent = field.comments.length ? `${field.comments.length} 条${own ? ` · 含已选 ${own}` : ''}` : '空字段';
+    info.append(label, meta); row.appendChild(info);
+    const actions = document.createElement('div'); actions.className = 'field-move-actions';
     ['top', 'bottom'].forEach(boundary => {
-      const button = document.createElement('button'); button.className = 'icon-btn'; button.type = 'button';
-      button.innerHTML = uiIcon(boundary);
-      const title = `${field.name.replace(/[：:]+$/g, '')}${boundary === 'top' ? '顶部' : '底部'}`;
-      button.title = title; button.setAttribute('aria-label', title);
-      button.disabled = !state.selectedIndices.size || state.pendingMutations.size > 0;
+      const button = document.createElement('button'); button.className = 'field-move-btn'; button.type = 'button';
+      const title = `${name}${boundary === 'top' ? '顶部' : '底部'}`;
+      button.title = `移到「${name}」${boundary === 'top' ? '顶部' : '底部'}`; button.setAttribute('aria-label', title);
+      const target = getCommentIndexAtPosition(boundary === 'top' ? field.startIndex : Math.max(field.startIndex, field.endIndex + 1), {fallbackToAppend: true});
+      let unchanged = false;
+      try { unchanged = selected.length > 0 && !KnowledgeBaseCommentMove.plan(state.comments.length, selected, target).changed; } catch (_) {}
+      button.innerHTML = uiIcon(boundary, 16);
+      const text = document.createElement('span'); text.textContent = unchanged ? '已在此' : (boundary === 'top' ? '顶部' : '底部');
+      button.appendChild(text);
+      button.classList.toggle('is-here', unchanged);
+      button.disabled = !selected.length || busy || unchanged;
       button.addEventListener('click', () => {
         const current = fieldLookupById.get(getFieldUID(field)) || (field.index < 0 ? field : null);
         if (!current) return;
-        const target = getCommentIndexAtPosition(boundary === 'top' ? current.startIndex : Math.max(current.startIndex, current.endIndex + 1), {fallbackToAppend: true});
-        if (submitCommentMove([...state.selectedIndices], target)) closeCompactToolsPanel();
-      }); row.appendChild(button);
-    }); list.appendChild(row);
+        const next = getCommentIndexAtPosition(boundary === 'top' ? current.startIndex : Math.max(current.startIndex, current.endIndex + 1), {fallbackToAppend: true});
+        if (submitCommentMove([...state.selectedIndices], next)) closeCompactToolsPanel({restoreFocus: false});
+      }); actions.appendChild(button);
+    }); row.appendChild(actions); list.appendChild(row);
   });
+}
+const ROW_MOVE_ITEMS = [
+  ['up', 'up', '上移一位'],
+  ['down', 'down', '下移一位'],
+  ['field-top', 'top', '移到本字段顶部'],
+  ['field-bottom', 'bottom', '移到本字段底部'],
+  ['destination', 'fieldIn', '移动到其他字段…'],
+];
+function buildRowMoveSection(card) {
+  const index = Number(card.dataset.index);
+  const position = getCommentPositionByIndex(index);
+  const field = typeof findFieldContainingPosition === 'function' ? findFieldContainingPosition(position) : null;
+  const fieldName = field ? getFieldDisplayName(field) : '';
+  const section = document.createDocumentFragment();
+  const heading = document.createElement('div'); heading.className = 'row-menu-section'; heading.textContent = '移动这一条';
+  section.appendChild(heading);
+  ROW_MOVE_ITEMS.forEach(([action, icon, text]) => {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'row-move-btn';
+    button.dataset.rowMove = action; button.dataset.index = String(index);
+    let label = text;
+    if (fieldName && (action === 'field-top' || action === 'field-bottom')) label = `移到「${fieldName}」${action === 'field-top' ? '顶部' : '底部'}`;
+    button.innerHTML = uiIcon(icon, 16);
+    const span = document.createElement('span'); span.textContent = label; button.appendChild(span);
+    button.setAttribute('aria-label', label);
+    const last = state.comments.length - 1;
+    button.disabled = (action === 'up' && position <= 0)
+      || (action === 'down' && position >= last)
+      || (action === 'field-top' && (!field || position <= field.startIndex))
+      || (action === 'field-bottom' && (!field || position >= field.endIndex));
+    section.appendChild(button);
+  });
+  return section;
 }
 function decorateCommentControls(card) {
   const header = card.querySelector('.comment-header');
@@ -390,11 +466,16 @@ function decorateCommentControls(card) {
     checkbox.replaceWith(hit); hit.appendChild(checkbox);
   }
   const actions = [...card.querySelectorAll('.copy-comment-btn, .pin-comment-btn, .link-update-btn, .placeholder-replace-btn, .link-edit-btn, .link-locate-btn')];
-  if (actions.length) {
+  {
     const menu = document.createElement('details'); menu.className = 'comment-row-menu';
-    const trigger = document.createElement('summary'); trigger.className = 'icon-btn'; trigger.innerHTML = uiIcon('more'); trigger.title = '评论操作'; trigger.setAttribute('aria-label', '评论操作');
+    const trigger = document.createElement('summary'); trigger.className = 'icon-btn'; trigger.innerHTML = uiIcon('more'); trigger.title = '移动与评论操作'; trigger.setAttribute('aria-label', '移动与评论操作');
     menu.appendChild(trigger);
     const panel = document.createElement('div'); panel.className = 'comment-row-actions';
+    panel.appendChild(buildRowMoveSection(card));
+    if (actions.length) {
+      const heading = document.createElement('div'); heading.className = 'row-menu-section'; heading.textContent = '评论操作';
+      panel.appendChild(heading);
+    }
     actions.forEach(button => {
       const item = button.closest('.link-subitem');
       const context = item?.querySelector('.link-display-text')?.textContent;
@@ -438,9 +519,22 @@ function handleWorkspaceListClick(event) {
   return false;
 }
 function cancelCommentDrag() { finishCommentDrag(false); }
+// Drag tuning: one slot per step of vertical travel; edge zones scroll continuously.
+const COMMENT_DRAG_STEP_FINE = 32;
+const COMMENT_DRAG_STEP_COARSE = 40;
+const COMMENT_DRAG_EDGE = 44;
+const COMMENT_DRAG_CANCEL_MARGIN = 56;
+function stopCommentDragEdgeRepeat(session = commentDrag) {
+  if (!session) return;
+  if (session.edgeTimer) clearTimeout(session.edgeTimer);
+  session.edgeTimer = 0;
+  session.edgeDir = 0;
+  if (session.overlay) session.overlay.dataset.edge = '0';
+}
 function finishCommentDrag(commit) {
   const session = commentDrag;
   if (!session) return;
+  stopCommentDragEdgeRepeat(session);
   commentDrag = null;
   dom.commentsSection.classList.remove('comment-drag-active');
   dom.commentsList.inert = false;
@@ -463,14 +557,90 @@ function beginCommentDrag(event, keyboard = false) {
   const selected = new Set(indices), remaining = state.comments.filter(c => !selected.has(c.index));
   const from = state.comments.slice(0, indices[0]).filter(c => !selected.has(c.index)).length;
   const grip = trigger.getBoundingClientRect();
-  commentDrag = {trigger, pointerId: event.pointerId, keyboard, indices, remaining, from, target: from,
-    x: keyboard ? grip.left : event.clientX, y: keyboard ? grip.top + grip.height/2 : event.clientY,
+  const coarse = !keyboard && (event.pointerType === 'touch' || event.pointerType === 'pen');
+  const y = keyboard ? grip.top + grip.height/2 : event.clientY;
+  commentDrag = {trigger, pointerId: event.pointerId, keyboard, coarse, indices, remaining, from, target: from,
+    x: keyboard ? grip.left : event.clientX, y, currentX: null, currentY: null,
+    anchorY: y, anchorTarget: from, step: coarse ? COMMENT_DRAG_STEP_COARSE : COMMENT_DRAG_STEP_FINE,
+    mode: 'step', railZone: null, edgeTimer: 0, edgeDir: 0,
     scrollTop: dom.commentsSection.scrollTop, scrollLeft: dom.commentsSection.scrollLeft,
-    noteId: state.noteId, revision: state.revision, rect, top: rect.top + 30, bottom: rect.bottom - 28,
+    noteId: state.noteId, revision: state.revision, rect,
     summaries: new Map(state.comments.map(c => [c.index, {text: commentPlainText(c), image: getCommentMediaSources(c)[0]?.src || ''}])),
     active: false, cancelled: false};
   try { if (!keyboard) dom.commentsSection.setPointerCapture(event.pointerId); } catch (_) {}
   if (keyboard) activateCommentDrag();
+}
+// Rail entries: every field (including the leading excerpt area) offers its top and bottom slot.
+function buildCommentDragRail(slots) {
+  const fields = [];
+  slots.forEach((slot, position) => {
+    const last = fields[fields.length - 1];
+    if (!last || last.key !== slot.fieldKey) fields.push({key: slot.fieldKey, name: slot.fieldName, top: position, bottom: position, count: slot.total});
+    else last.bottom = position;
+  });
+  return fields;
+}
+function createCommentDragOverlay(s) {
+  const overlay = document.createElement('section');
+  overlay.className = 'comment-drag-overview';
+  overlay.setAttribute('aria-label', '评论移动');
+  Object.assign(overlay.style, {left: `${s.rect.left}px`, top: `${s.rect.top}px`, width: `${s.rect.width}px`, height: `${s.rect.height}px`});
+  const head = document.createElement('header'); head.className = 'drag-head';
+  const title = document.createElement('div'); title.className = 'drag-title';
+  const count = document.createElement('strong'); count.textContent = `移动 ${s.indices.length} 条`;
+  const source = document.createElement('span'); source.className = 'drag-source';
+  source.textContent = s.summaries.get(s.indices[0])?.text || '';
+  title.append(count, source);
+  const position = document.createElement('span'); position.className = 'drag-position'; position.setAttribute('aria-live', 'polite');
+  head.append(title, position);
+  const body = document.createElement('div'); body.className = 'drag-body';
+  const view = document.createElement('div'); view.className = 'drag-window';
+  const strip = document.createElement('div'); strip.className = 'drag-strip';
+  view.appendChild(strip);
+  ['top', 'bottom'].forEach(edge => {
+    const zone = document.createElement('div'); zone.className = `drag-edge drag-edge-${edge}`;
+    zone.innerHTML = uiIcon(edge === 'top' ? 'up' : 'down', 14);
+    view.appendChild(zone);
+  });
+  const rail = document.createElement('nav'); rail.className = 'drag-rail'; rail.setAttribute('aria-label', '字段快速定位');
+  const railTitle = document.createElement('div'); railTitle.className = 'drag-rail-title'; railTitle.textContent = '拖到左侧 · 字段首尾';
+  rail.appendChild(railTitle);
+  const railList = document.createElement('div'); railList.className = 'drag-rail-list';
+  s.railFields.forEach(field => {
+    const row = document.createElement('div'); row.className = 'drag-rail-field'; row.dataset.key = field.key;
+    const name = document.createElement('span'); name.className = 'drag-rail-name'; name.textContent = field.name;
+    const meta = document.createElement('span'); meta.className = 'drag-rail-count'; meta.textContent = field.count ? `${field.count} 条` : '空';
+    const label = document.createElement('div'); label.className = 'drag-rail-label'; label.append(name, meta);
+    const zones = document.createElement('div'); zones.className = 'drag-rail-zones';
+    [['top', '顶部', 'up'], ['bottom', '底部', 'down']].forEach(([edge, text, icon]) => {
+      const zone = document.createElement('span'); zone.className = 'drag-rail-zone'; zone.dataset.edge = edge;
+      zone.innerHTML = uiIcon(icon, 12); zone.append(text);
+      zones.appendChild(zone);
+    });
+    row.append(label, zones);
+    railList.appendChild(row);
+  });
+  rail.appendChild(railList);
+  body.append(rail, view);
+  const foot = document.createElement('footer'); foot.className = 'drag-foot';
+  overlay.append(head, body, foot);
+  return overlay;
+}
+function measureCommentDragGeometry(s) {
+  const view = s.overlay.querySelector('.drag-window').getBoundingClientRect();
+  const rail = s.overlay.querySelector('.drag-rail');
+  const railRect = rail.getBoundingClientRect();
+  const rows = [...rail.querySelectorAll('.drag-rail-field')];
+  const compact = rows.length > 0 && railRect.height / rows.length < 52;
+  rail.classList.toggle('is-compact', compact);
+  s.geometry = {top: s.rect.top, bottom: s.rect.bottom, windowTop: view.top, windowBottom: view.bottom,
+    railRight: railRect.width > 0 ? railRect.right : -Infinity};
+  s.railZones = [];
+  rows.forEach((row, i) => {
+    const r = row.getBoundingClientRect(), field = s.railFields[i], mid = r.top + r.height / 2;
+    s.railZones.push({field, edge: 'top', slot: field.top, top: r.top, bottom: mid, node: row.querySelector('[data-edge="top"]'), row});
+    s.railZones.push({field, edge: 'bottom', slot: field.bottom, top: mid, bottom: r.bottom, node: row.querySelector('[data-edge="bottom"]'), row});
+  });
 }
 function activateCommentDrag() {
   const s = commentDrag; if (!s || s.active) return;
@@ -479,53 +649,161 @@ function activateCommentDrag() {
   clearRangeSelectionStyles(); setSelectionModeButtonActive('manual');
   dom.commentsList.querySelectorAll('details[open]').forEach(menu => { menu.open = false; });
   dom.commentsSection.classList.add('comment-drag-active'); dom.commentsList.inert = true;
-  const overlay = document.createElement('section'); overlay.className = 'comment-drag-overview'; overlay.setAttribute('aria-label', '评论移动总览');
-  Object.assign(overlay.style, {left: `${s.rect.left}px`, top: `${s.rect.top}px`, width: `${s.rect.width}px`, height: `${s.rect.height}px`});
-  overlay.innerHTML = '<header><span>移动评论</span><span class="drag-position" aria-live="polite"></span></header><div class="drag-window"><div class="drag-strip"></div></div><div class="drag-track"><div class="drag-thumb">' + uiIcon('grip', 16) + '</div></div><footer></footer>';
-  document.body.appendChild(overlay); s.overlay = overlay; renderCommentDrag();
+  s.headerNames = getFieldHeaderNameMap();
+  s.slots = buildSlotDescriptors(s.remaining, s.headerNames);
+  s.railFields = buildCommentDragRail(s.slots);
+  s.overlay = createCommentDragOverlay(s);
+  s.overlay.classList.toggle('is-keyboard', s.keyboard);
+  document.body.appendChild(s.overlay);
+  measureCommentDragGeometry(s);
+  renderCommentDrag();
+}
+function symmetricSlotRound(value) {
+  return value >= 0 ? Math.floor(value + 0.5) : -Math.floor(-value + 0.5);
+}
+// Relative stepping; clamping re-anchors so reversing direction responds immediately.
+function stepCommentDragTarget(s) {
+  const last = s.remaining.length;
+  const raw = s.anchorTarget + symmetricSlotRound((s.currentY - s.anchorY) / s.step);
+  if (raw < 0 || raw > last) {
+    s.anchorTarget = raw < 0 ? 0 : last;
+    s.anchorY = s.currentY;
+  }
+  s.target = KnowledgeBaseCommentMove.stepTarget(s.anchorTarget, last + 1, s.currentY - s.anchorY, s.step);
+}
+function scheduleCommentDragEdgeRepeat(s, delay) {
+  s.edgeTimer = setTimeout(() => {
+    if (commentDrag !== s || !s.edgeDir) return;
+    const last = s.remaining.length;
+    if ((s.edgeDir < 0 && s.target <= 0) || (s.edgeDir > 0 && s.target >= last)) { s.edgeTimer = 0; return; }
+    s.anchorTarget = Math.max(0, Math.min(last, s.anchorTarget + s.edgeDir));
+    stepCommentDragTarget(s);
+    renderCommentDrag();
+    scheduleCommentDragEdgeRepeat(s, Math.max(48, Math.round(delay * 0.8)));
+  }, delay);
+}
+function setCommentDragEdgeRepeat(s, dir) {
+  if (s.edgeDir === dir) return;
+  stopCommentDragEdgeRepeat(s);
+  s.edgeDir = dir;
+  if (s.overlay) s.overlay.dataset.edge = String(dir);
+  if (dir) scheduleCommentDragEdgeRepeat(s, 300);
+}
+function updateCommentDragFromPointer() {
+  const s = commentDrag; if (!s || !s.overlay || s.currentY == null) return;
+  const g = s.geometry, x = s.currentX, y = s.currentY;
+  s.cancelled = y < g.top - COMMENT_DRAG_CANCEL_MARGIN || y > g.bottom + COMMENT_DRAG_CANCEL_MARGIN;
+  if (s.cancelled) { stopCommentDragEdgeRepeat(s); renderCommentDrag(); return; }
+  if (x <= g.railRight && s.railZones.length) {
+    stopCommentDragEdgeRepeat(s);
+    let zone = s.railZones.find(z => y >= z.top && y < z.bottom);
+    if (!zone) zone = y < s.railZones[0].top ? s.railZones[0] : s.railZones[s.railZones.length - 1];
+    s.mode = 'rail'; s.railZone = zone; s.target = zone.slot;
+  } else {
+    if (s.mode === 'rail') { s.mode = 'step'; s.railZone = null; s.anchorY = y; s.anchorTarget = s.target; }
+    const fullSweep = Math.abs(y - s.y) > (g.bottom - g.top) * 0.5;
+    if (fullSweep && (y <= g.top + 32 || y >= g.bottom - 32)) {
+      s.target = y <= g.top + 32 ? 0 : s.remaining.length;
+      s.anchorTarget = s.target;
+      s.anchorY = y;
+    } else {
+      stepCommentDragTarget(s);
+    }
+    setCommentDragEdgeRepeat(s, y < g.windowTop + COMMENT_DRAG_EDGE ? -1 : (y > g.windowBottom - COMMENT_DRAG_EDGE ? 1 : 0));
+  }
+  renderCommentDrag();
+}
+function renderCommentDragStrip(s) {
+  const target = s.target, last = s.remaining.length;
+  const viewport = s.overlay.querySelector('.drag-window');
+  const radius = Math.max(4, Math.min(16, Math.ceil(viewport.clientHeight / 40) + 1));
+  const start = Math.max(0, target - radius), end = Math.min(last, target + radius);
+  const strip = s.overlay.querySelector('.drag-strip'); strip.replaceChildren();
+  const slot = s.slots[target];
+  const appendFieldRow = (name, isStart) => {
+    const row = document.createElement('div'); row.className = 'drag-field-row';
+    if (isStart) row.classList.add('is-card-start');
+    const label = document.createElement('span'); label.textContent = name;
+    row.appendChild(label); strip.appendChild(row);
+  };
+  if (start === 0 && !(s.remaining[0] && s.headerNames.has(s.remaining[0].index))) appendFieldRow('摘录', true);
+  for (let i = start; i <= end; i++) {
+    if (i === target) {
+      const landing = document.createElement('div'); landing.className = 'drag-landing';
+      const where = document.createElement('div'); where.className = 'drag-landing-label';
+      where.textContent = target === s.from ? `原位 · ${slot.label}` : `放到 ${slot.label}`;
+      const what = document.createElement('div'); what.className = 'drag-landing-text';
+      what.textContent = s.indices.length > 1 ? `${s.indices.length} 条评论（保持原有顺序）` : (s.summaries.get(s.indices[0])?.text || '评论');
+      landing.append(where, what);
+      strip.appendChild(landing);
+    }
+    if (i === end) break;
+    const comment = s.remaining[i];
+    if (s.headerNames.has(comment.index)) { appendFieldRow(s.headerNames.get(comment.index), false); continue; }
+    const info = s.summaries.get(comment.index) || {text: ''};
+    const distance = i < target ? target - 1 - i : i - target;
+    const row = document.createElement('div');
+    row.className = `drag-summary${distance === 0 ? ' neighbor' : ''}${distance > 3 ? ' far' : ''}`;
+    const ordinal = document.createElement('small'); ordinal.textContent = String(comment.index + 1); row.appendChild(ordinal);
+    if (info.image) { const img = document.createElement('img'); img.src = info.image; img.alt = '评论缩略图'; row.appendChild(img); }
+    const text = document.createElement('span'); text.textContent = info.text || comment.type; row.appendChild(text);
+    strip.appendChild(row);
+  }
+  if (end === last) {
+    const tail = document.createElement('div'); tail.className = 'drag-card-end'; tail.textContent = '卡片末尾';
+    strip.appendChild(tail);
+  }
 }
 function renderCommentDrag() {
   const s = commentDrag; if (!s || !s.overlay) return;
-  const target = s.target;
+  const target = s.target, slot = s.slots[target];
   s.overlay.classList.toggle('cancelled', s.cancelled);
-  s.overlay.querySelector('.drag-position').textContent = `${target + 1} / ${s.remaining.length + 1}`;
-  s.overlay.querySelector('footer').textContent = s.cancelled ? '松手取消' : s.keyboard ? '方向键定位 · 回车确认 · Esc 取消' : '松手移动 · 横向移开取消';
-  if (s.renderedTarget !== target) {
-    s.renderedTarget = target;
-    const radius = Math.max(4, Math.ceil(s.rect.height / 36));
-    const start = Math.max(0, target - radius), end = Math.min(s.remaining.length, target + radius);
-    const strip = s.overlay.querySelector('.drag-strip'); strip.replaceChildren();
-    for (let i = start; i <= end; i++) {
-      if (i === target) {
-        const landing = document.createElement('div'); landing.className = 'drag-landing';
-        const rawTarget = s.remaining[target]?.index ?? state.comments.length;
-        const field = [...state.fields].reverse().find(f => f.index < rawTarget);
-        landing.textContent = `${field?.name || '摘录区'} · ${s.indices.length > 1 ? s.indices.length + ' 条评论' : s.summaries.get(s.indices[0]).text.slice(0, 100)}`;
-        strip.appendChild(landing);
-      }
-      if (i === end) break;
-      const comment = s.remaining[i], info = s.summaries.get(comment.index);
-      const row = document.createElement('div'); row.className = `drag-summary${i === target - 1 || i === target ? ' neighbor' : ''}`;
-      const ordinal = document.createElement('small'); ordinal.textContent = String(comment.index + 1); row.appendChild(ordinal);
-      if (info.image) { const img = document.createElement('img'); img.src = info.image; img.alt = '评论缩略图'; row.appendChild(img); }
-      const text = document.createElement('span'); text.textContent = info.text || comment.type; row.appendChild(text); strip.appendChild(row);
-    }
-  }
+  s.overlay.classList.toggle('is-noop', !s.cancelled && target === s.from);
+  s.overlay.classList.toggle('is-rail', s.mode === 'rail');
+  s.overlay.querySelector('.drag-position').textContent = `第 ${target + 1} / ${s.remaining.length + 1} 位`;
+  s.overlay.querySelector('.drag-foot').textContent = s.cancelled ? '松手取消移动'
+    : target === s.from ? (s.keyboard ? '原位 · ↑↓ 逐条 · PageUp/PageDown 跳到字段首尾 · Esc 取消' : '原位 · 松手不移动 · 上下拖动逐条，拖到左侧选字段')
+    : s.keyboard ? `回车放到${slot.label} · Esc 取消`
+    : s.mode === 'rail' ? `松手放到${slot.label}` : `松手放到${slot.label} · 拖到左侧可直达字段首尾`;
+  if (s.renderedTarget !== target) { s.renderedTarget = target; renderCommentDragStrip(s); }
+  s.railZones.forEach(zone => {
+    zone.node.classList.toggle('is-active', s.mode === 'rail' && zone === s.railZone);
+    zone.node.classList.toggle('is-target', zone.slot === target);
+  });
+  s.railFields.forEach((field, i) => {
+    const row = s.railZones[i * 2] && s.railZones[i * 2].row;
+    if (row) row.classList.toggle('is-current', slot.fieldKey === field.key);
+  });
   const viewport = s.overlay.querySelector('.drag-window'), landing = s.overlay.querySelector('.drag-landing');
-  const y = s.keyboard ? s.top + target / Math.max(1,s.remaining.length) * (s.bottom-s.top) : Math.max(s.top, Math.min(s.bottom,s.currentY ?? s.y));
-  const center = Math.max(landing.offsetHeight/2 + 4, Math.min(viewport.clientHeight-landing.offsetHeight/2-4, y-s.rect.top-30));
-  s.overlay.querySelector('.drag-strip').style.transform = `translateY(${center-landing.offsetTop-landing.offsetHeight/2}px)`;
-  s.overlay.querySelector('.drag-thumb').style.top = `${center}px`;
+  const strip = s.overlay.querySelector('.drag-strip');
+  const viewRect = viewport.getBoundingClientRect();
+  const half = landing.offsetHeight / 2 + 6;
+  const anchor = s.keyboard || s.mode === 'rail' || s.currentY == null
+    ? viewport.clientHeight / 2
+    : s.currentY - viewRect.top;
+  const center = Math.max(half, Math.min(viewport.clientHeight - half, anchor));
+  strip.style.transform = `translateY(${center - landing.offsetTop - landing.offsetHeight / 2}px)`;
 }
 function moveCommentDrag(event) {
   const s = commentDrag; if (!s || s.keyboard || event.pointerId !== s.pointerId) return;
   if (s.noteId !== state.noteId || s.revision !== state.revision || state.pendingMutations.size) return cancelCommentDrag();
-  if (!s.active && Math.hypot(event.clientX-s.x,event.clientY-s.y) <= 6) return;
+  if (!s.active && Math.hypot(event.clientX-s.x,event.clientY-s.y) <= (s.coarse ? 8 : 6)) return;
   event.preventDefault();
   if (!s.active) activateCommentDrag();
-  s.currentY = event.clientY;
-  s.cancelled = Math.abs(event.clientX-s.x)>100 || event.clientY<s.rect.top-55 || event.clientY>s.rect.bottom+55;
-  s.target = KnowledgeBaseCommentMove.dragTarget(s.from, s.remaining.length+1, event.clientY,s.y,s.top,s.bottom);
+  s.currentX = event.clientX; s.currentY = event.clientY;
+  updateCommentDragFromPointer();
+}
+function stepCommentDragByKeyboard(key) {
+  const s = commentDrag; if (!s) return;
+  const last = s.remaining.length;
+  if (key === 'Home') s.target = 0;
+  else if (key === 'End') s.target = last;
+  else if (key === 'PageUp' || key === 'PageDown') {
+    const edges = [...new Set(s.railFields.flatMap(f => [f.top, f.bottom]))].sort((a, b) => a - b);
+    s.target = key === 'PageUp'
+      ? ([...edges].reverse().find(p => p < s.target) ?? 0)
+      : (edges.find(p => p > s.target) ?? last);
+  } else s.target = Math.max(0, Math.min(last, s.target + (key === 'ArrowUp' ? -1 : 1)));
   renderCommentDrag();
 }
 function revealFocusedCommentModalInput() {
@@ -845,8 +1123,8 @@ function bindCommentWorkspace() {
       state.lastPreviewTextSelection = { text, at: Date.now() };
     }
   });
-  dom.compactToolTabs.forEach(button => button.addEventListener('click', () => {state.fieldMoveMode=false;refreshFieldMoveList();}));
-  document.getElementById('moveFieldBtn').addEventListener('click', () => {state.fieldMoveMode=true;openCompactToolsPanel('fields');});
+  // 「移动到」按钮自身带 data-compact-panel="organize"，由面板切换逻辑统一打开。
+  document.getElementById('trayClearBtn')?.addEventListener('click', () => { if (!state.moveMode) clearSelection(); });
   dom.commentsList.addEventListener('pointerdown', event => beginCommentDrag(event));
   dom.commentsList.addEventListener('keydown', event => { if ([' ', 'Enter'].includes(event.key) && !event.isComposing) beginCommentDrag(event,true); });
   document.addEventListener('pointermove', moveCommentDrag, {passive:false,capture:true});
@@ -877,10 +1155,10 @@ function bindCommentWorkspace() {
     }
     if(!s||event.isComposing||event.keyCode===229)return;
     if(['Escape','Tab'].includes(event.key)){event.preventDefault();event.stopImmediatePropagation();cancelCommentDrag();return;}
-    if(!s.keyboard||!['ArrowUp','ArrowDown','Home','End','Enter',' '].includes(event.key))return;
+    if(!s.keyboard||!['ArrowUp','ArrowDown','Home','End','PageUp','PageDown','Enter',' '].includes(event.key))return;
     event.preventDefault();event.stopImmediatePropagation();
     if(['Enter',' '].includes(event.key))return finishCommentDrag(true);
-    s.target=event.key==='Home'?0:event.key==='End'?s.remaining.length:Math.max(0,Math.min(s.remaining.length,s.target+(event.key==='ArrowUp'?-1:1)));renderCommentDrag();
+    stepCommentDragByKeyboard(event.key);
   },true);
   let viewportFrame = 0;
   const resize = () => {

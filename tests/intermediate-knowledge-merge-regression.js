@@ -8,11 +8,14 @@ const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
 const mergeSource = fs.readFileSync(path.join(root, 'KnowledgeBaseMergeTransaction.js'), 'utf8');
 const cp = value => JSON.parse(JSON.stringify(value));
+const nativeGeometryValues = new WeakMap();
+const nativeGeometry = value => { const result = {}; nativeGeometryValues.set(result, value); return result; };
 const txt = (text, options = {}) => ({ type: 'TextNote', text, ...options });
 const md = text => txt(text, { markdown: true });
 const field = text => ({ type: 'HtmlComment', text });
-const link = noteid => ({ type: 'LinkNote', noteid });
 const url = id => `marginnote4app://note/${id}`;
+const link = noteid => txt(url(noteid));
+const isNoteURL = value => /^marginnote[34]app:\/\/note\/[^\s]+$/.test(value || '');
 
 function harness(options = {}) {
   const registry = new Map();
@@ -25,6 +28,7 @@ function harness(options = {}) {
       this.noteId = noteId; this.comments = cp(comments); this.type = config.type || '命题';
       this.noteTitle = config.title || `【命题】${noteId}`; this.tags = config.tags || []; this.childNotes = [];
       this.excerptText = config.excerptText || ''; this.excerptPic = config.excerptPic || null;
+      for (const field of ['excerptTextMarkdown', 'textFirst', 'docMd5', 'startPage', 'endPage']) this[field] = config[field];
       this.note = this; registry.set(noteId, this);
       Object.defineProperty(this, 'hidden', { get() { return false; } });
     }
@@ -39,11 +43,13 @@ function harness(options = {}) {
       return this.comments.map((comment, index) => ({
         index,
         detail: comment,
-        type: comment.type === 'TextNote' ? (options.rawURLAsLinkComment && /^marginnote[34]app:\/\/note\/[^\s]+$/.test(comment.text) ? 'linkComment' : options.managerTreatsProvenanceAsMerged && comment.noteid ? 'mergedMarkdownComment' : (comment.markdown ? 'markdownComment' : 'textComment'))
-          : comment.type === 'LinkNote' ? (comment.q_htext || comment.q_hpic ? (comment.markdown ? 'mergedMarkdownComment' : 'mergedTextComment') : 'linkComment')
+        type: comment.type === 'TextNote' ? (isNoteURL(comment.text) ? 'linkComment' : options.managerTreatsProvenanceAsMerged && comment.noteid ? 'mergedMarkdownComment' : (comment.markdown ? 'markdownComment' : 'textComment'))
+          : comment.type === 'LinkNote' ? (comment.q_hblank ? 'blankImageComment' : comment.draft ? 'mergedChildMapComment'
+            : comment.q_hpic ? (comment.q_hpic.drawing ? 'mergedImageCommentWithDrawing' : 'mergedImageComment')
+              : comment.markdown ? 'mergedMarkdownComment' : 'mergedTextComment')
           : comment.type,
-        get text() { return options.managerTreatsProvenanceAsMerged && comment.type === 'TextNote' && comment.noteid ? undefined : comment.type === 'LinkNote' ? comment.q_htext || (comment.q_hpic ? '' : url(comment.noteid)) : comment.text || ''; },
-        get note() { return registry.get(comment.noteid); },
+        get text() { return options.managerTreatsProvenanceAsMerged && comment.type === 'TextNote' && comment.noteid && !isNoteURL(comment.text) ? undefined : comment.type === 'LinkNote' ? comment.q_htext || '' : comment.text || ''; },
+        get note() { return registry.get(comment.type === 'TextNote' && isNoteURL(comment.text) ? comment.text.split('/').pop() : comment.noteid); },
         set text(value) {
           if (!comment.q_htext) throw new Error('fixture setter only models merged excerpt text');
           const backing = registry.get(comment.noteid);
@@ -74,6 +80,7 @@ function harness(options = {}) {
       const retire = () => {
         if (options.realGroupOnly) other.realGroupNoteIdForTopicId = () => this.noteId;
         else other.groupNoteId = this.noteId;
+        if (options.retireRemovesParent) other.removeFromParent();
       };
       if (options.deferRetirement) deferredCommits.push(retire); else retire();
       if (options.nativeMergeChangesTitle) this.noteTitle += `;${other.noteTitle}`;
@@ -81,21 +88,22 @@ function harness(options = {}) {
       if (options.nativeMergeDropsTags) this.tags = [];
       if (options.nativeMergeAddsTags) this.tags.push('new native tag');
       if (options.nativeMergeRemovesSource) registry.delete('A');
+      if (options.mutateSourceExcerpt) Object.assign(other, cp(options.mutateSourceExcerpt));
+      if (options.mutateSourceExcerptInPlace) options.mutateSourceExcerptInPlace(other);
       if (options.nativeRemovesSourceLinks) {
         other.removeFromParent(); registry.delete(other.noteId);
         for (const note of registry.values()) note.comments = note.comments.filter(comment =>
-          !(comment.type === 'LinkNote' && comment.noteid === other.noteId && !comment.q_htext && !comment.q_hpic) &&
-          !(options.rawURLAsLinkComment && comment.type === 'TextNote' && comment.text === url(other.noteId)));
+          !(comment.type === 'TextNote' && comment.text === url(other.noteId)));
       }
       if (options.autoRewriteIncoming) {
         for (const note of registry.values()) if (note !== this && note !== other) for (const comment of note.comments) {
           if (comment.type === 'TextNote' && comment.text) comment.text = comment.text.split(url(other.noteId)).join(url(this.noteId));
-          else if (comment.type === 'LinkNote' && comment.noteid === other.noteId && !comment.q_htext && !comment.q_hpic) comment.noteid = this.noteId;
         }
       }
       if (options.nativeMergeBlocksSourceRead) options.failNextSourceRead = true;
       if (options.failMergeAfter) throw new Error('merge failed after append');
       if (options.badNativePayload) this.comments[this.comments.length - 1].text = 'corrupted copy';
+      if (options.corruptMergedDraft) this.comments.find(comment => comment.type === 'LinkNote' && comment.draft).draft = false;
       return this;
     }
     sortCommentsByNewIndices(destinations) {
@@ -126,7 +134,7 @@ function harness(options = {}) {
   }
   const sandbox = {
     console, MNNote: Note, Map, Set, WeakMap,
-    MNUtil: { currentNotebookId: 'TOPIC', getNoteById: value => { if (value === 'A' && options.failNextSourceRead) throw new Error('native read unavailable'); return registry.get(value); }, showHUD() {}, log() {} },
+    MNUtil: { NSValue2String: value => nativeGeometryValues.has(value) ? nativeGeometryValues.get(value) : value, currentNotebookId: 'TOPIC', getNoteById: value => { if (value === 'A' && options.failNextSourceRead) throw new Error('native read unavailable'); return registry.get(value); }, showHUD() {}, log() {} },
     KnowledgeBaseUtils: { log() {}, addErrorLog(error) { throw error; } },
     HtmlMarkdownUtils: { isHtmlMDComment() { return false; } },
   };
@@ -161,7 +169,7 @@ function harness(options = {}) {
     const parentField = Template.findFieldObjectByNormalizedName(note, '所属');
     if (!parentField || !note.parentNote) throw new Error('parent-link fixture lacks field or native parent');
     const indices = Array.from(parentField.excludingFieldBlockIndexArr).sort((a, b) => b - a);
-    for (const index of indices) if (note.comments[index].type === 'LinkNote') note.removeCommentByIndex(index);
+    for (const index of indices) if (note.comments[index].type === 'TextNote' && isNoteURL(note.comments[index].text)) note.removeCommentByIndex(index);
     note.appendNoteLink(note.parentNote); note.moveComment(note.comments.length - 1, parentField.index + 1);
   };
   const run = (target, from, config = {}) => context.merge.run(Template, target, from, config, () => ({ legacy: true }));
@@ -197,7 +205,7 @@ test('direct merge keeps A as backing, routes excerpt/application, updates incom
   assert.equal(result.success, true); assert.equal(h.registry.get('A'), a); assert.equal(a.groupNoteId, 'B'); assert.equal(a.parentNote, null);
   assert.equal(b.noteTitle, '【命题】B'); assert.deepEqual(a.comments, sourceBefore);
   assert.deepEqual(cleanComments(b), [txt('old excerpt'), txt('new excerpt'), field('证明'), md('old proof'), field('应用'), link('D'), link('C')]);
-  assert.equal(c.MNComments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(h.registry.get(c.comments[1].noteid).groupNoteId, 'B');
+  assert.equal(c.MNComments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(c.comments[1].text, url('B'));
   assert.equal(h.pins[0].noteId, 'B'); assert.equal(h.pins[0].title, 'custom'); assert.equal(h.pins[1].noteId, 'B');
   assert.equal(h.api.getUndoReceipts().length, 1); assert.equal(result._undoReceipt.isSourceActive(), false);
   assert.deepEqual(cp(h.calls.indexes[0].config.staleIds), ['A']); assertNoNativeCopyOrDelete(h);
@@ -291,7 +299,7 @@ test('actual shared entry preserves keepOnlyExcerpt application routing', () => 
   const result = h.Template.renewKnowledgeNotesInTransaction(b, a, { keepOnlyExcerpt: true }); h.api.finalizeSourceRemoval(result);
   assert.equal(result.success, true); assert.equal(h.registry.has('A'), true);
   const app = h.Template.findFieldObjectByNormalizedName(b, '应用');
-  assert.deepEqual(cp(app.excludingFieldBlockIndexArr.map(index => b.MNComments[index].text)), [url('D'), url('C')]); assert.equal(h.registry.get(c.comments[1].noteid).groupNoteId, 'B');
+  assert.deepEqual(cp(app.excludingFieldBlockIndexArr.map(index => b.MNComments[index].text)), [url('D'), url('C')]); assert.equal(c.comments[1].text, url('B'));
 });
 test('main excerpt without comments or field headers merges exactly once with A backing', () => {
   const h = harness({ pinner: false }); const { a } = base(h, { excerptText: 'source native excerpt' }); a.comments = [];
@@ -317,7 +325,7 @@ test('unreadable source keeps a safe history receipt but cannot pass retirement 
   assert.throws(() => result._undoReceipt.isSourceActive(), /unavailable/); assertNoNativeCopyOrDelete(h);
 });
 test('pure preparation and deferred retirement finish after group commit without native clone or delete', () => {
-  const h = harness({ deferRetirement: true }); const { a, b } = base(h); const group = a.addChild(new h.Note('GROUP')); const leaf = group.addChild(new h.Note('LEAF'));
+  const h = harness({ deferRetirement: true, retireRemovesParent: true }); const { a, b } = base(h); const group = a.addChild(new h.Note('GROUP')); const leaf = group.addChild(new h.Note('LEAF'));
   const beforeA = cp(a.comments), beforeB = cp(b.comments), count = h.registry.size;
   const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
   assert.equal(prepared.nativeMutationFree, true); assert.equal(h.registry.size, count); assert.deepEqual(a.comments, beforeA); assert.deepEqual(b.comments, beforeB); assert.equal(group.parentNote, a);
@@ -346,7 +354,7 @@ test('prepared plans bind card identity and field options', () => {
   assert.throws(() => h.run(b, a, { _preparedMerge: prepared, keepOnlyExcerpt: true }), /选项/); assert.equal(h.calls.pins.length, 0); assertNoNativeCopyOrDelete(h);
 });
 test('one native group contains direct merge and no native clone or physical deletion', () => {
-  const h = harness({ deferRetirement: true }); const { a, b } = base(h); const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+  const h = harness({ deferRetirement: true, retireRemovesParent: true }); const { a, b } = base(h); const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
   const result = h.withNativeGroup(() => h.run(b, a, { _preparedMerge: prepared })); assert.equal(h.api.finalizeSourceRemoval(result).success, true);
   assert.deepEqual(h.calls.merges, [{ target: 'B', source: 'A', insideNativeGroup: true }]); assertNoNativeCopyOrDelete(h);
 });
@@ -372,7 +380,7 @@ test('history index persistence failures propagate for retry', () => {
   h.Template.syncFinalMakeCardIndex = () => ({ success: false, error: 'disk unavailable' });
   assert.throws(() => receipt.onStateReconciled('merged'), /disk unavailable/);
 });
-test('native merge may consume plain A and remove parent LinkNotes; rebuild ownership without overwriting shifted headers', () => {
+test('native merge may consume plain A and remove ordinary parent references; rebuild ownership without overwriting shifted headers', () => {
   const h = harness({ nativeRemovesSourceLinks: true }); const { a, b, c } = base(h);
   b.comments.splice(3, 0, field('相关链接'));
   const group = a.addChild(new h.Note('GROUP', [field('所属'), link('A'), field('相关思考'), field('包含')], { type: '归类', title: '“所需命题”相关命题' }));
@@ -383,11 +391,11 @@ test('native merge may consume plain A and remove parent LinkNotes; rebuild owne
   assert.equal(group.parentNote, b); assert.equal(leaf.parentNote, group); assert.deepEqual(h.calls.parentLinks, ['GROUP']);
   assert.deepEqual(group.comments, [field('所属'), link('B'), field('相关思考'), field('包含')]);
   assert.equal(group.comments[2], thoughtHeader); assert.equal(group.comments[3], containsHeader);
-  assert.equal(c.comments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(c.comments[1].noteid, 'B');
+  assert.equal(c.comments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(c.comments[1].text, url('B'));
   const related = h.Template.findFieldObjectByNormalizedName(b, '相关链接');
   const app = h.Template.findFieldObjectByNormalizedName(b, '应用');
-  assert.deepEqual(cp(related.excludingFieldBlockIndexArr.map(index => b.comments[index].noteid)), ['GROUP']);
-  assert.deepEqual(cp(app.excludingFieldBlockIndexArr.map(index => b.comments[index].noteid)), ['D', 'C']);
+  assert.deepEqual(cp(related.excludingFieldBlockIndexArr.map(index => b.comments[index].text)), [url('GROUP')]);
+  assert.deepEqual(cp(app.excludingFieldBlockIndexArr.map(index => b.comments[index].text)), [url('D'), url('C')]);
   assertNoNativeCopyOrDelete(h);
 });
 test('raw TextNote with provenance remains a normal writable comment even when manager labels it mergedMarkdown', () => {
@@ -398,30 +406,31 @@ test('raw TextNote with provenance remains a normal writable comment even when m
   assert.equal(c.comments[0].text, `body [A](${url('B')})`); assert.equal(a.excerptText, '');
   assert.deepEqual(h.calls.replacements, [{ noteId: 'C', index: 0 }]);
 });
-test('already rewritten native incoming Markdown and LinkNote are accepted without duplicate replacement', () => {
+test('already rewritten native incoming Markdown and TextNote URL references are accepted without duplicate replacement', () => {
   const h = harness({ autoRewriteIncoming: true }); const { a, b, c } = base(h);
   const result = h.merge(b, a); assert.equal(result.success, true, result.error);
-  assert.equal(c.comments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(c.comments[1].noteid, 'B');
+  assert.equal(c.comments[0].text, `using [A](${url('B')}) and [B](${url('B')})`); assert.equal(c.comments[1].text, url('B'));
   assert.equal(h.calls.replacements.length, 0); assert.ok(h.calls.indexes.some(call => call.noteId === 'C'));
 });
-test('ordinary LinkNote already resolving through native backing B is accepted without replacing it', () => {
+test('ordinary TextNote URL incoming reference is rewritten without touching the merged source backing', () => {
   const h = harness(); const { a, b, c } = base(h); const originalLink = c.comments[1];
   const result = h.merge(b, a); assert.equal(result.success, true, result.error);
-  assert.equal(c.comments[1], originalLink); assert.equal(h.registry.get(originalLink.noteid).groupNoteId, 'B');
-  assert.deepEqual(h.calls.replacements, [{ noteId: 'C', index: 0 }]);
+  assert.notEqual(c.comments[1], originalLink); assert.equal(c.comments[1].text, url('B'));
+  assert.equal(originalLink.text, url('A')); assert.equal(a.groupNoteId, 'B'); assert.equal(h.registry.get('A'), a);
+  assert.deepEqual(h.calls.replacements, [{ noteId: 'C', index: 0 }, { noteId: 'C', index: 1 }]);
 });
 test('post-merge error immediately registers receipt but pending native grouping is not mistaken for undo', () => {
   const h = harness({ deferRetirement: true, failIndexOnce: true }); const { a, b, required } = base(h);
   const originalB = cp(b.comments); const child = a.addChild(new h.Note('CHILD'));
   const result = h.run(b, a);
   assert.equal(result.requiresUndo, true); assert.equal(h.api.getUndoReceipts().length, 1);
-  assert.equal(a.groupNoteId, undefined); assert.equal(a.parentNote, null); assert.equal(child.parentNote, b);
+  assert.equal(a.groupNoteId, undefined); assert.equal(a.parentNote, required); assert.equal(child.parentNote, b);
   assert.equal(result._undoReceipt.isSourceActive(), false); assert.equal(h.pins[0].noteId, 'B');
   a.addChild(child); required.addChild(a); b.comments = cp(originalB);
   assert.equal(result._undoReceipt.isSourceActive(), true, 'only the original native source and target shape represents undo');
 });
 test('whole-URL TextNote parent link removed by native merge is recognized semantically and rebuilt safely', () => {
-  const h = harness({ nativeRemovesSourceLinks: true, rawURLAsLinkComment: true }); const { a, b, c } = base(h);
+  const h = harness({ nativeRemovesSourceLinks: true }); const { a, b, c } = base(h);
   b.comments.splice(3, 0, field('相关链接'));
   const group = a.addChild(new h.Note('GROUP', [field('所属'), txt(url('A')), field('相关思考'), field('包含')], { type: '归类', title: '“所需命题”相关命题' }));
   const thoughtHeader = group.comments[2], containsHeader = group.comments[3];
@@ -435,4 +444,137 @@ test('whole-URL TextNote parent link removed by native merge is recognized seman
   assert.equal(c.comments[0].text, `using [A](${url('B')}) and [B](${url('B')})`);
   assert.equal(group.parentNote, b); assert.equal(h.pins[0].noteId, 'B'); assertNoNativeCopyOrDelete(h);
 });
+
+test('native deletion of a primary excerpt cannot pass merge or retirement verification', () => {
+  const h = harness({ nativeMergeRemovesSource: true }); const { a, b } = base(h, { excerptText: 'document primary excerpt', docMd5: 'DOC', startPage: 2, endPage: 3 });
+  const result = h.merge(b, a);
+  assert.equal(result.success, false); assert.equal(result.requiresUndo, true); assert.match(result.error, /主摘录|原生撤销/);
+});
+for (const mutation of [{ excerptText: 'lost text' }, { excerptPic: { paint: 'other' } }, { excerptPic: { paint: 'image', selLst: [{ pageNo: 2, rect: { x: 99 } }] } }, { docMd5: 'OTHER' }, { startPage: 99 }, { endPage: 99 }, { excerptTextMarkdown: false }, { textFirst: false }]) {
+  test(`primary excerpt preservation rejects native mutation ${JSON.stringify(mutation)}`, () => {
+    const h = harness({ mutateSourceExcerpt: mutation }); const { a, b } = base(h, { excerptText: 'primary', excerptPic: { paint: 'image', selLst: [{ pageNo: 2, rect: { x: 1 } }] }, docMd5: 'DOC', startPage: 2, endPage: 3, excerptTextMarkdown: true, textFirst: true });
+    const result = h.merge(b, a); assert.equal(result.success, false); assert.equal(result.requiresUndo, true); assert.match(result.error, /主摘录|文档关联/);
+  });
+}
+for (const part of ['rect', 'imgRect']) {
+  test(`opaque native ${part} changes cannot bypass primary excerpt verification`, () => {
+    const h = harness({ mutateSourceExcerptInPlace(a) {
+      a.excerptPic.selLst[0][part] = nativeGeometry('{{-1.5, 3.25}, {40, 50}}');
+    } });
+    const { a, b } = base(h, { excerptText: 'primary', excerptPic: { paint: 'image', size: nativeGeometry('{120.5, 80.25}'), selLst: [{ pageNo: 2, rect: nativeGeometry('{{-1.5, 2.25}, {40, 50}}'), imgRect: nativeGeometry('{{-1.5, 2.25}, {40, 50}}') }] } });
+    const result = h.merge(b, a); assert.equal(result.success, false); assert.equal(result.requiresUndo, true);
+  });
+}
+test('derived image getter size and selList caches do not invalidate merge', () => {
+  const h = harness({ mutateSourceExcerptInPlace(a) { a.excerptPic.size = { width: 120, height: 5 }; a.excerptPic.selList = [{ pageNo: 2, rect: { x: 1, y: 2, width: 40, height: 50 } }]; } });
+  const { a, b } = base(h, { excerptText: 'primary', excerptPic: { paint: 'image', size: nativeGeometry('{120.5, 80.25}'), selLst: [{ pageNo: 2, rect: nativeGeometry('{{1, 2}, {40, 50}}') }] } });
+  const result = h.merge(b, a); assert.equal(result.success, true, result.error);
+});
+test('final verification rejects primary excerpt loss or document mutation after merge returns', () => {
+  for (const mutate of [(h) => h.registry.delete('A'), (h, a) => { a.docMd5 = 'OTHER'; }]) {
+    const h = harness(); const { a, b } = base(h, { excerptText: 'primary', docMd5: 'DOC', startPage: 2 });
+    const result = h.run(b, a); mutate(h, a); h.api.finalizeSourceRemoval(result);
+    assert.equal(result.success, false); assert.equal(result.requiresUndo, true); assert.match(result.error, /原生撤销/);
+  }
+});
+test('deferred native ownership with a residual old parent requires undo without finalizer mutation', () => {
+  const h = harness({ deferRetirement: true }); const { a, b, required } = base(h, { excerptText: 'primary', docMd5: 'DOC', startPage: 2 });
+  const result = h.run(b, a); assert.equal(a.parentNote, required); assert.equal(result.requiresUndo, false);
+  h.flushNativeCommits(); h.api.finalizeSourceRemoval(result); assert.equal(result.success, false); assert.equal(result.requiresUndo, true); assert.equal(result.pendingVerification, false); assert.equal(a.parentNote, required);
+});
+test('direct-child source with residual parent requires undo instead of indefinite verification', () => {
+  const h = harness({ deferRetirement: true }); const { a, b } = base(h, { excerptText: 'primary' }); b.addChild(a);
+  const result = h.run(b, a); h.flushNativeCommits(); h.api.finalizeSourceRemoval(result);
+  assert.equal(result.success, false); assert.equal(result.requiresUndo, true); assert.equal(result.pendingVerification, false); assert.equal(a.parentNote, b);
+});
+test('post-merge editing of the backing excerpt does not look like undo or invalidate history', () => {
+  const h = harness(); const { a, b } = base(h, { excerptText: 'primary', docMd5: 'DOC', startPage: 2 }); const result = h.merge(b, a);
+  assert.equal(result.success, true); a.excerptText = 'OCR corrected primary';
+  assert.doesNotThrow(() => result._undoReceipt.isSourceActive()); assert.equal(result._undoReceipt.isSourceActive(), false);
+});
+test('direct-child source waits for native group retirement before final child-list verification', () => {
+  const h = harness({ deferRetirement: true, retireRemovesParent: true }); const { a, b } = base(h, { excerptText: 'primary' }); b.addChild(a);
+  const result = h.run(b, a); assert.equal(result.requiresUndo, false, result.error); assert.equal(a.parentNote, b);
+  h.flushNativeCommits(); h.api.finalizeSourceRemoval(result); assert.equal(result.success, true, result.error); assert.equal(a.parentNote, null);
+});
+test('prepared merge rejects document-linkage changes before native mutation', () => {
+  const h = harness(); const { a, b } = base(h, { excerptText: 'primary', docMd5: 'DOC', startPage: 2 });
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a); a.docMd5 = 'OTHER';
+  assert.throws(() => h.run(b, a, { _preparedMerge: prepared }), /过期/); assert.equal(h.calls.merges.length, 0); assert.equal(h.calls.pins.length, 0);
+});
+test('ordinary leaf source with owned native excerpt LinkNote cannot use legacy copying', () => {
+  const h = harness({ pinner: false }); const a = new h.Note('A', [{ type: 'LinkNote', noteid: 'E', q_htext: 'owned excerpt' }]); const b = new h.Note('B'); new h.Note('E', [], { excerptText: 'owned excerpt' });
+  assert.equal(h.Template.isIntermediateKnowledge(a), false);
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a); assert.ok(prepared);
+  const result = h.merge(b, a); assert.equal(result.legacy, undefined); assert.equal(result.success, true); assert.equal(b.comments[0].noteid, 'E'); assert.equal(h.registry.has('E'), true); assertNoNativeCopyOrDelete(h);
+});
+
+test('ordinary legacy fallback rejects backing cards, cross-notebook pairs and deleted native identities before writes', () => {
+  for (const fault of ['source-backed', 'target-backed', 'foreign-notebook', 'source-deleted', 'target-deleted']) {
+    const h = harness({ pinner: false }); const a = new h.Note('A'); const b = new h.Note('B');
+    if (fault === 'source-backed') a.groupNoteId = 'OTHER';
+    if (fault === 'target-backed') b.groupNoteId = 'OTHER';
+    if (fault === 'foreign-notebook') { a.notebookId = 'BOOK-1'; b.notebookId = 'BOOK-2'; }
+    if (fault === 'source-deleted') h.registry.delete('A');
+    if (fault === 'target-deleted') h.registry.delete('B');
+    assert.throws(() => h.api.prepareBeforeUndoGroup(h.Template, b, a), /合并失败|学习集|摘录保留/);
+    assert.throws(() => h.run(b, a), /合并失败|学习集|摘录保留/);
+    assert.equal(h.calls.merges.length, 0); assertNoNativeCopyOrDelete(h);
+  }
+});
+
+test('empty and draft native LinkNotes route ordinary leaf sources through direct native merge', () => {
+  for (const flags of [{}, { draft: true }]) {
+    const h = harness({ pinner: false });
+    const owned = { type: 'LinkNote', noteid: 'E', ...flags };
+    const a = new h.Note('A', [owned]), b = new h.Note('B'), backing = new h.Note('E', [], { excerptText: 'owned source content' });
+    assert.equal(a.MNComments[0].type, flags.draft ? 'mergedChildMapComment' : 'mergedTextComment');
+    assert.equal(h.Template.isIntermediateKnowledge(a), false);
+    assert.ok(h.api.prepareBeforeUndoGroup(h.Template, b, a), 'a raw LinkNote always needs the direct native path');
+    const result = h.merge(b, a);
+    assert.equal(result.legacy, undefined); assert.equal(result.success, true, result.error);
+    assert.deepEqual(b.comments[0], owned); assert.equal(h.registry.get('E'), backing);
+    assertNoNativeCopyOrDelete(h);
+  }
+});
+test('empty and draft native LinkNotes in skipped fields reject before any mutation', () => {
+  for (const flags of [{}, { draft: true }]) {
+    const h = harness(); const { a, b } = base(h);
+    a.comments.push(field('相关链接'), { type: 'LinkNote', noteid: 'E', ...flags });
+    const sourceBefore = cp(a.comments), targetBefore = cp(b.comments);
+    assert.throws(() => h.api.prepareBeforeUndoGroup(h.Template, b, a), /底层卡片/);
+    assert.deepEqual(a.comments, sourceBefore); assert.deepEqual(b.comments, targetBefore);
+    assert.equal(h.calls.merges.length, 0); assert.equal(h.calls.pins.length, 0); assertNoNativeCopyOrDelete(h);
+  }
+});
+test('native consumption of plain source links preserves unrelated empty and draft ownership comments', () => {
+  for (const flags of [{}, { draft: true }]) {
+    const h = harness({ nativeRemovesSourceLinks: true }); const { a, b, c } = base(h);
+    const owned = { type: 'LinkNote', noteid: 'E', ...flags };
+    const backing = new h.Note('E', [], { excerptText: 'owned source content' }); c.comments.push(owned);
+    const result = h.merge(b, a); assert.equal(result.success, true, result.error);
+    assert.equal(h.registry.has('A'), false); assert.equal(h.registry.get('E'), backing);
+    assert.equal(c.comments[1], owned, 'the native-owned comment must survive while the removed ordinary reference is rebuilt after it');
+    assert.deepEqual(c.comments[1], { type: 'LinkNote', noteid: 'E', ...flags });
+    assert.equal(c.comments.filter(comment => comment.type === 'LinkNote' && comment.noteid === 'E').length, 1);
+    assert.equal(c.comments.at(-1).text, url('B')); assertNoNativeCopyOrDelete(h);
+  }
+});
+test('native loss of a draft ownership marker requires undo instead of passing content verification', () => {
+  const h = harness({ pinner: false, corruptMergedDraft: true });
+  const a = new h.Note('A', [{ type: 'LinkNote', noteid: 'E', draft: true }]), b = new h.Note('B');
+  new h.Note('E', [], { excerptText: 'child mind-map source content' });
+  const result = h.merge(b, a);
+  assert.equal(result.success, false); assert.equal(result.requiresUndo, true);
+  assert.match(result.error, /未完整保留|原生撤销/); assert.equal(h.registry.has('E'), true); assertNoNativeCopyOrDelete(h);
+});
+test('changing a draft ownership marker invalidates a prepared merge before any native mutation', () => {
+  const h = harness({ pinner: false });
+  const a = new h.Note('A', [{ type: 'LinkNote', noteid: 'E', draft: true }]), b = new h.Note('B');
+  new h.Note('E');
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a); a.comments[0].draft = false;
+  assert.throws(() => h.run(b, a, { _preparedMerge: prepared }), /过期/);
+  assert.equal(h.calls.merges.length, 0); assertNoNativeCopyOrDelete(h);
+});
+
 console.log(`intermediate knowledge merge regression: ${passed} scenarios passed`);

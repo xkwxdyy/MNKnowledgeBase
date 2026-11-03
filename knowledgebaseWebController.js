@@ -49,17 +49,21 @@ function runUndoGroupingWithoutGlobalDBRefresh(block, notebookId) {
   if (typeof block !== "function") return
   const util = typeof MNUtil !== "undefined" ? MNUtil : undefined
   const finalNotebookId = notebookId || (util ? util.currentNotebookId : undefined)
-  if (util && typeof util.undoGroupingNotRefresh === "function") {
-    util.undoGroupingNotRefresh(block, finalNotebookId)
-    return
+  let accepting = true, entered = false, completed = false, failure, result
+  const execute = () => {
+    if (!accepting || entered) return
+    entered = true
+    try { result = block(); completed = true } catch (error) { failure = error }
   }
-  if (typeof UndoManager !== "undefined" &&
-    UndoManager &&
-    typeof UndoManager.sharedInstance === "function") {
-    UndoManager.sharedInstance().undoGrouping(String(Date.now()), finalNotebookId, block)
-    return
-  }
-  block()
+  try {
+    if (util && typeof util.undoGroupingNotRefresh === "function") util.undoGroupingNotRefresh(execute, finalNotebookId)
+    else if (typeof UndoManager !== "undefined" && UndoManager && typeof UndoManager.sharedInstance === "function") {
+      UndoManager.sharedInstance().undoGrouping(String(Date.now()), finalNotebookId, execute)
+    } else execute()
+  } finally { accepting = false }
+  if (failure) throw failure
+  if (!completed) throw new Error("原生链接回调未完成，请核验卡片后重试")
+  return result
 }
 
 async function refreshSearchMutationNotes(notes) {
@@ -1220,7 +1224,7 @@ function normalizeNoteIdValue(raw) {
   }
 
   raw = raw.trim()
-  if (!raw) return null
+  if (!raw || ["null", "<null>", "NSNull", "[object NSNull]", "undefined"].includes(raw)) return null
 
   // Normalize marginnote URL -> noteId if needed.
   try {
@@ -1544,6 +1548,7 @@ knowledgebaseWebController.prototype.createExcerptNoteFromSearchSelection = func
  * @param {Object} config.params - 参数对象
  */
 knowledgebaseWebController.prototype.executeAction = async function(config, closedWebView = false) {
+  let searchMutationToken = null
   let trackedCommentMutation = null
   let commentMoveResult = null
   let success = false
@@ -1553,7 +1558,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
   const completeSidebarReceipt = async () => {
     if (!sidebarReceipt || sidebarReceiptSent) return
     sidebarReceiptSent = true
-    const payload = { ...sidebarReceipt, success: success === true, message: success ? '' : sidebarFailure }
+    const payload = { ...sidebarReceipt, success: success === true, message: success ? '' : sidebarFailure,
+      uncertain: sidebarReceipt.uncertain === true || !!(searchMutationToken && searchMutationToken.uncertain) }
     this._sidebarActionReceipts.set(payload.requestId, payload)
     try {
       await this.runJavaScript(`window.completeSidebarAction && window.completeSidebarAction(${JSON.stringify(payload)})`)
@@ -1579,6 +1585,16 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate: 'move',
       addTemplateToTargetNoteAndMoveFocusNoteAsChild: 'template',
       addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate: 'template',
+      addTemplate: 'template',
+      bidirectionalLinkFromeFocusNoteToTargetNote: 'merge',
+      mergeFocusNoteToTargetNoteExcerptPart: 'merge',
+      mergeFocusNoteToTargetNoteExcerptPartAbove: 'merge',
+      clearTitleAndMergeFocusNoteToTargetNoteExcerptPart: 'merge',
+      clearTitleAndMergeFocusNoteToTargetNoteExcerptPartAbove: 'merge',
+      clearTitleMergeAndLinkOldClassificationToTargetNote: 'merge',
+      clearTitleMergeAndLinkOldClassificationToTargetNoteAbove: 'merge',
+      keepOnlyExcerptAndMergeToTargetNote: 'merge',
+      keepOnlyExcerptAndMergeToTargetNoteAbove: 'merge',
     }
     const sidebarParams = config.params || {}
     if (sidebarParams.sidebarRequestId && sidebarSectionByAction[action] === sidebarParams.sidebarSection) {
@@ -1699,7 +1715,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     }
 
     let targetNoteId = getNoteIdFromParams(config.params)
-    let targetNote = targetNoteId && actionLower !== "refreshsearchcardindex" ? MNNote.new(targetNoteId) : null
+    let targetNote = null
     let focusNote = MNNote.getFocusNote()
 
     const focusActionSet = new Set([
@@ -1727,10 +1743,25 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       "bidirectionallinkfromefocusnotetotargetnote",
     ])
 
+    if (!isCommentController && (focusActionSet.has(actionLower) || actionLower === 'addtemplate')) {
+      if (this._searchMutationInFlight) {
+        sidebarFailure = '已有卡片修改正在执行，请等待完成后核对卡片'
+        return
+      }
+      searchMutationToken = { action: actionLower, requestId: sidebarParams.sidebarRequestId || '' }
+      this._searchMutationInFlight = searchMutationToken
+    }
+
     const freshNoteById = (noteId) => {
       const normalizedId = normalizeNoteIdValue(noteId)
       if (!normalizedId) return null
-      return MNNote.new(normalizedId)
+      if (typeof MNUtil.getNoteById !== 'function') return null
+      const nativeNote = MNUtil.getNoteById(normalizedId, false)
+      if (!nativeNote || normalizeNoteIdValue(nativeNote.noteId) !== normalizedId) return null
+      const wrapped = MNNote.new(nativeNote, false)
+      if (!wrapped) return null
+      wrapped.note = nativeNote
+      return wrapped
     }
 
     const parseBooleanParam = (rawValue, defaultValue = false) => {
@@ -1792,6 +1823,137 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       }
     }
 
+    const readSearchMoveNote = (noteId) => {
+      const id = normalizeNoteIdValue(noteId)
+      const note = id && freshNoteById(id)
+      if (!note) throw new Error("无法读取待移动卡片，操作未执行")
+      return note
+    }
+    const searchMoveExcerptPicture = (picture) => {
+      if (!picture) return null
+      const geometry = value => {
+        if (!value || typeof value !== "object" || value.x !== undefined) return value
+        if (typeof MNUtil.NSValue2String !== "function") throw new Error("无法核验原生摘录位置，操作未执行")
+        return MNUtil.NSValue2String(value)
+      }
+      const result = { ...picture }
+      delete result.size; delete result.selList
+      result.selLst = Array.from(picture.selLst || []).map(selection => ({ ...selection,
+        rect: geometry(selection.rect), imgRect: geometry(selection.imgRect) }))
+      return result
+    }
+    const searchMoveTree = (note, includeContent = false) => {
+      const seen = new Set()
+      const visit = (current) => {
+        const id = normalizeNoteIdValue(current.noteId)
+        if (seen.has(id) || seen.size >= 5000) throw new Error("卡片子树存在循环或范围过大，操作未执行")
+        seen.add(id)
+        const fresh = readSearchMoveNote(id)
+        const children = Array.from(fresh.childNotes || []).map(child => visit(child))
+        const parent = fresh.parentNote || (includeContent && typeof KnowledgeBaseTemplate.getCardMigrationParent === "function"
+          ? KnowledgeBaseTemplate.getCardMigrationParent(fresh) : null)
+        return includeContent ? [id, fresh.notebookId, fresh.noteTitle, fresh.colorIndex, KnowledgeBaseTemplate.getNoteType(fresh), fresh.groupNoteId,
+          parent && parent.noteId, fresh.docMd5, fresh.startPage, fresh.endPage,
+          fresh.excerptText, searchMoveExcerptPicture(fresh.excerptPic), KnowledgeBaseTemplate.getSafeComments(fresh, false), children] : [id, children]
+      }
+      return visit(note)
+    }
+    const prepareSearchChildMove = (sourceId, destinationId) => {
+      const source = readSearchMoveNote(sourceId), destination = readSearchMoveNote(destinationId)
+      const book = String(MNUtil.currentNotebookId || "")
+      if (!book || String(source.notebookId || "") !== book || String(destination.notebookId || "") !== book) throw new Error("来源和目标必须属于当前同一学习集，操作未执行")
+      if (normalizeNoteIdValue(source.noteId) === normalizeNoteIdValue(destination.noteId)) throw new Error("来源和目标不能是同一张卡片，操作未执行")
+      for (const note of [source, destination]) {
+        const groupId = normalizeNoteIdValue(note.groupNoteId)
+        if (groupId && groupId !== normalizeNoteIdValue(note.noteId)) throw new Error("卡片已并入其他卡片，请刷新后重新操作")
+      }
+      const tree = searchMoveTree(source)
+      const contains = (node) => node[0] === normalizeNoteIdValue(destination.noteId) || node[1].some(contains)
+      if (contains(tree)) throw new Error("目标位于来源子树中，移动会形成循环，操作未执行")
+      const parent = source.parentNote || (typeof KnowledgeBaseTemplate.getCardMigrationParent === "function"
+        ? KnowledgeBaseTemplate.getCardMigrationParent(source) : null)
+      const oldParent = parent && readSearchMoveNote(parent.noteId)
+      return { source, destination, tree, oldParent,
+        targetChildren: Array.from(destination.childNotes || []).map(child => normalizeNoteIdValue(child.noteId)) }
+    }
+    const assertSearchMovedNote = (noteId, destinationId, originalTree, allowAdditionalChildren = false) => {
+      const pair = prepareSearchChildMove(noteId, destinationId)
+      const sourceId = normalizeNoteIdValue(pair.source.noteId)
+      const matches = Array.from(pair.destination.childNotes || []).filter(child => normalizeNoteIdValue(child.noteId) === sourceId)
+      if (matches.length !== 1 || (pair.source.parentNote && normalizeNoteIdValue(pair.source.parentNote.noteId) !== normalizeNoteIdValue(destinationId))) {
+        throw new Error("原生移动未通过父子关系核验，后续处理已停止")
+      }
+      const retainsChildren = (expected, actual) => {
+        const ids = new Set(expected.map(node => node[0]))
+        const retained = actual.filter(node => ids.has(node[0]))
+        return retained.length === expected.length && expected.every((node, index) =>
+          retained[index][0] === node[0] && retainsChildren(node[1], retained[index][1]))
+      }
+      const treeRetained = allowAdditionalChildren ? retainsChildren(originalTree[1], pair.tree[1])
+        : JSON.stringify(pair.tree[1]) === JSON.stringify(originalTree[1])
+      if (!treeRetained) throw new Error("移动后的原子树不完整，后续处理已停止")
+      return pair.source
+    }
+    const markSearchMoveUncertain = (error) => {
+      error.searchMutationUncertain = true
+      if (sidebarReceipt) sidebarReceipt.uncertain = true
+      return error
+    }
+    const runCheckedSearchMove = (block) => {
+      let complete = false, failure = null, accepted = true, invoked = false
+      try {
+        MNUtil.undoGrouping(() => {
+          if (!accepted || invoked) return
+          invoked = true
+          try { block(); complete = true } catch (error) { failure = error }
+        })
+      } catch (error) { failure = error } finally { accepted = false }
+      if (failure) {
+        if (!invoked) throw failure
+        throw markSearchMoveUncertain(new Error(`移动或制卡未完成，请执行原生撤销并核验卡片：${failure.message || failure}`))
+      }
+      if (!complete) throw new Error("原生移动回调未完成，操作结果无法确认")
+    }
+    const moveSearchChildChecked = (pair) => {
+      pair.destination.addChild(pair.source)
+      const moved = assertSearchMovedNote(pair.source.noteId, pair.destination.noteId, pair.tree)
+      const expected = pair.targetChildren.filter(id => id !== normalizeNoteIdValue(pair.source.noteId)).concat([normalizeNoteIdValue(pair.source.noteId)])
+      const actual = Array.from(readSearchMoveNote(pair.destination.noteId).childNotes || []).map(child => normalizeNoteIdValue(child.noteId))
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("目标原有子卡片或移动顺序发生异常，后续处理已停止")
+      if (pair.oldParent && normalizeNoteIdValue(pair.oldParent.noteId) !== normalizeNoteIdValue(pair.destination.noteId) &&
+          Array.from(readSearchMoveNote(pair.oldParent.noteId).childNotes || []).some(child => normalizeNoteIdValue(child.noteId) === normalizeNoteIdValue(pair.source.noteId))) {
+        throw new Error("来源仍保留旧父关系，后续处理已停止")
+      }
+      return moved
+    }
+    const reviewSearchMovedNote = (note) => {
+      if (!KnowledgeBaseTemplate.shouldAutoAddToReview() ||
+          !["定义", "命题", "例子", "反例", "思想方法", "问题", "思路"].includes(KnowledgeBaseTemplate.getNoteType(note))) return null
+      const controller = Application.sharedInstance().studyController(MNUtil.currentWindow)
+      const native = MNUtil.getNoteById(note.noteId, false)
+      const notebookId = String(MNUtil.currentNotebookId || ""), window = MNUtil.currentWindow
+      if (!controller || !controller.notebookController || !native || String(native.notebookId || "") !== notebookId ||
+          String(controller.notebookController.notebookId || "") !== notebookId) {
+        throw new Error("最终卡片或学习集不可用，未加入复习")
+      }
+      const isInReview = typeof controller.isNoteInReview === "function" ? () => controller.isNoteInReview(note.noteId)
+        : typeof MNUtil.isNoteInReview === "function" ? () => MNUtil.isNoteInReview(note.noteId) : null
+      if (!isInReview) throw new Error("宿主缺少复习状态核验接口，未加入复习")
+      NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo("AddToReview", controller, { note: native })
+      return { controller, notebookId, window, isInReview }
+    }
+    const verifySearchMovedReview = async (review) => {
+      if (!review) return
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (MNUtil.currentWindow !== review.window || String(MNUtil.currentNotebookId || "") !== review.notebookId ||
+            String(review.controller.notebookController.notebookId || "") !== review.notebookId) {
+          throw markSearchMoveUncertain(new Error("加入复习期间学习集或窗口已变化，请核验卡片及原生撤销记录"))
+        }
+        if (review.isInReview()) return
+        await MNUtil.delay(0.05)
+      }
+      throw markSearchMoveUncertain(new Error("最终卡片的复习状态未通过核验，请检查卡片或执行原生撤销"))
+    }
     const resolveFocusNoteForAction = () => {
       const params = config.params || {}
       const seen = new Set()
@@ -1829,8 +1991,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           message: `未执行操作：搜索源卡片为「${displayTitle(fixedSourceNote)}」，当前选中「${displayTitle(focusNote)}」。请关闭并重新打开搜索面板后重试。`,
         }
       }
-      pushCandidate(paramFocusId, "param")
-      if (currentFocusFirstActionSet.has(actionLower) && !paramFocusId) {
+      if (paramFocusId) {
+        pushCandidate(paramFocusId, "param")
+      } else if (currentFocusFirstActionSet.has(actionLower)) {
         const currentFocusNoteId = normalizeNoteIdValue(focusNote && focusNote.noteId)
         if (currentFocusNoteId) {
           pushCandidate(currentFocusNoteId, "current")
@@ -1839,7 +2002,6 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
       } else {
         pushCandidate(this.searchFocusNoteId, "locked")
-        pushCandidate(focusNote && focusNote.noteId, "current")
       }
 
       for (const candidate of candidates) {
@@ -1848,7 +2010,10 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         const note = freshNoteById(candidate.id)
         if (note) {
-          this.searchFocusNoteId = candidate.id
+          const groupId = normalizeNoteIdValue(note.groupNoteId)
+          if (groupId && groupId !== candidate.id) {
+            return { blocked: true, message: '搜索来源已经合并到其他卡片，请核对卡片并重新打开搜索页面' }
+          }
           return {
             note,
             source: candidate.source,
@@ -1864,8 +2029,16 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       }
     }
 
-    if (targetNoteId) {
-      targetNote = freshNoteById(targetNoteId) || targetNote
+    if (targetNoteId && actionLower !== "refreshsearchcardindex") {
+      targetNote = freshNoteById(targetNoteId)
+    }
+    if (targetNote && (focusActionSet.has(actionLower) || actionLower === 'addtemplate')) {
+      const groupId = normalizeNoteIdValue(targetNote.groupNoteId)
+      if (groupId && groupId !== targetNoteId) {
+        sidebarFailure = '目标卡片已经合并到其他卡片，请刷新索引后重新选择目标'
+        MNUtil.showHUD(sidebarFailure)
+        return
+      }
     }
 
     if (focusActionSet.has(actionLower)) {
@@ -1883,8 +2056,17 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         source: resolvedFocus.source,
         lockedFocusNoteId: normalizeNoteIdValue(this.searchFocusNoteId) || "",
       })
-    } else if (focusNote && focusNote.noteId) {
-      this.searchFocusNoteId = normalizeNoteIdValue(focusNote.noteId)
+    }
+
+    const legacyMergeActions = new Set([
+      'mergefocusnotetotargetnoteexcerptpart', 'mergefocusnotetotargetnoteexcerptpartabove',
+      'cleartitleandmergefocusnotetotargetnoteexcerptpart', 'cleartitleandmergefocusnotetotargetnoteexcerptpartabove',
+      'cleartitlemergeandlinkoldclassificationtotargetnote', 'cleartitlemergeandlinkoldclassificationtotargetnoteabove',
+      'keeponlyexcerptandmergetotargetnote', 'keeponlyexcerptandmergetotargetnoteabove',
+    ])
+    if (legacyMergeActions.has(actionLower)) {
+      KnowledgeBaseTemplate.assertKnowledgeMergeRelation(targetNote, focusNote)
+      if (Array.from(focusNote.childNotes || []).length) throw new Error('旧合并入口不能安全迁移子树，请使用“合并重复知识点”')
     }
 
     // 清空标题合并后，补偿链接 focusNote 旧归类父卡片到目标卡片
@@ -1953,6 +2135,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         const oldClassificationParent = KnowledgeBaseTemplate.getFirstClassificationParentNote(focusNote)
 
+        KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+          KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
         focusNote.title = ""
         KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true)
         focusNote.mergeInto(targetNote)
@@ -2453,7 +2637,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       case 'mergeDuplicateKnowledgeNoteToTargetNote':
       case 'mergeduplicateknowledgenotetotargetnote':
         let pendingKnowledgeMergeResult = null;
-        const executeDuplicateMerge = () => {
+        const executeDuplicateMerge = async () => {
           if (!targetNote) {
             MNUtil.showHUD("未找到目标卡片")
             return
@@ -2511,22 +2695,26 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           if (KnowledgeBaseTemplate.getNoteType(sourceNote) === "归类") {
             mergeOptions.skipFields = ["所属"]
           }
+          if (oldClassificationParent) {
+            mergeOptions.afterMergeInTransaction = () => appendOldClassificationParentLink(oldClassificationParent, targetNote, { showHUD: false })
+          }
+          KnowledgeBaseTemplate.assertKnowledgeMergeRelation(targetNote, sourceNote)
+          await KnowledgeBaseTemplate.prepareCardMigrationSelection([sourceNote], targetNote, { preferFallback: true })
           const mergeResult = KnowledgeBaseTemplate.renewKnowledgeNotes(targetNote, sourceNote, mergeOptions)
           pendingKnowledgeMergeResult = mergeResult;
+          if (mergeResult && mergeResult.requiresUndo && sidebarReceipt) sidebarReceipt.uncertain = true
           if (!mergeResult || (mergeResult.success !== true && !mergeResult.pendingVerification)) {
             sidebarFailure = mergeResult && mergeResult.error ? String(mergeResult.error) : "合并未返回完成结果"
             return
           }
-          if (oldClassificationParent) {
-            appendOldClassificationParentLink(oldClassificationParent, targetNote, { showHUD: false })
-          }
           success = true
         };
-        executeDuplicateMerge();
+        await executeDuplicateMerge();
         if (pendingKnowledgeMergeResult && pendingKnowledgeMergeResult.verification) {
           await pendingKnowledgeMergeResult.verification;
           if (pendingKnowledgeMergeResult.success !== true) {
             success = false;
+            if (sidebarReceipt && (pendingKnowledgeMergeResult.requiresUndo || pendingKnowledgeMergeResult.committed)) sidebarReceipt.uncertain = true
             sidebarFailure = String(pendingKnowledgeMergeResult.error || "合并提交状态尚未核验");
           }
         }
@@ -2560,6 +2748,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           const refreshResult = await global.MNKnowledgeBaseInstance.refreshSearchCardIndex(targetNoteId, {
             refreshRequestId: config.params.refreshRequestId || config.params.requestId || "",
             indexSource: config.params.indexSource || "",
+            allowCardMutation: false,
+            showSuccessHUD: false,
           })
           success = !!(refreshResult && refreshResult.success)
         }
@@ -2706,6 +2896,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("请先选中一张卡片")
             return
           }
+          KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+            KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
           focusNote.title = ""
           KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true);
           focusNote.mergeInto(targetNote);
@@ -2720,6 +2912,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("请先选中一张卡片")
             return
           }
+          KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+            KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
           focusNote.title = ""
           KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true);
           focusNote.mergeInto(targetNote);
@@ -2745,7 +2939,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             return
           }
           // 1. 只保留摘录（删除所有文本和手写评论）
-          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote);
+          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote, { preserveNativeExcerpts: true });
 
           // 2. 合并到目标卡片
           focusNote.mergeInto(targetNote);
@@ -2764,7 +2958,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             return
           }
           // 1. 只保留摘录（删除所有文本和手写评论）
-          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote);
+          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote, { preserveNativeExcerpts: true });
 
           // 2. 合并到目标卡片
           focusNote.mergeInto(targetNote);
@@ -2819,100 +3013,57 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         break;
 
       case 'moveFocusNoteToTargetNoteAsChild':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          targetNote.addChild(focusNote);
-          KnowledgeBaseTemplate.linkParentNote(focusNote);
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          targetNote.addChild(focusNote);
-          KnowledgeBaseTemplate.linkParentNote(focusNote);
-          focusInMindMapSafely(focusNote, 0.5)
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNote':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          focusInMindMapSafely(processedNote, 0.5)
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReview':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          // addToReview = true, reviewEverytime = true, focus = false
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, true, true, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
+        {
+          if (!focusNote) throw new Error("未找到来源卡片，操作未执行")
+          let pair = prepareSearchChildMove(focusNote.noteId, targetNote.noteId)
+          const makeCard = action.includes('AndMakeNote')
+          const addToReview = action.includes('AndAddToReview')
+          const locateAfterMove = action.endsWith('AndLocate')
+          if (makeCard) {
+            KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(pair.source, { targetParent: pair.destination })
+            KnowledgeBaseTemplate.assertSynchronousMakeAvailable(pair.source)
+            const beforeSelection = JSON.stringify(searchMoveTree(pair.source, true))
+            await KnowledgeBaseTemplate.prepareCardMigrationSelection([pair.source], pair.destination, { preferFallback: true })
+            pair = prepareSearchChildMove(pair.source.noteId, pair.destination.noteId)
+            if (JSON.stringify(searchMoveTree(pair.source, true)) !== beforeSelection) throw new Error("安全选区准备期间来源内容或子树已变化，操作未执行")
+            KnowledgeBaseTemplate.assertSynchronousMakeAvailable(pair.source)
           }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          // 由本入口统一定位最终返回卡，避免转换后仍聚焦 merge 前源卡。
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, true, true, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          focusInMindMapSafely(processedNote, 0.5)
+          let processedNote = pair.source, review = null
+          runCheckedSearchMove(() => {
+            processedNote = moveSearchChildChecked(pair)
+            if (makeCard) {
+              processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(processedNote, pair.destination, { createChildUndoGrouping: false })
+              processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true, requireSynchronous: true, undoGrouping: false })
+              if (!processedNote) throw new Error("制卡未返回完成卡片")
+              processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree, true)
+              if (addToReview) review = reviewSearchMovedNote(processedNote)
+            } else {
+              KnowledgeBaseTemplate.linkParentNote(processedNote)
+              processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree)
+            }
+          })
+          try {
+            processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree, makeCard)
+            if (normalizeNoteIdValue(processedNote.noteId) !== normalizeNoteIdValue(pair.source.noteId)) {
+              const original = MNUtil.getNoteById(pair.source.noteId, false)
+              if (original && normalizeNoteIdValue(original.groupNoteId) === normalizeNoteIdValue(processedNote.noteId) && original.parentNote) {
+                throw new Error("转换后的原摘录仍保留旧父关系，请执行原生撤销并核验卡片")
+              }
+            }
+          }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          try { await verifySearchMovedReview(review) }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          focusNote = processedNote
+          this.searchFocusNoteId = normalizeNoteIdValue(processedNote.noteId)
+          if (locateAfterMove) focusInMindMapSafely(processedNote, 0.5)
           success = true
-        })
+        }
         break;
 
       case 'addTemplate':
@@ -2922,54 +3073,78 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("缺少卡片 ID")
             return
           }
-          const classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, true);
+          const templateNotebookId = String(targetNote.notebookId || "")
+          const templateWindow = MNUtil.currentWindow
+          const templateContext = n => JSON.stringify([n.noteTitle || n.title, n.colorIndex, n.groupNoteId,
+            n.parentNote && n.parentNote.noteId, Array.from(n.childNotes || []).map(child => String(child.noteId))])
+          const expectedContext = templateContext(targetNote)
+          const validateTemplateTarget = () => {
+            const current = freshNoteById(targetNoteId)
+            if (!current || !templateNotebookId || String(current.notebookId || "") !== templateNotebookId ||
+              String(MNUtil.currentNotebookId || "") !== templateNotebookId || MNUtil.currentWindow !== templateWindow ||
+              templateContext(current) !== expectedContext ||
+              (normalizeNoteIdValue(current.groupNoteId) && normalizeNoteIdValue(current.groupNoteId) !== normalizeNoteIdValue(current.noteId))) {
+              throw new Error("模板目标或学习集已变化，未执行创建，请刷新后重新操作")
+            }
+          }
+          validateTemplateTarget()
+          const classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, true, {
+            beforeCreate: validateTemplateTarget,
+            throwOnFailure: true,
+          });
           if (classificationNote) {
             success = true
           }
         } catch (error) {
           MNLog.error("增加模板失败: " + (error.message || error));
+          if (error && error.searchMutationUncertain && sidebarReceipt) sidebarReceipt.uncertain = true
+          sidebarFailure = error.message || String(error)
         }
         break;
 
       case 'addTemplateToTargetNoteAndMoveFocusNoteAsChild':
-        try {
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          let classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, false);
-          // await MNUtil.delay(2)
-          if (classificationNote) {
-            classificationNote.addChild(focusNote);
-            KnowledgeBaseTemplate.linkParentNote(focusNote);
-            success = true
-          } else {
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', "未找到新卡片");
-          }
-        } catch (error) {
-          MNLog.error("新建模板失败: " + error.message);
+      case 'addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate':
+        {
+          if (!focusNote) throw new Error("未找到来源卡片，操作未执行")
+          const originalPair = prepareSearchChildMove(focusNote.noteId, targetNote.noteId)
+          const sourceId = originalPair.source.noteId, destinationId = originalPair.destination.noteId
+          const sourceSnapshot = JSON.stringify(searchMoveTree(originalPair.source, true))
+          const targetState = (note) => JSON.stringify([note.noteTitle, note.colorIndex, KnowledgeBaseTemplate.getNoteType(note),
+            KnowledgeBaseTemplate.getSafeComments(note, false), Array.from(note.childNotes || []).map(child => child.noteId)])
+          const targetSnapshot = targetState(originalPair.destination)
+          let movedNote = null, createdId = '', beforeChecked = false, afterCreateCompleted = false
+          const classificationNote = await KnowledgeBaseTemplate.addTemplate(originalPair.destination, false, {
+            throwOnFailure: true,
+            beforeCreate: () => {
+              const current = prepareSearchChildMove(sourceId, destinationId)
+              if (!beforeChecked && (JSON.stringify(searchMoveTree(current.source, true)) !== sourceSnapshot ||
+                  targetState(current.destination) !== targetSnapshot)) {
+                throw new Error("模板选择期间卡片内容已变化，操作未执行")
+              }
+              beforeChecked = true
+            },
+            afterCreate: (created) => {
+              try {
+                if (!beforeChecked || !created || created.noteId === destinationId || created.noteId === sourceId) throw new Error("未确认新建归类，来源卡片未移动")
+                const pair = prepareSearchChildMove(sourceId, created.noteId)
+                if (KnowledgeBaseTemplate.getNoteType(pair.destination) !== "归类") throw new Error("新建卡片不是归类，来源卡片未移动")
+                createdId = pair.destination.noteId
+                movedNote = moveSearchChildChecked(pair)
+                KnowledgeBaseTemplate.linkParentNote(movedNote)
+                movedNote = assertSearchMovedNote(movedNote.noteId, pair.destination.noteId, originalPair.tree)
+                afterCreateCompleted = true
+              } catch (error) { throw markSearchMoveUncertain(error) }
+            },
+          })
+          if (!classificationNote) break
+          if (!afterCreateCompleted || !movedNote || classificationNote.noteId !== createdId) throw markSearchMoveUncertain(new Error("模板创建后的移入操作未通过核验，请执行原生撤销并核验卡片"))
+          try { movedNote = assertSearchMovedNote(sourceId, createdId, originalPair.tree) }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          focusNote = movedNote
+          if (action.endsWith('AndLocate')) focusInMindMapSafely(movedNote, 0.5)
+          success = true
         }
         break;
-
-	      case 'addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate':
-	        try {
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          let classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, false);
-          if (classificationNote) {
-            classificationNote.addChild(focusNote);
-            KnowledgeBaseTemplate.linkParentNote(focusNote);
-            success = true
-            focusInMindMapSafely(focusNote, 0.5)
-          } else {
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', "未找到新卡片");
-          }
-        } catch (error) {
-          MNLog.error("新建模板失败: " + error.message);
-	        }
-	        break;
 	      case 'applyClassificationTitlePlan':
 	      case 'applyclassificationtitleplan':
 	        try {
@@ -4017,6 +4192,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     }
   } catch (error) {
     success = false
+    if (searchMutationToken && error && error.searchMutationUncertain === true) searchMutationToken.uncertain = true
     sidebarFailure = error && error.message ? error.message : String(error)
     if (trackedCommentMutation) {
       if (['movecomments', 'movecommentstofield'].includes(trackedCommentMutation.action)) {
@@ -4034,6 +4210,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     if (!trackedCommentMutation) MNUtil.copyJSON(error)
   } finally {
     await completeSidebarReceipt()
+    if (searchMutationToken && this._searchMutationInFlight === searchMutationToken) this._searchMutationInFlight = null
   }
 }
 
@@ -4947,6 +5124,8 @@ knowledgebaseWebController.prototype.focusCardInFloatMindMap = async function(no
  */
 knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async function(noteId) {
   try {
+    const expectedWindow = MNUtil.currentWindow
+    const expectedNotebook = String(MNUtil.currentNotebookId || "")
     if (!noteId) {
       MNUtil.showHUD("缺少卡片 ID")
       return false
@@ -5009,12 +5188,13 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
     const docMd5 = sourceNote.docMd5
 
     // 从 excerptPic 获取页码（pageNo 为 1-based）
-    let pageIndex = 0
+    const startPage = Number(sourceNote.startPage)
+    let pageIndex = Number.isFinite(startPage) && startPage >= 1 ? Math.floor(startPage) - 1 : 0
     try {
       const excerptPic = sourceNote.excerptPic
       if (excerptPic && excerptPic.selLst && excerptPic.selLst.length > 0) {
-        pageIndex = excerptPic.selLst[0].pageNo - 1
-        if (pageIndex < 0) pageIndex = 0
+        const selectedPage = Number(excerptPic.selLst[0].pageNo)
+        if (Number.isFinite(selectedPage) && selectedPage >= 1) pageIndex = Math.floor(selectedPage) - 1
       }
     } catch (_) {
       // ignore
@@ -5032,7 +5212,10 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
     }
 
     // 跳转到指定页面
+    if (MNUtil.currentWindow !== expectedWindow || String(MNUtil.currentNotebookId || "") !== expectedNotebook ||
+        MNUtil.currentDocmd5 !== docMd5) throw new Error("文档或学习集已变化，定位已停止")
     const docController = MNUtil.currentDocController
+    if (!docController) throw new Error("文档尚未打开，请稍后重试定位")
     if (docController) {
       // 页码范围校验/修正
       try {
@@ -5051,11 +5234,6 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
       }
     }
 
-    if (sourceCommentType === "self") {
-      MNUtil.showHUD(`已定位到文档：第 ${pageIndex + 1} 页`)
-    } else {
-      MNUtil.showHUD(`已定位到摘录：第 ${pageIndex + 1} 页`)
-    }
     return true
   } catch (error) {
     MNUtil.showHUD("定位文档失败：" + error)

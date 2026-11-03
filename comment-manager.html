@@ -120,25 +120,28 @@
       </div>
     </div>
 
-      <footer class="footer" id="selectionActionBar" hidden>
+      <footer class="footer selection-tray" id="selectionActionBar" hidden>
+        <div class="tray-info">
         <span class="selection-summary"><span id="selectedCount">0</span> 已选<span id="hiddenSelectedCount"></span></span>
-        <span class="move-mode-hint" id="moveModeHint" hidden>点击列表中的插入点放置</span>
+        <span class="selection-scope" id="selectionScope"></span>
+        <span class="move-mode-hint" id="moveModeHint" hidden>点击列表中的「放到这里」</span>
         <div class="contextual-actions" id="contextualActionGroup" hidden>
           <button type="button" class="icon-btn bar-btn smart-action-btn" id="ctxMergeTextBtn" aria-label="合并文本" title="将连续选中的文本/Markdown 评论合并" data-icon="merge" hidden><span class="smart-action-label">合并文本</span></button>
           <button type="button" class="icon-btn bar-btn smart-action-btn" id="ctxMergeInlineBtn" aria-label="合并行内链接" title="将连续选中的文本与链接合并为行内链接" data-icon="merge" hidden><span class="smart-action-label">合并链接</span></button>
           <button type="button" class="icon-btn bar-btn smart-action-btn" id="ctxConvertInlineBtn" aria-label="转行内链接" title="将选中的纯链接评论批量转为行内链接" data-icon="convert" hidden><span class="smart-action-label">转行内</span></button>
           <button type="button" class="icon-btn bar-btn smart-action-btn" id="ctxUpdateLinkBtn" aria-label="更新链接" title="用剪贴板链接更新当前选中的链接评论" data-icon="refresh" hidden><span class="smart-action-label">更新链接</span></button>
         </div>
+        <button type="button" class="icon-btn tray-clear-btn" id="trayClearBtn" aria-label="清空选择" title="清空选择（Esc）" data-icon="close"></button>
+        </div>
         <div class="main-actions">
-          <button type="button" class="icon-btn bar-btn" id="moveUpBtn" aria-label="上移" title="上移选区（Alt＋↑）" data-icon="up"></button>
-          <button type="button" class="icon-btn bar-btn" id="moveDownBtn" aria-label="下移" title="下移选区（Alt＋↓）" data-icon="down"></button>
-          <button type="button" class="icon-btn bar-btn" id="moveFieldBtn" aria-label="归入字段" title="归入字段" data-icon="fieldIn"><span class="bar-label">归入字段</span></button>
-          <button type="button" class="icon-btn bar-btn" id="moveBtn" aria-label="选择位置" title="在列表中选择插入位置" data-icon="move"><span class="bar-label">选择位置</span></button>
-          <button type="button" class="icon-btn bar-btn" data-compact-panel="organize" aria-controls="organizeToolsPanel" aria-expanded="false" aria-label="置顶、置底等移动操作" title="置顶、置底等移动操作" data-icon="more"></button>
+          <button type="button" class="icon-btn bar-btn" id="moveUpBtn" aria-label="上移一位" title="上移一位（Alt＋↑；Alt＋Shift＋↑ 上移 5 位）" data-icon="up"><span class="bar-label">上移</span></button>
+          <button type="button" class="icon-btn bar-btn" id="moveDownBtn" aria-label="下移一位" title="下移一位（Alt＋↓；Alt＋Shift＋↓ 下移 5 位）" data-icon="down"><span class="bar-label">下移</span></button>
+          <button type="button" class="icon-btn bar-btn bar-btn-primary" id="moveFieldBtn" data-compact-panel="organize" aria-controls="organizeToolsPanel" aria-expanded="false" aria-label="移动到字段或位置" title="移动到某个字段的顶部或底部" data-icon="fieldIn"><span class="bar-label">移动到</span></button>
+          <button type="button" class="icon-btn bar-btn" id="moveBtn" aria-label="在列表中点选位置" title="在列表中显示「放到这里」，点选插入位置" data-icon="move"><span class="bar-label">点选位置</span></button>
           <span class="footer-divider" aria-hidden="true"></span>
           <button type="button" class="icon-btn bar-btn" id="extractBtn" aria-label="提取" title="提取为新卡片" data-icon="extract" disabled><span class="bar-label">提取</span></button>
           <button type="button" class="icon-btn bar-btn danger" id="deleteBtn" aria-label="删除" title="单击：删除评论及链接目标中的反向链接；长按：只删除评论" data-icon="trash" disabled><span class="bar-label">删除</span></button>
-          <button type="button" class="icon-btn bar-btn" id="cancelMoveBtn" aria-label="取消移动" title="取消移动" data-icon="close" style="display:none"><span class="bar-label">取消移动</span></button>
+          <button type="button" class="icon-btn bar-btn" id="cancelMoveBtn" aria-label="取消移动" title="取消移动（Esc）" data-icon="close" style="display:none"><span class="bar-label">取消移动</span></button>
         </div>
       </footer>
     </div> <!-- 关闭 .main-content -->
@@ -149,35 +152,27 @@
 		        <strong id="compactPanelTitle"><span class="panel-index">02</span>整理与定位</strong>
 		        <button type="button" class="compact-panel-close" data-close-compact-panel aria-label="关闭工具面板">×</button>
 		      </div>
-		      <!-- 移动分组 -->
-		      <div class="tool-group compact-organize-group">
-		        <div class="tool-group-title">移动</div>
-		        <button class="tool-btn" id="moveTopBtn" title="将选中的评论移动到卡片最顶端">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="top" data-icon-size="16"></span>置顶
-		        </button>
-		        <button class="tool-btn" id="moveBottomBtn" title="将选中的评论移动到卡片最底端">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="bottom" data-icon-size="16"></span>置底
-		        </button>
-		        <button class="tool-btn" id="moveExcerptBottomBtn" title="移动到摘录区底部（第一个字段标题之前）">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="field" data-icon-size="16"></span>摘录区底部
-		        </button>
-		        <button class="tool-btn" id="moveProofTopBtn" title="移动到「证明」字段顶部">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="top" data-icon-size="16"></span>证明顶部
-		        </button>
-		        <button class="tool-btn" id="moveProofBottomBtn" title="移动到「证明」字段底部">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="bottom" data-icon-size="16"></span>证明底部
-		        </button>
-
-
-		        <button class="tool-btn" id="customMoveBtn" title="显示插入点，选择移动到的位置">
-		          <span class="tool-glyph" aria-hidden="true" data-icon="move" data-icon-size="16"></span>选择位置
-		        </button>
-
+		      <!-- 移动目标：卡片首尾、列表点选与各字段顶部/底部集中在同一面板 -->
+		      <div class="tool-group compact-organize-group move-destination-group">
+		        <div class="move-destination-summary" id="moveDestinationSummary" aria-live="polite"></div>
+		        <div class="move-destination-quick">
+		          <button class="tool-btn" id="moveTopBtn" title="将选中的评论移动到卡片最前面">
+		            <span class="tool-glyph" aria-hidden="true" data-icon="top" data-icon-size="16"></span>卡片最前
+		          </button>
+		          <button class="tool-btn" id="moveBottomBtn" title="将选中的评论移动到卡片最后面">
+		            <span class="tool-glyph" aria-hidden="true" data-icon="bottom" data-icon-size="16"></span>卡片最后
+		          </button>
+		          <button class="tool-btn" id="customMoveBtn" title="关闭面板，在列表中点选「放到这里」">
+		            <span class="tool-glyph" aria-hidden="true" data-icon="move" data-icon-size="16"></span>列表中点选
+		          </button>
+		        </div>
+		        <div class="tool-group-title">放到字段</div>
+		        <div id="fieldMoveList" class="field-move-list"></div>
 		      </div>
 		      <!-- 字段目录 -->
 		      <div class="tool-group compact-fields-group">
 		        <div class="tool-group-title">字段目录</div>
-		        <div id="fieldNavList"></div><div id="fieldMoveList" hidden></div>
+		        <div id="fieldNavList"></div>
 		      </div>
 	    </aside> <!-- 关闭 .right-sidebar -->
 

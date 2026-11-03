@@ -269,6 +269,47 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
   assert.equal(f.targets.length, 1, 'foreign group must reject before creation')
 }
 
+function assertConversionPreservesDescendantTrees() {
+  for (const silentMoveFailure of [false, true]) {
+    const context = loadTemplate(), T = context.KnowledgeBaseTemplate
+    T.collectClassificationNotesForContainSync = () => []
+    T.getFirstClassificationParentNote = () => null
+    T.cleanupConvertedExcerptSourceLinks = () => {}
+    let merges = 0
+    const parent = { noteId: 'P', notebookId: 'BOOK', childNotes: [] }
+    const sourceNote = { noteId: 'S', noteTitle: 'Source', notebookId: 'BOOK', parentNote: parent,
+      excerptType: 'image', excerptPic: { paint: 'IMAGE' }, docMd5: 'DOC', startPage: 1,
+      childNotes: [], comments: [], indexInBrotherNotes: 0,
+      mergeInto(target) { merges++; this.groupNoteId = target.noteId; target.comments.push({ type: 'LinkNote', noteid: 'S' }) },
+      removeFromParent() { parent.childNotes = parent.childNotes.filter(n => n !== this); this.parentNote = null },
+    }
+    const child = { noteId: 'C', notebookId: 'BOOK', parentNote: sourceNote, childNotes: [], comments: [{ text: 'Child proof' }] }
+    const leaf = { noteId: 'L', parentNote: child, childNotes: [], comments: [{ text: 'Nested proof' }] }
+    sourceNote.childNotes = [child]; child.childNotes = [leaf]; parent.childNotes = [sourceNote]
+    const target = { noteId: 'T', notebookId: 'BOOK', parentNote: parent, childNotes: [], comments: [], moveTo() {},
+      addChild(note) {
+        if (silentMoveFailure) return this
+        note.parentNote.childNotes = note.parentNote.childNotes.filter(n => n !== note)
+        note.parentNote = this; this.childNotes.push(note); return this
+      },
+    }
+    parent.createChildNote = () => { parent.childNotes.push(target); return target }
+    for (const n of [parent, sourceNote, child, leaf, target]) context.__registry.set(n.noteId, n)
+    if (silentMoveFailure) {
+      assert.throws(() => T.toNoExcerptVersion(sourceNote), /child|子卡|子树/)
+      assert.equal(merges, 0, 'failed child migration must stop before retiring the source excerpt')
+      assert.equal(sourceNote.noteTitle, 'Source'); assert.equal(child.parentNote, sourceNote)
+    } else {
+      const converted = T.toNoExcerptVersion(sourceNote)
+      assert.deepEqual(converted.childNotes.map(n => n.noteId), ['C'], 'native comment merge does not migrate children')
+      assert.equal(child.parentNote, converted); assert.equal(leaf.parentNote, child)
+      assert.equal(leaf.comments[0].text, 'Nested proof'); assert.equal(child.comments[0].text, 'Child proof')
+      assert.equal(sourceNote.childNotes.length, 0); assert.equal(merges, 1)
+    }
+  }
+}
+
+assertConversionPreservesDescendantTrees()
 assertExcerptConversionRemovesOnlyTheStaleStructuralParent()
 assertTopLevelExcerptConversion()
 assertIncompleteSourceMetadataPreservesKnownDocument()

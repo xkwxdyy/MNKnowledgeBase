@@ -22,6 +22,16 @@
     return clamp(position <= anchor ? Math.round(from * (position - top) / (anchor - top))
       : from + Math.round((count - 1 - from) * (position - anchor) / (bottom - anchor)), 0, count - 1);
   }
+  // Relative slot stepping: every `step` pixels of vertical travel moves exactly one
+  // slot, so a short drag never jumps across a long list.
+  function stepTarget(anchor, count, dy, step) {
+    const last = Math.max(0, count - 1);
+    const base = Math.max(0, Math.min(last, Math.round(Number(anchor) || 0)));
+    const size = Number(step) > 0 ? Number(step) : 32;
+    const delta = Number(dy) || 0;
+    const slots = delta >= 0 ? Math.floor(delta / size + 0.5) : -Math.floor(-delta / size + 0.5);
+    return Math.max(0, Math.min(last, base + slots));
+  }
   function signature(comment) {
     // Ignore presentation indices; retain native content, media and source metadata.
     function stable(value) {
@@ -35,7 +45,7 @@
     }
     return JSON.stringify(stable(comment));
   }
-  const api = {plan, dragTarget, signature};
+  const api = {plan, dragTarget, stepTarget, signature};
   root.KnowledgeBaseCommentMove = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

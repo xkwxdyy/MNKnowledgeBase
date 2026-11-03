@@ -580,16 +580,35 @@ function clearCardActionInteractionState() {
   }
 }
 
+function createCardWorkbenchTrigger() {
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'card-workbench-trigger';
+  trigger.dataset.action = 'open-workbench';
+  trigger.title = '打开卡片详情与知识整理悬浮窗（也可再次点击或双击已选卡片）';
+  trigger.setAttribute('aria-label', '打开卡片详情与知识整理悬浮窗');
+  trigger.innerHTML = [
+    '<span class="card-workbench-trigger__badge">目标 A</span>',
+    '<span class="card-workbench-trigger__label">打开卡片详情与整理悬浮窗</span>',
+    '<span class="card-workbench-trigger__hint">再次点击 / 双击 ↗</span>',
+  ].join('');
+  return trigger;
+}
+
 function setCardActionsVisible(element, visible, card = null) {
   if (!element) return;
   const selectionButton = element.querySelector('.card-select-btn');
   selectionButton?.setAttribute('aria-pressed', visible ? 'true' : 'false');
 
   const existing = element.querySelector('.card-actions');
+  const existingTrigger = element.querySelector('.card-workbench-trigger');
   if (!visible) {
     if (existing) {
       clearCardActionInteractionState();
       existing.remove();
+    }
+    if (existingTrigger) {
+      existingTrigger.remove();
     }
     element.classList.remove('has-card-actions');
     return;
@@ -599,6 +618,9 @@ function setCardActionsVisible(element, visible, card = null) {
     const resolvedCard = card || getCardById(element.dataset.id);
     if (!resolvedCard) return;
     element.appendChild(createCardActionsContainer(resolvedCard));
+  }
+  if (!existingTrigger) {
+    element.appendChild(createCardWorkbenchTrigger());
   }
   element.classList.add('has-card-actions');
 }
@@ -746,7 +768,7 @@ function resolveTypeColor(card) {
   return '#d4d9e6';
 }
 
-function toggleSelection(cardId, element) {
+function toggleSelection(cardId, element, options = {}) {
   const normalizedId = normalizeCardId(cardId);
   if (!normalizedId) return;
 
@@ -754,13 +776,12 @@ function toggleSelection(cardId, element) {
   const wasAlreadySelected = (state.selectedCardId === normalizedId);
 
   if (wasAlreadySelected) {
-    // 再次点击已选中卡片
-    if (isMobile) {
-      // 移动端：展开侧边栏（保持选中状态）
+    // 再次点击已选中卡片：指针点击或紧凑视图下直接弹出悬浮玻璃工作台
+    if (isMobile || options.pointerClick === true) {
       openSidebar();
       return;
     }
-    // 桌面端：取消选中
+    // 桌面端键盘切换：取消选中
     state.selectedCardId = null;
     setSelectedCardElement(null);
   } else {
@@ -849,27 +870,334 @@ function updateSearchEmptyState({ pending, failed, waiting, total }) {
 
 // formatUpdateTime 和 updateIndexModeBadge 已移至全局作用域（window 对象）
 
-function renderSelectedCardInfo(title, subtitle) {
+const INSPECTOR_DATASET_LABELS = Object.freeze({
+  main: '主知识库',
+  knowledge: '主知识库',
+  intermediate: '过程知识库',
+  literatureClassifications: '文献归类',
+  history: '历史卡片',
+});
+
+function resolveInspectorDatasetLabel(card) {
+  if (!card || typeof card !== 'object') return '';
+  const source = String(card.indexSource || card.dataset || '').trim();
+  if (INSPECTOR_DATASET_LABELS[source]) return INSPECTOR_DATASET_LABELS[source];
+  if (Array.isArray(card.indexSources) && card.indexSources.length > 0) {
+    const first = String(card.indexSources[0] || '').trim();
+    if (INSPECTOR_DATASET_LABELS[first]) return INSPECTOR_DATASET_LABELS[first];
+  }
+  return isUntemplatedCard(card) ? '过程知识库' : '主知识库';
+}
+
+function traceInspectorAncestors(card) {
+  const chain = [];
+  if (!card || typeof card !== 'object' || typeof getCardById !== 'function') return chain;
+  const visited = new Set([normalizeCardId(card.id)]);
+  let currentParentId = normalizeCardId(card.parentId);
+  while (currentParentId && !visited.has(currentParentId) && chain.length < 4) {
+    visited.add(currentParentId);
+    const parentCard = getCardById(currentParentId);
+    if (!parentCard) break;
+    chain.unshift(parentCard);
+    currentParentId = normalizeCardId(parentCard.parentId);
+  }
+  return chain;
+}
+
+function collectInspectorDirectChildren(card) {
+  const targetId = normalizeCardId(card && card.id);
+  if (!targetId || !Array.isArray(state.cards) || state.cards.length === 0) return [];
+  const children = [];
+  for (let i = 0; i < state.cards.length; i += 1) {
+    const candidate = state.cards[i];
+    if (candidate && normalizeCardId(candidate.parentId) === targetId) {
+      children.push(candidate);
+      if (children.length >= 16) break;
+    }
+  }
+  return children;
+}
+
+function createInspectorSection(titleText, modifierClass = '') {
+  const section = document.createElement('div');
+  section.className = `inspector-section${modifierClass ? ` ${modifierClass}` : ''}`;
+  const label = document.createElement('div');
+  label.className = 'inspector-section__label';
+  label.textContent = titleText;
+  section.appendChild(label);
+  return section;
+}
+
+const INSPECTOR_SVG_ICONS = Object.freeze({
+  locateMindMap: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="3"/><path d="M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z"/></svg>',
+  locateDoc: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>',
+  pinCard: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5-3.5 3.5 1 4.5-4.5-4.5-4.5 4.5 1-4.5L6 9l5-5 2.5 2.5Z"/><path d="M12 16v5"/></svg>',
+  copyLink: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  refreshIndex: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg>',
+});
+
+const INSPECTOR_QUICK_ACTIONS = Object.freeze([
+  { action: 'focus-mindmap', label: '主脑图定位', icon: INSPECTOR_SVG_ICONS.locateMindMap },
+  { action: 'focus-float-mindmap', label: '浮窗定位', icon: INSPECTOR_SVG_ICONS.locateMindMap },
+  { action: 'focus-doc', label: '文档定位', icon: INSPECTOR_SVG_ICONS.locateDoc },
+  { action: 'pin-card', label: 'Pin 卡片', icon: INSPECTOR_SVG_ICONS.pinCard },
+  { action: 'copy-link', label: '复制行内链接', icon: INSPECTOR_SVG_ICONS.copyLink },
+  { action: 'refresh-search-index', label: '更新索引', icon: INSPECTOR_SVG_ICONS.refreshIndex },
+]);
+
+function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
   dom.selectedCardInfo.innerHTML = '';
+  if (color) {
+    dom.selectedCardInfo.style.setProperty('--selected-card-color', color);
+  } else {
+    dom.selectedCardInfo.style.removeProperty('--selected-card-color');
+  }
 
-  const strong = document.createElement('strong');
-  strong.textContent = title;
+  const resolvedCard = card || (state.selectedCardId ? getCardById(state.selectedCardId) : null);
+  const children = resolvedCard ? collectInspectorDirectChildren(resolvedCard) : [];
 
-  const br = document.createElement('br');
+  const header = document.createElement('div');
+  header.className = 'selected-card-info__header';
+
+  const badgesWrap = document.createElement('div');
+  badgesWrap.className = 'selected-card-info__badges';
+
+  const roleBadge = document.createElement('span');
+  roleBadge.className = 'selected-card-info__role';
+  roleBadge.textContent = '目标 A';
+  badgesWrap.appendChild(roleBadge);
 
   const small = document.createElement('small');
+  small.className = 'selected-card-info__badge';
   small.textContent = subtitle;
+  badgesWrap.appendChild(small);
 
+  const datasetLabel = resolveInspectorDatasetLabel(resolvedCard);
+  if (datasetLabel && !String(subtitle || '').includes(datasetLabel)) {
+    const sourceBadge = document.createElement('span');
+    sourceBadge.className = 'selected-card-info__meta-pill';
+    sourceBadge.textContent = datasetLabel;
+    badgesWrap.appendChild(sourceBadge);
+  }
+
+  if (children.length > 0) {
+    const childBadge = document.createElement('span');
+    childBadge.className = 'selected-card-info__meta-pill selected-card-info__meta-pill--accent';
+    childBadge.textContent = `${children.length >= 16 ? '16+' : children.length} 张下属子卡`;
+    badgesWrap.appendChild(childBadge);
+  }
+
+  if (resolvedCard?.__mnkbAISearch?.roleLabel) {
+    const aiRoleBadge = document.createElement('span');
+    aiRoleBadge.className = 'selected-card-info__meta-pill selected-card-info__meta-pill--ai';
+    aiRoleBadge.textContent = resolvedCard.__mnkbAISearch.roleLabel;
+    badgesWrap.appendChild(aiRoleBadge);
+  }
+
+  header.appendChild(badgesWrap);
+
+  const deselectBtn = document.createElement('button');
+  deselectBtn.type = 'button';
+  deselectBtn.className = 'inspector-deselect-btn';
+  deselectBtn.dataset.inspectorAction = 'clear-selection';
+  deselectBtn.title = '取消选定当前目标卡片 A';
+  deselectBtn.textContent = '取消选定';
+  header.appendChild(deselectBtn);
+
+  const strong = document.createElement('strong');
+  strong.className = 'selected-card-info__title';
+  strong.textContent = title;
+
+  dom.selectedCardInfo.appendChild(header);
   dom.selectedCardInfo.appendChild(strong);
-  dom.selectedCardInfo.appendChild(br);
-  dom.selectedCardInfo.appendChild(small);
+
+  if (resolvedCard) {
+    // 1. 所属上级脉络（可点击切换目标卡片 A）
+    const ancestors = traceInspectorAncestors(resolvedCard);
+    const prefixText = String(resolvedCard.prefix || '').trim();
+    if (ancestors.length > 0 || prefixText) {
+      const hierarchySection = createInspectorSection('所属上级脉络', 'inspector-section--hierarchy');
+      const trail = document.createElement('div');
+      trail.className = 'inspector-breadcrumb-trail';
+
+      if (ancestors.length > 0) {
+        ancestors.forEach((anc, idx) => {
+          if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'inspector-breadcrumb-sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '›';
+            trail.appendChild(sep);
+          }
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'inspector-breadcrumb-chip';
+          chip.dataset.inspectorSelectId = normalizeCardId(anc.id);
+          chip.title = `切换目标 A 为上级卡片：${anc.title || anc.id}`;
+          const dot = document.createElement('span');
+          dot.className = 'inspector-type-dot';
+          dot.style.background = resolveTypeColor(anc);
+          const chipLabel = document.createElement('span');
+          chipLabel.textContent = anc.title || '(无标题)';
+          chip.append(dot, chipLabel);
+          trail.appendChild(chip);
+        });
+      }
+
+      if (prefixText && (ancestors.length === 0 || !ancestors.some((a) => prefixText.includes(a.title || '')))) {
+        const prefixSpan = document.createElement('span');
+        prefixSpan.className = 'inspector-prefix-context';
+        prefixSpan.textContent = prefixText;
+        trail.appendChild(prefixSpan);
+      }
+
+      hierarchySection.appendChild(trail);
+      dom.selectedCardInfo.appendChild(hierarchySection);
+    }
+
+    // 2. 关联词条与关键词
+    const linkWords = Array.isArray(resolvedCard.titleLinkWords)
+      ? resolvedCard.titleLinkWords.map((w) => String(w || '').trim()).filter(Boolean)
+      : [];
+    const keywords = Array.isArray(resolvedCard.keywords)
+      ? resolvedCard.keywords.map((w) => String(w || '').trim()).filter(Boolean)
+      : [];
+    if (linkWords.length > 0 || keywords.length > 0) {
+      const termsSection = createInspectorSection('关联词条与关键词', 'inspector-section--terms');
+      const termsWrap = document.createElement('div');
+      termsWrap.className = 'inspector-terms-wrap';
+
+      linkWords.slice(0, 12).forEach((word) => {
+        const pill = document.createElement('span');
+        pill.className = 'inspector-term-pill inspector-term-pill--link';
+        pill.textContent = `🔗 ${word}`;
+        termsWrap.appendChild(pill);
+      });
+
+      keywords.slice(0, 14).forEach((word) => {
+        if (linkWords.includes(word)) return;
+        const pill = document.createElement('span');
+        pill.className = 'inspector-term-pill inspector-term-pill--keyword';
+        pill.textContent = `# ${word}`;
+        termsWrap.appendChild(pill);
+      });
+
+      termsSection.appendChild(termsWrap);
+      dom.selectedCardInfo.appendChild(termsSection);
+    }
+
+    // 3. 摘录正文与检索命中证据
+    const evidenceList = Array.isArray(resolvedCard.searchEvidence)
+      ? resolvedCard.searchEvidence.filter((item) => item && String(item.text || '').trim())
+      : [];
+    const aiReason = String(resolvedCard.__mnkbAISearch?.reason || '').trim();
+    const rawExcerpt = String(
+      resolvedCard.excerptArea
+      || resolvedCard.snippet
+      || resolvedCard.content
+      || resolvedCard.searchText
+      || '',
+    ).trim();
+    const cleanExcerpt = rawExcerpt && rawExcerpt !== String(resolvedCard.title || '').trim()
+      ? rawExcerpt
+      : '';
+
+    if (evidenceList.length > 0 || aiReason || cleanExcerpt) {
+      const contentSection = createInspectorSection('卡片摘录与检索依据', 'inspector-section--content');
+      const excerptBox = document.createElement('div');
+      excerptBox.className = 'inspector-excerpt-box';
+
+      if (aiReason) {
+        const reasonRow = document.createElement('div');
+        reasonRow.className = 'inspector-evidence-row inspector-evidence-row--ai';
+        const tag = document.createElement('span');
+        tag.className = 'inspector-evidence-tag';
+        tag.textContent = 'AI 判据';
+        const text = document.createElement('span');
+        text.className = 'inspector-evidence-text';
+        text.textContent = aiReason;
+        reasonRow.append(tag, text);
+        excerptBox.appendChild(reasonRow);
+      }
+
+      evidenceList.slice(0, 3).forEach((ev) => {
+        const row = document.createElement('div');
+        row.className = 'inspector-evidence-row';
+        const tag = document.createElement('span');
+        tag.className = 'inspector-evidence-tag';
+        tag.textContent = ev.field || '匹配';
+        const text = document.createElement('span');
+        text.className = 'inspector-evidence-text';
+        text.textContent = String(ev.text || '').trim();
+        row.append(tag, text);
+        excerptBox.appendChild(row);
+      });
+
+      if (cleanExcerpt) {
+        const para = document.createElement('p');
+        para.className = 'inspector-excerpt-text';
+        para.textContent = cleanExcerpt;
+        excerptBox.appendChild(para);
+      }
+
+      contentSection.appendChild(excerptBox);
+      dom.selectedCardInfo.appendChild(contentSection);
+    }
+
+    // 4. 下属直接子卡片（可点击向下钻取）
+    if (children.length > 0) {
+      const childrenSection = createInspectorSection(
+        `下属直接子卡片 (${children.length >= 16 ? '16+' : children.length})`,
+        'inspector-section--children',
+      );
+      const childGrid = document.createElement('div');
+      childGrid.className = 'inspector-children-list';
+      children.slice(0, 8).forEach((child) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'inspector-child-chip';
+        chip.dataset.inspectorSelectId = normalizeCardId(child.id);
+        chip.title = `切换目标 A 为子卡片：${child.title || child.id}`;
+        const dot = document.createElement('span');
+        dot.className = 'inspector-type-dot';
+        dot.style.background = resolveTypeColor(child);
+        const typeSpan = document.createElement('span');
+        typeSpan.className = 'inspector-child-type';
+        typeSpan.textContent = child.type || '卡片';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'inspector-child-title';
+        titleSpan.textContent = child.title || normalizeUntitledCardPreviewText(child) || '(无标题)';
+        chip.append(dot, typeSpan, titleSpan);
+        childGrid.appendChild(chip);
+      });
+      childrenSection.appendChild(childGrid);
+      dom.selectedCardInfo.appendChild(childrenSection);
+    }
+
+    // 5. 目标卡片 A 快捷定位与操作栏
+    const quickSection = createInspectorSection('目标卡片 A 快捷操作', 'inspector-section--actions');
+    const actionGrid = document.createElement('div');
+    actionGrid.className = 'inspector-quick-actions';
+    INSPECTOR_QUICK_ACTIONS.forEach((item) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'inspector-action-btn';
+      btn.dataset.inspectorAction = item.action;
+      btn.innerHTML = `${item.icon || ''}<span>${item.label}</span>`;
+      actionGrid.appendChild(btn);
+    });
+    quickSection.appendChild(actionGrid);
+    dom.selectedCardInfo.appendChild(quickSection);
+  }
+
   dom.selectedCardInfo.classList.remove('empty');
 }
 
 function updateSelectionInfo() {
   if (window.MNKBOrganizationUI) window.MNKBOrganizationUI.updateSelection();
   if (!state.selectedCardId) {
-    dom.selectedCardInfo.textContent = '未选中卡片';
+    dom.selectedCardInfo.textContent = '未选中目标卡片 · 点击搜索结果卡片作为目标 A';
+    dom.selectedCardInfo.style.removeProperty('--selected-card-color');
     dom.selectedCardInfo.classList.add('empty');
     updateLocalSearchSidebarState();
     return;
@@ -878,29 +1206,32 @@ function updateSelectionInfo() {
   const selected = getCardById(state.selectedCardId);
 
   if (selected) {
-    const title = selected.title || '(无标题)';
+    const title = selected.title || normalizeUntitledCardPreviewText(selected) || '(无标题)';
     const type = selected.type || '未分类';
+    const color = typeof resolveTypeColor === 'function' ? resolveTypeColor(selected) : '';
 
     // 构建类型显示文本
     let typeDisplay = type;
     if (type === '归类' && selected.classificationSubtype) {
-      typeDisplay = `${type} - ${selected.classificationSubtype}`;
+      typeDisplay = `${type} · ${selected.classificationSubtype}`;
     }
 
-    renderSelectedCardInfo(title, typeDisplay);
+    renderSelectedCardInfo(title, typeDisplay, color, selected);
   } else {
     const aiSelected = getAIRecommendationById(state.selectedCardId);
     if (aiSelected) {
       const title = aiSelected.title || '(无标题)';
       const type = aiSelected.type || '未分类';
-      const subtype = (type === '归类' && aiSelected.classificationSubtype) ? ` - ${aiSelected.classificationSubtype}` : '';
+      const subtype = (type === '归类' && aiSelected.classificationSubtype) ? ` · ${aiSelected.classificationSubtype}` : '';
       const datasetLabel = aiSelected.dataset === 'intermediate'
         ? '过程知识库'
         : (aiSelected.dataset === 'knowledge' ? '知识库' : aiSelected.dataset);
       const dataset = datasetLabel ? ` · ${datasetLabel}` : '';
-      renderSelectedCardInfo(title, type + subtype + dataset);
+      const color = typeof resolveTypeColor === 'function' ? resolveTypeColor(aiSelected) : '';
+      renderSelectedCardInfo(title, type + subtype + dataset, color, aiSelected);
     } else {
       dom.selectedCardInfo.textContent = '已选 1 项';
+      dom.selectedCardInfo.style.removeProperty('--selected-card-color');
       dom.selectedCardInfo.classList.remove('empty');
     }
   }

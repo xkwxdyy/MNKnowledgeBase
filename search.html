@@ -40,7 +40,7 @@
       <button id="aiCardSearchBtn" class="btn ai-card-search-btn" type="button" title="按数学术语义项查找最相关的知识点卡片">AI 找卡片</button>
       <span id="indexModeBadge" class="index-mode-badge"></span>
       <button id="autoCloseModeBtn" class="btn" type="button" title="当前：操作后关闭窗口&#10;点击切换为：保持窗口打开">↘ 操作后关闭</button>
-      <button id="sidebarPanelBtn" class="btn ghost" type="button" aria-controls="sidebar" aria-expanded="true" aria-pressed="true" title="打开/关闭操作面板">⚡ 操作</button>
+      <button id="sidebarPanelBtn" class="btn ghost" type="button" aria-controls="sidebar" aria-expanded="true" aria-pressed="true" title="打开/关闭操作面板"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m14 10 2 2-2 2"/></svg><span>操作</span></button>
       <button id="aiRecommendBtn" class="btn" type="button" title="AI 推荐归类/定义卡片" style="display: none;">🤖 推荐</button>
     </div>
     <div id="activeSearchFilters" class="active-search-filters" role="group" aria-label="当前筛选条件" hidden>
@@ -166,104 +166,156 @@
 
   <!-- Sidebar 切换按钮 (仅移动端) -->
   <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="打开卡片操作面板" aria-controls="sidebar" aria-expanded="false" style="display: none;">
-    ⚙️
+    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m14 10 2 2-2 2"/></svg>
   </button>
 
   <div class="main-layout">
-    <!-- 左侧操作面板 -->
-    <aside class="sidebar" id="sidebar" aria-label="卡片操作面板">
+    <!-- 卡片详情与知识整理悬浮窗 -->
+    <aside class="sidebar" id="sidebar" aria-label="卡片详情与知识整理悬浮窗">
       <div class="sidebar-header">
         <div class="sidebar-header-heading">
-          <div class="sidebar-title">目标卡片</div>
-          <button id="sidebarCloseBtn" class="sidebar-close-btn" type="button" aria-label="关闭卡片操作面板" title="关闭操作面板（Esc）">×</button>
-        </div>
-        <div class="selected-card-info empty" id="selectedCardInfo">未选中卡片</div>
-        <div class="sidebar-workflow" aria-label="操作流程">
-          <span data-workflow-step="select">1 选择卡片</span>
-          <span aria-hidden="true">→</span>
-          <span data-workflow-step="operate">2 选择操作</span>
-          <span aria-hidden="true">→</span>
-          <span data-workflow-step="confirm">3 再次确认</span>
-        </div>
-        <div class="ai-recommendation" id="aiRecommendPanel" style="display: none;">
-          <div class="ai-recommendation__header">
-            <div class="ai-recommendation__title">AI 推荐</div>
-            <button class="ai-recommendation__clear" id="aiRecommendClearBtn" type="button">清除</button>
-          </div>
-          <div class="ai-recommendation__debug" id="aiRecommendDebug"></div>
-          <div class="ai-recommendation__list" id="aiRecommendList"></div>
-        </div>
-      </div>
-
-      <section id="organizationPanel" class="organization-panel" aria-label="按语义整理卡片">
-        <p id="organizationSource">待整理 B：读取脑图当前选卡</p>
-        <div class="organization-controls">
-          <button id="organizationReadSource" class="btn" type="button" title="读取脑图当前选卡" aria-label="读取脑图当前选卡">↻</button>
-          <button id="organizationFindEqual" class="btn" type="button">查找等价卡片</button>
-          <button id="organizationFindParent" class="btn" type="button">查找上级归类</button>
-          <button id="organizationModels" class="btn" type="button" title="选择 AI 模型" aria-label="选择 AI 模型">⚙</button>
-        </div>
-        <div class="organization-controls">
-          <button id="organizationMerge" class="btn" type="button" disabled>合并重复知识点</button>
-          <button id="organizationMove" class="btn" type="button" disabled>归入该归类</button>
-          <button id="organizationProof" class="btn" type="button" hidden>补入证明</button>
-        </div>
-        <p id="organizationStatus" role="status" aria-live="polite">找到候选 A 后，按内容等价或上下级关系选择操作。</p>
-        <div id="organizationCandidates" aria-label="整理候选"></div>
-      </section>
-      <details id="organizationCustom"><summary>本次自定义</summary></details>
-
-      <!-- ⭐ 星标常用功能区 -->
-      <!-- 暂时注释：双向链接功能已移至卡片操作图标 -->
-      <!--
-      <div class="sidebar-section sidebar-section--starred">
-        <div class="sidebar-section-title">⭐ 常用功能</div>
-        <button class="sidebar-btn" id="bidirectionalLinkFromeFocusNoteToTargetNoteBtn" type="button" disabled>
-          <span>🔗</span>
-          <span>FocusNote 与选中卡片双向链接</span>
-        </button>
-      </div>
-      -->
-
-      <div class="sidebar-section sidebar-section--actions">
-        <div class="sidebar-section-heading">
-          <div>
-            <div class="sidebar-section-title">下一步</div>
-            <div class="sidebar-section-hint" id="sidebarWorkflowHint">先从右侧结果中选择一张目标卡片。</div>
-          </div>
-        </div>
-
-        <div class="sidebar-empty-guide" id="sidebarEmptyGuide">
-          <span class="sidebar-empty-guide__number">1</span>
-          <span>点击一张搜索结果卡片；选中后，这里只展开你上次使用的操作。</span>
-        </div>
-
-
-        <!-- 局部搜索按钮 -->
-        <div class="sidebar-btn-group sidebar-btn-group--local-search" id="localSearchSidebarGroup">
-          <button class="sidebar-btn sidebar-btn--local-search" id="activateLocalSearchBtn" type="button" disabled>
-            <div class="sidebar-btn-content">
-              <span class="sidebar-btn-title">🔍 以此卡为根，搜索子孙卡片</span>
-              <span class="sidebar-btn-subtitle" id="localSearchSidebarSubtitle">选中卡片后可用</span>
+          <div class="sidebar-header-main">
+            <div class="sidebar-title-group">
+              <span class="sidebar-role-badge">悬浮工作台</span>
+              <div class="sidebar-title">卡片详情与知识整理</div>
             </div>
-          </button>
+            <div class="sidebar-section-hint" id="sidebarWorkflowHint">先从结果中选择一张目标卡片 A，再次点击或双击卡片即可打开悬浮窗。</div>
+          </div>
+          <div class="sidebar-header-right">
+            <div class="sidebar-workflow" aria-label="操作流程">
+              <span data-workflow-step="select">1 选定目标 A</span>
+              <span class="sidebar-workflow-arrow" aria-hidden="true">→</span>
+              <span data-workflow-step="operate">2 审阅脉络与语义</span>
+              <span class="sidebar-workflow-arrow" aria-hidden="true">→</span>
+              <span data-workflow-step="confirm">3 核对并执行</span>
+            </div>
+            <button id="sidebarCloseBtn" class="sidebar-close-btn" type="button" aria-label="关闭卡片详情与整理悬浮窗" title="关闭悬浮窗（Esc）">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
         </div>
+      </div>
+
+      <div class="sidebar-workbench-grid">
+        <!-- 左栏：目标卡片 A 深度透视与脉络检视 -->
+        <div class="sidebar-inspector-col">
+          <div class="sidebar-col-kicker">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
+            <span>目标卡片 A · 详情与知识脉络</span>
+          </div>
+
+          <div class="selected-card-info empty" id="selectedCardInfo">未选中目标卡片 · 点击搜索结果卡片作为目标 A</div>
+
+          <div class="sidebar-empty-guide" id="sidebarEmptyGuide">
+            <span class="sidebar-empty-guide__number">1</span>
+            <span>先在搜索结果中单击选中一张卡片作为<strong>目标 A</strong>；<strong>再次点击该卡片</strong>、<strong>双击卡片</strong>或点击右上角<strong>整理面板</strong>，即可在此检视完整上下级脉络、词条、摘录并与脑图选卡 <strong>B</strong> 协同整理。</span>
+          </div>
+
+          <!-- 局部搜索按钮 -->
+          <div class="sidebar-btn-group sidebar-btn-group--local-search" id="localSearchSidebarGroup">
+            <button class="sidebar-btn sidebar-btn--local-search" id="activateLocalSearchBtn" type="button" disabled>
+              <span class="sidebar-btn-icon" aria-hidden="true">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg>
+              </span>
+              <div class="sidebar-btn-content">
+                <span class="sidebar-btn-title">以此卡为根，搜索子孙卡片</span>
+                <span class="sidebar-btn-subtitle" id="localSearchSidebarSubtitle">选中卡片后可用</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="ai-recommendation" id="aiRecommendPanel" style="display: none;">
+            <div class="ai-recommendation__header">
+              <div class="ai-recommendation__title">AI 推荐</div>
+              <button class="ai-recommendation__clear" id="aiRecommendClearBtn" type="button">清除</button>
+            </div>
+            <div class="ai-recommendation__debug" id="aiRecommendDebug"></div>
+            <div class="ai-recommendation__list" id="aiRecommendList"></div>
+          </div>
+        </div>
+
+        <!-- 右栏：待整理卡片 B → 目标卡片 A 整理工作台 -->
+        <div class="sidebar-operations-col">
+          <div class="sidebar-col-kicker">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10a2 2 0 0 1 2 2v10"/><path d="M4 10v8a2 2 0 0 0 2 2h8"/><path d="m15 9-6 6M9 9h6v6"/></svg>
+            <span>双卡协同 · 待整理 B → 目标 A</span>
+          </div>
+
+          <section id="organizationPanel" class="organization-panel" aria-label="按语义整理卡片">
+            <div class="organization-header">
+              <div class="organization-header__copy">
+                <span class="organization-kicker">推荐 · 审阅后执行</span>
+                <div class="organization-title">按语义整理卡片</div>
+              </div>
+              <div class="organization-header__tools">
+                <button id="organizationReadSource" class="btn organization-tool-btn" type="button" title="读取脑图当前选卡" aria-label="读取脑图当前选卡">
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg>
+                  <span>读取选卡</span>
+                </button>
+                <button id="organizationModels" class="btn organization-tool-btn organization-tool-btn--icon" type="button" title="选择 AI 模型" aria-label="选择 AI 模型">
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+                </button>
+              </div>
+            </div>
+            <p id="organizationSource">待整理 B：读取脑图当前选卡</p>
+            <div class="organization-step-group">
+              <div class="organization-step-label">智能查找候选 A</div>
+              <div class="organization-controls organization-controls--search">
+                <button id="organizationFindEqual" class="btn organization-find-btn" type="button">查找等价卡片</button>
+                <button id="organizationFindParent" class="btn organization-find-btn" type="button">查找上级归类</button>
+              </div>
+            </div>
+            <div class="organization-step-group">
+              <div class="organization-step-label">整理到已选目标 A</div>
+              <div class="organization-controls organization-controls--actions">
+                <button id="organizationMerge" class="btn organization-action-btn organization-action-btn--merge" type="button" disabled>合并重复知识点</button>
+                <button id="organizationMove" class="btn organization-action-btn organization-action-btn--move" type="button" disabled>归入该归类</button>
+                <button id="organizationProof" class="btn organization-action-btn organization-action-btn--proof" type="button" hidden>补入证明</button>
+              </div>
+            </div>
+            <p id="organizationStatus" role="status" aria-live="polite">找到候选 A 后，按内容等价或上下级关系选择操作。</p>
+            <div id="organizationCandidates" aria-label="整理候选"></div>
+          </section>
+
+          <details id="organizationCustom" class="organization-custom">
+            <summary class="organization-custom__summary">
+              <span class="organization-custom__summary-copy">
+                <span class="organization-custom__summary-title">本次自定义与快捷直达</span>
+                <small class="organization-custom__summary-subtitle">跳过语义审阅，按自定义开关直接双向链接、合并、移入或新建归类</small>
+              </span>
+            </summary>
+
+            <div class="sidebar-quick-bilink-card">
+              <button class="sidebar-btn sidebar-btn--bilink" id="bidirectionalLinkFromeFocusNoteToTargetNoteBtn" type="button" disabled>
+                <span class="sidebar-btn-icon" aria-hidden="true">
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </span>
+                <div class="sidebar-btn-content">
+                  <span class="sidebar-btn-title">建立双向链接（B ↔ A）</span>
+                  <span class="sidebar-btn-subtitle">在脑图焦点卡片 B 与目标卡片 A 之间互加链接（双击确认执行）</span>
+                </div>
+              </button>
+            </div>
 
         <!-- 合并操作组 -->
         <div class="sidebar-btn-group sidebar-btn-group--merge" data-operation-group="merge">
           <button class="sidebar-btn-group-label sidebar-operation-toggle" data-operation-toggle="merge" type="button" aria-expanded="false" aria-controls="mergeOperationBody">
-            <span class="sidebar-operation-icon">🔗</span>
+            <span class="sidebar-operation-icon" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10a2 2 0 0 1 2 2v10"/><path d="M4 10v8a2 2 0 0 0 2 2h8"/><path d="m15 9-6 6M9 9h6v6"/></svg>
+            </span>
             <span class="sidebar-operation-copy">
               <strong>合并重复知识点</strong>
-              <small>将当前焦点卡片内容并入选中卡片</small>
+              <small>将脑图焦点卡片 B 的内容并入目标卡片 A</small>
             </span>
-            <span class="sidebar-operation-chevron" aria-hidden="true">⌄</span>
+            <span class="sidebar-operation-chevron" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </span>
           </button>
           <div class="sidebar-operation-body" id="mergeOperationBody">
             <div class="sidebar-merge-layout">
               <div class="sidebar-merge-action-card">
-                <div class="sidebar-action-kicker">主操作</div>
-                <div class="sidebar-merge-action-note">当前焦点卡片内容 → 选中卡片</div>
+                <div class="sidebar-action-kicker">主操作 · 内容并入</div>
+                <div class="sidebar-merge-action-note">焦点卡片 B 内容 → 目标卡片 A</div>
                 <button class="sidebar-btn sidebar-btn--grouped sidebar-btn--merge-primary" id="mergeDuplicateKnowledgeNoteToTargetNoteBtn" type="button" disabled>
                   <div class="sidebar-btn-content">
                     <span class="sidebar-btn-title">合并到选中卡片</span>
@@ -275,7 +327,7 @@
                   <div class="sidebar-last-action-label">最近一次执行</div>
                   <div class="sidebar-last-action-text">暂无记录</div>
                 </div>
-                <div class="sidebar-merge-action-tip">先点一次查看确认提示，再点一次执行。</div>
+                <div class="sidebar-merge-action-tip">先点一次进入确认，2.6 秒内再点一次执行（Esc 取消）。</div>
               </div>
               <details class="sidebar-settings-disclosure">
                 <summary>
@@ -318,14 +370,14 @@
                     <div class="sidebar-option-block">
                       <div class="sidebar-option-label">合并后的位置</div>
                       <div class="dataset-toggle" data-variant="overlay" id="mergePositionToggle">
-                        <button type="button" data-position="below">摘录下方▼</button>
-                        <button type="button" data-position="above">摘录上方▲</button>
+                        <button type="button" data-position="below">摘录下方 ↓</button>
+                        <button type="button" data-position="above">摘录上方 ↑</button>
                       </div>
                     </div>
                     <label class="sidebar-switch-row" for="mergeLocateAfterToggle">
                       <span class="sidebar-switch-copy">
                         <span class="sidebar-switch-title">合并后定位</span>
-                        <span class="sidebar-switch-subtitle">默认关闭</span>
+                        <span class="sidebar-switch-subtitle">完成后跳转到目标卡片 A</span>
                       </span>
                       <span class="sidebar-switch">
                         <input id="mergeLocateAfterToggle" type="checkbox" />
@@ -353,18 +405,22 @@
         <!-- 移动操作组 -->
         <div class="sidebar-btn-group sidebar-btn-group--move" data-operation-group="move">
           <button class="sidebar-btn-group-label sidebar-operation-toggle" data-operation-toggle="move" type="button" aria-expanded="false" aria-controls="moveOperationBody">
-            <span class="sidebar-operation-icon">🗺️</span>
+            <span class="sidebar-operation-icon" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v8a4 4 0 0 0 4 4h10"/><path d="m15 13 4 4-4 4"/></svg>
+            </span>
             <span class="sidebar-operation-copy">
               <strong>移动当前焦点卡片</strong>
-              <small>移到选中卡片下，按需制卡和复习</small>
+              <small>将焦点卡片 B 移到目标卡片 A 下方，按需制卡和复习</small>
             </span>
-            <span class="sidebar-operation-chevron" aria-hidden="true">⌄</span>
+            <span class="sidebar-operation-chevron" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </span>
           </button>
           <div class="sidebar-operation-body" id="moveOperationBody">
             <div class="sidebar-merge-layout">
               <div class="sidebar-merge-action-card">
-                <div class="sidebar-action-kicker">主操作</div>
-                <div class="sidebar-merge-action-note">当前焦点卡片 → 选中卡片下方（作为子卡片）</div>
+                <div class="sidebar-action-kicker">主操作 · 层级归入</div>
+                <div class="sidebar-merge-action-note">焦点卡片 B → 目标卡片 A 下方（作为子卡片）</div>
                 <button class="sidebar-btn sidebar-btn--grouped sidebar-btn--merge-primary" id="moveFocusNoteToTargetNoteAsChildBtn" type="button" disabled>
                   <div class="sidebar-btn-content">
                     <span class="sidebar-btn-title">移动为选中卡片的子卡片</span>
@@ -376,7 +432,7 @@
                   <div class="sidebar-last-action-label">最近一次执行</div>
                   <div class="sidebar-last-action-text">暂无记录</div>
                 </div>
-                <div class="sidebar-merge-action-tip">先点一次查看确认提示，再点一次执行。</div>
+                <div class="sidebar-merge-action-tip">先点一次进入确认，2.6 秒内再点一次执行（Esc 取消）。</div>
               </div>
               <details class="sidebar-settings-disclosure">
                 <summary>
@@ -409,7 +465,7 @@
                     <label class="sidebar-switch-row" for="moveLocateAfterToggle">
                       <span class="sidebar-switch-copy">
                         <span class="sidebar-switch-title">完成后定位</span>
-                        <span class="sidebar-switch-subtitle">定位到处理后的焦点卡片</span>
+                        <span class="sidebar-switch-subtitle">定位到处理后的焦点卡片 B</span>
                       </span>
                       <span class="sidebar-switch">
                         <input id="moveLocateAfterToggle" type="checkbox" />
@@ -427,18 +483,22 @@
         <!-- 模板操作组 -->
         <div class="sidebar-btn-group sidebar-btn-group--template" data-operation-group="template">
           <button class="sidebar-btn-group-label sidebar-operation-toggle" data-operation-toggle="template" type="button" aria-expanded="false" aria-controls="templateOperationBody">
-            <span class="sidebar-operation-icon">📋</span>
+            <span class="sidebar-operation-icon" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 14h6M12 11v6"/></svg>
+            </span>
             <span class="sidebar-operation-copy">
               <strong>新建归类并移入</strong>
-              <small>在选中卡片下新建归类，并移入焦点卡片</small>
+              <small>在目标卡片 A 下新建归类模板，并移入焦点卡片 B</small>
             </span>
-            <span class="sidebar-operation-chevron" aria-hidden="true">⌄</span>
+            <span class="sidebar-operation-chevron" aria-hidden="true">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </span>
           </button>
           <div class="sidebar-operation-body" id="templateOperationBody">
             <div class="sidebar-merge-layout">
               <div class="sidebar-merge-action-card">
-                <div class="sidebar-action-kicker">主操作</div>
-                <div class="sidebar-merge-action-note">选中卡片 → 新建归类 → 移入当前焦点卡片</div>
+                <div class="sidebar-action-kicker">主操作 · 模板归类</div>
+                <div class="sidebar-merge-action-note">目标卡片 A → 新建归类 → 移入焦点卡片 B</div>
                 <button class="sidebar-btn sidebar-btn--grouped sidebar-btn--merge-primary" id="addTemplateToTargetNoteAndMoveFocusNoteAsChildBtn" type="button" disabled>
                   <div class="sidebar-btn-content">
                     <span class="sidebar-btn-title">新建归类并移入焦点卡片</span>
@@ -450,7 +510,7 @@
                   <div class="sidebar-last-action-label">最近一次执行</div>
                   <div class="sidebar-last-action-text">暂无记录</div>
                 </div>
-                <div class="sidebar-merge-action-tip">先点一次查看确认提示，再点一次执行。</div>
+                <div class="sidebar-merge-action-tip">先点一次进入确认，2.6 秒内再点一次执行（Esc 取消）。</div>
               </div>
               <details class="sidebar-settings-disclosure">
                 <summary>
@@ -463,7 +523,7 @@
                     <label class="sidebar-switch-row" for="templateLocateAfterToggle">
                       <span class="sidebar-switch-copy">
                         <span class="sidebar-switch-title">完成后定位</span>
-                        <span class="sidebar-switch-subtitle">定位到移入后的焦点卡片</span>
+                        <span class="sidebar-switch-subtitle">定位到移入后的焦点卡片 B</span>
                       </span>
                       <span class="sidebar-switch">
                         <input id="templateLocateAfterToggle" type="checkbox" />
@@ -476,6 +536,8 @@
               </details>
             </div>
           </div>
+        </div>
+          </details>
         </div>
       </div>
     </aside>

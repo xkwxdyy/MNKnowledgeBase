@@ -328,38 +328,9 @@
 
       const renderer = resolveCommentRenderer(comment);
       card.innerHTML = renderer(comment);
-      appendQuickMoveControls(card, comment);
+      // 单条移动（上移/下移/字段首尾）收进行菜单，标题栏只保留选择、类型、菜单与拖动柄，减少误触。
       if (typeof decorateCommentControls === 'function') decorateCommentControls(card);
       return card;
-    }
-
-    function appendQuickMoveControls(card, comment) {
-      if (!card || !comment) return;
-
-      const commentIndex = normalizeCommentIndex(comment.index);
-      if (Number.isNaN(commentIndex)) return;
-
-      const header = card.querySelector('.comment-header');
-      if (!header) return;
-
-      const controls = document.createElement('div');
-      controls.className = 'comment-order-controls';
-
-      const hasHeaderActionButtons = !!header.querySelector('.copy-comment-btn, .pin-comment-btn');
-      if (!hasHeaderActionButtons) {
-        controls.classList.add('push-right');
-      }
-
-      const position = getCommentPositionByIndex(commentIndex);
-      const isFirst = position === 0;
-      const isLast = position >= 0 && position === state.comments.length - 1;
-
-      controls.innerHTML = `
-        <button class="quick-move-btn${isFirst ? ' disabled' : ''}" data-index="${commentIndex}" data-direction="up" title="单击上移一位，长按置顶" aria-label="上移一位"${isFirst ? ' disabled aria-disabled="true"' : ''}>${uiIcon('up')}</button>
-        <button class="quick-move-btn${isLast ? ' disabled' : ''}" data-index="${commentIndex}" data-direction="down" title="单击下移一位，长按置底" aria-label="下移一位"${isLast ? ' disabled aria-disabled="true"' : ''}>${uiIcon('down')}</button>
-      `;
-
-      header.appendChild(controls);
     }
 
     function getCommentPositionByIndex(commentIndex) {

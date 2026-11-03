@@ -8596,9 +8596,8 @@ JSB.newAddon = function(mainPath){
     }
 
     const mode = KnowledgeBaseConfig.getSearchIndexMode()
-    // Transaction callers have already completed card mutations in their undo
-    // group. Their asynchronous index updates must not create or convert cards.
-    const indexedNote = options.allowCardMutation === false ? note : (this.convertExcerptToNoExcerptIfNeeded(note) || note)
+    // Index refresh is read-only for cards; conversion needs an explicit internal opt-in.
+    const indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
     const indexedNoteId = indexedNote && indexedNote.noteId ? String(indexedNote.noteId) : rawId
     const staleIds = indexedNoteId === rawId ? [] : [rawId]
     const previousUsageScore = this.normalizeSearchUsageScore(
@@ -8673,7 +8672,7 @@ JSB.newAddon = function(mainPath){
     }
 
     if (canPushPatch && !this.isWebViewPushResultSuccess(pushResult)) {
-      if (options.allowCardMutation === false) {
+      if (options.allowCardMutation !== true) {
         return { success: false, id: indexedNoteId, persisted: true, error: '索引已保存，搜索界面更新失败' }
       }
       const fallback = await this._loadSearchDataToWebView({

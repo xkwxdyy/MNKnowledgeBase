@@ -16,6 +16,7 @@ function harness(options={}) {
   h.manager.finish(h.manager.begin(h.note,false,{valid:()=>active}));await h.start();active=false;resolve('若 T 将有界集映为相对紧集，则称 T 为紧算子。');await flush();
   assert.equal(h.note.title,'原摘录');assert.equal(h.saved.at(-1).status,'stale');
  }
+ {const h=harness();assert.equal(h.manager.isPending(h.note),false);const job=h.manager.begin(h.note);assert.equal(h.manager.isPending(h.note),true);assert.equal(h.manager.isPending({noteId:'other'}),false);const replacement={...h.note,noteId:'replacement'};h.notes.set(replacement.noteId,replacement);h.manager.retarget(h.note,replacement);assert.equal(h.manager.isPending(replacement),true);h.manager.finish(job);await h.start();assert.equal(h.manager.isPending(replacement),false);}
  assert.equal(api.formatTitles(good),'紧算子; compact operator');
  assert.equal(api.formatTitles({titles:[{zh:'伯格曼空间',en:'Bergman space'}]}),'伯格曼空间; Bergman space');
  assert.equal(api.formatTitles({titles:[{zh:'C*-代数',en:'C*-algebra'},{zh:'GNS构造',en:'GNS construction'}]}),'C*-代数; C*-algebra; GNS构造; GNS construction');

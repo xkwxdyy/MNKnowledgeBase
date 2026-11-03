@@ -67,6 +67,19 @@ try {
  await page.evaluate(()=>moveSelectionBySteps('down'));assert.equal(await page.evaluate(()=>window.writes.length),count+1);
  await page.evaluate(()=>{window.rejectWrite=true;window.finishWrite(window.writes.at(-1));window.holdWrite=false;window.rejectWrite=false;});assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2]);
  console.log('base interaction checks passed');
+ // A single-row destination must not inherit other selected rows.
+ await page.locator('.comment-card[data-index="1"] .comment-row-menu summary').click();
+ await page.locator('.comment-card[data-index="1"] [data-row-move="destination"]').click();
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1]);
+ await page.locator('#fieldMoveList button[aria-label="证明底部"]').click();
+ await page.waitForFunction(()=>state.pendingMutations.size===0);
+ assert.deepEqual(await page.evaluate(()=>JSON.parse(window.writes.at(-1).indexArr)),[1], 'row destination sends only its own comment to the native transport');
+ // The explicit batch destination retains its complete selection.
+ await page.evaluate(()=>{replaceSelection([1,2]);updateUI();});
+ await page.locator('#moveFieldBtn').click();
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2]);
+ await page.evaluate(()=>closeCompactToolsPanel({restoreFocus:false}));
+ results.push({singleRowDestination:true,batchDestinationSelection:true});
  // Field destination, unrelated fold preservation, and explicit insert cancellation.
  await page.evaluate(()=>{clearSelection();state.collapsedFields=new Set(state.fields.filter(f=>f.index>=0).map(getFieldUID));replaceSelection([0]);applyCommentFilters();updateUI();});
  await page.locator('#moveFieldBtn').click();await page.locator('#fieldMoveList button[aria-label="证明顶部"]').click();
@@ -74,6 +87,12 @@ try {
  assert.equal(await page.evaluate(()=>state.fields.find(f=>f.comments.some(c=>state.selectedIndices.has(c.index))).name.replace(/[：:]+$/g,'')),'证明');
  assert.deepEqual(await page.evaluate(()=>[...state.collapsedFields].map(id=>fieldLookupById.get(id)?.name.replace(/[：:]+$/g,''))),['相关思考']);
  await page.locator('#moveBtn').click();assert.equal(await page.locator('#cancelMoveBtn').isVisible(),true);await page.locator('#cancelMoveBtn').click();assert.equal(await page.evaluate(()=>state.moveMode),false);
+ // Single-row menu move to field boundary.
+ const selectedInProof=await page.evaluate(()=>[...state.selectedIndices][0]);
+ await page.locator(`.comment-card[data-index="${selectedInProof}"] .comment-row-menu summary`).click();
+ await page.locator(`.comment-card[data-index="${selectedInProof}"] .row-move-btn[data-row-move="field-bottom"]`).click();
+ await page.waitForFunction(()=>state.pendingMutations.size===0);
+ assert.equal(await page.evaluate(()=>state.fields.find(f=>f.name.startsWith('证明')).comments.at(-1).index),[...await page.evaluate(()=>[...state.selectedIndices])][0]);
  console.log('field checks passed');
  // Non-contiguous group drag preserves source order and untouched items.
  await page.evaluate(()=>{state.collapsedFields.clear();applyCommentFilters();replaceSelection([0,3]);updateUI();});

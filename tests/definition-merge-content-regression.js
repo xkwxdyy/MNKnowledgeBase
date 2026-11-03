@@ -8,14 +8,16 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const mergeSource = fs.readFileSync(path.join(root, 'KnowledgeBaseMergeTransaction.js'), 'utf8');
 
-function harness() {
+function harness(options = {}) {
   const registry = new Map();
-  const calls = { undoGroups: 0, hud: [], errors: [], preprocess: [], extractOptions: [] };
+  const calls = { undoGroups: 0, hud: [], errors: [], preprocess: [], extractOptions: [], deletions: [], nativeMerges: [] };
   const context = {
     console, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Date, Math, Promise,
     MNNote: { new(id) { return registry.get(String(id)); } },
     MNUtil: {
+      getNoteById(id) { return registry.get(String(id)); },
       undoGrouping(block) { calls.undoGroups += 1; block(); },
       showHUD(message) { calls.hud.push(message); },
       copyJSON(error) { calls.errors.push(error); },
@@ -30,7 +32,10 @@ function harness() {
   const end = source.indexOf('\nclass KnowledgeBaseIndexer');
   assert.notEqual(end, -1);
   vm.runInContext(`${source.slice(0, end)}\nthis.Template = KnowledgeBaseTemplate;`, context);
+  vm.runInContext(mergeSource, context);
   const Template = context.Template;
+  // This suite exercises the actual legacy implementation; transaction routing has its own suite.
+  Template.renewKnowledgeNotesInTransaction = Template.renewKnowledgeNotesLegacyInTransaction;
   const productionExtractComments = Template.extractComments;
 
   // These adapters model the host comments; the parser and merge algorithm stay production code.
@@ -40,12 +45,20 @@ function harness() {
   Template.getNoteType = note => note.type;
   Template.extractComments = (note, indices, options) => {
     calls.extractOptions.push(options);
-    return {
-      mergeInto(target) {
-        target.pendingContentStart = target.comments.length;
-        target.comments.push(...indices.map(index => ({ ...note.comments[index] })));
-      },
-    };
+    const comments = indices.map(index => ({ ...note.comments[index] }));
+    if (optionsForHarness.copyMissingComment) comments.pop();
+    if (optionsForHarness.copyExtraComment) comments.push({ type: 'markdownComment', text: 'unknown extra content' });
+    if (optionsForHarness.copyChangedComment) comments[0].text = 'corrupted copied content';
+    const extracted = noteFactory(`EXTRACT-${calls.extractOptions.length}`, comments);
+    if (optionsForHarness.copyUnexpectedChild) extracted.childNotes.push({ noteId: 'UNEXPECTED-CHILD' });
+    if (optionsForHarness.copyExtraExcerpt) extracted.excerptText = 'unexpected copied main excerpt';
+    if (optionsForHarness.copyBlankContainer || optionsForHarness.copyBlankConsumed) {
+      extracted.isBlankNote = true;
+      extracted.note = { ...extracted, excerptPic: { paint: 'BLANK-PLACEHOLDER', selLst: [] }, excerptText: '' };
+      Object.defineProperty(extracted, 'excerptPic', { get: () => undefined });
+      registry.set(extracted.noteId, extracted.note);
+    }
+    return extracted;
   };
   Template.cleanupExtractedContentLinks = () => {};
   Template.autoMoveNewContentToField = (target, fieldName) => {
@@ -65,7 +78,8 @@ function harness() {
     delete target.pendingContentStart;
   };
 
-  function note(id, comments) {
+  const optionsForHarness = options;
+  function noteFactory(id, comments) {
     const value = {
       noteId: id,
       type: '定义',
@@ -83,17 +97,38 @@ function harness() {
       removeCommentByIndex(index) { this.comments.splice(index, 1); },
       replaceWithMarkdownComment(text, index) { this.comments[index] = { type: 'markdownComment', text }; },
       refresh() {},
-      delete() { this.deleted = true; },
-      mergeInto(target) {
-        target.pendingContentStart = target.comments.length;
-        target.comments.push(...this.comments.map(comment => ({ ...comment })));
+      delete() {
+        calls.deletions.push(this.noteId);
         this.deleted = true;
+        registry.delete(this.noteId);
+      },
+      mergeInto(target) {
+        calls.nativeMerges.push({ sourceId: this.noteId, targetId: target.noteId });
+        const isCopy = this.noteId.startsWith('EXTRACT-');
+        if ((isCopy && options.copyMergeNoop) || (!isCopy && options.mainMergeNoop)) return;
+        target.pendingContentStart = target.comments.length;
+        const native = this.note || this;
+        if ((native.excerptText || native.excerptPic) && !(isCopy && options.copyBlankConsumed)) {
+          target.comments.push({ type: 'LinkNote',
+            noteid: this.noteId, text: native.excerptText || '', q_htext: native.excerptText, q_hpic: native.excerptPic,
+            ...(this.isBlankNote ? { q_hblank: true } : {}) });
+          this.groupNoteId = target.noteId;
+          native.groupNoteId = target.noteId;
+        } else {
+          registry.delete(this.noteId);
+        }
+        target.comments.push(...this.comments.map(comment => ({ ...comment,
+          ...(options.copyNativeProvenance && comment.type === 'TextNote' ? { noteid: this.noteId } : {}) })));
+        if (isCopy && options.copyMergeMissingComment) target.comments.pop();
+        if (isCopy && options.copyMergeChangesPrefix) target.comments[0].text = 'corrupted original target content';
+        if (!isCopy && options.mainMergeDeletesBackend) registry.delete(this.noteId);
+        this.merged = true;
       },
     };
     registry.set(id, value);
     return value;
   }
-  return { calls, Template, note, registry, productionExtractComments };
+  return { calls, Template, note: noteFactory, registry, productionExtractComments };
 }
 
 function runFixture(prelude) {
@@ -115,6 +150,7 @@ function runFixture(prelude) {
   });
   return {
     result,
+    sourceMerged: sourceNote.merged,
     sourceDeleted: sourceNote.deleted,
     targetComments: target.comments,
     undoGroups: runtime.calls.undoGroups,
@@ -145,7 +181,8 @@ function assertFixed(results) {
   };
   for (const [name, result] of Object.entries(results)) {
     assert.equal(result.result.success, true, name);
-    assert.equal(result.sourceDeleted, true, name);
+    assert.equal(result.sourceMerged, true, name);
+    assert.equal(result.sourceDeleted, undefined, `${name}: merging must not physically delete the source`);
     assert.equal(result.undoGroups, 0, `${name}: transaction helper must not open inner undo groups`);
     assert.deepEqual(result.hud, [], `${name}: silent transaction must not show success HUD`);
     const text = JSON.stringify(result.targetComments);
@@ -170,9 +207,12 @@ function assertSilent(runtime) {
   assert.equal(runtime.calls.undoGroups, 0, 'transaction helper must not create an inner undo group');
   assert.deepEqual(runtime.calls.hud, [], 'transaction helper must not display a success HUD');
   assert.deepEqual(runtime.calls.errors, [], 'incoming-link maintenance must not silently fail');
+  assert.deepEqual(runtime.calls.deletions, [], 'duplicate merge must never physically delete its source');
   runtime.calls.extractOptions.forEach(options => {
     assert.equal(options && options.createChildUndoGrouping, false,
       'renew must disable child creation undo groups for every field extraction');
+    assert.equal(options && options.cloneChildren, false, 'field copying must not copy unrelated child trees');
+    assert.equal(options && options.inheritLinks, false, 'field copying must not inherit additional relationship comments');
   });
 }
 
@@ -313,7 +353,8 @@ function assertMergeBranches() {
     const result = runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
       { ...mergeOptions, ...fixture.options });
     assert.equal(result.success, true, fixture.name);
-    assert.equal(sourceNote.deleted, true, fixture.name);
+    assert.equal(sourceNote.merged, true, fixture.name);
+    assert.equal(sourceNote.deleted, undefined, `${fixture.name}: physical source deletion is forbidden`);
     const content = JSON.stringify(target.comments);
     fixture.expected.forEach(text => assert.ok(content.includes(text), `${fixture.name}: lost ${text}`));
     (fixture.excluded || []).forEach(text => assert.ok(!content.includes(text), `${fixture.name}: leaked ${text}`));
@@ -334,7 +375,7 @@ function assertMergeBranches() {
 }
 
 function assertFailuresPropagate() {
-  ['extract', 'retain', 'merge', 'delete'].forEach(stage => {
+  ['extract', 'retain', 'merge', 'final native merge'].forEach(stage => {
     const runtime = harness();
     const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
     const comments = stage === 'merge'
@@ -348,12 +389,190 @@ function assertFailuresPropagate() {
     if (stage === 'extract') runtime.Template.extractComments = () => { throw error; };
     if (stage === 'retain') sourceNote.removeCommentsByIndexArr = () => { throw error; };
     if (stage === 'merge') sourceNote.mergeInto = () => { throw error; };
-    if (stage === 'delete') sourceNote.delete = () => { throw error; };
+    if (stage === 'final native merge') sourceNote.mergeInto = () => { throw error; };
     assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote, mergeOptions),
       value => value === error, `${stage}: failure must reach the outer undo transaction`);
     assert.equal(sourceNote.deleted, undefined, `${stage}: source must not be reported deleted`);
     assertSilent(runtime);
   });
+}
+
+function primaryExcerptIdentity(note) {
+  return JSON.stringify({ noteId: note.noteId, excerptText: note.excerptText, excerptPic: note.excerptPic,
+    docMd5: note.docMd5, startPage: note.startPage, endPage: note.endPage,
+    startPos: note.startPos, endPos: note.endPos, excerptRect: note.excerptRect });
+}
+
+function attachPrimaryExcerpt(note, kind) {
+  Object.assign(note, {
+    excerptText: kind === 'text' ? 'Original primary document excerpt' : '',
+    excerptPic: kind === 'image' ? { md5: 'IMAGE-DATA', rect: { x: 12, y: 23, width: 34, height: 45 } } : null,
+    docMd5: 'DOCUMENT-MD5', startPage: 4, endPage: 5, startPos: 23, endPos: 78,
+    excerptRect: { x: 10, y: 20, width: 100, height: 30 },
+  });
+  return primaryExcerptIdentity(note);
+}
+
+function assertPrimaryDocumentExcerptsRetained() {
+  const shapes = [
+    { name: 'primary excerpt only', comments: [] },
+    { name: 'all fields transferred', comments: [
+      { type: 'HtmlComment', text: '核心总结' }, { type: 'markdownComment', text: 'field content' },
+    ], fieldContent: true },
+    { name: 'only skipped fields remain', comments: [
+      { type: 'HtmlComment', text: '所属' }, { type: 'markdownComment', text: 'skipped old parent' },
+      { type: 'HtmlComment', text: '相关链接' }, { type: 'markdownComment', text: 'skipped related content' },
+    ] },
+    { name: 'excerpt comments and fields', comments: [
+      { type: 'markdownComment', text: 'existing excerpt comment' },
+      { type: 'HtmlComment', text: '核心总结' }, { type: 'markdownComment', text: 'field content' },
+    ], fieldContent: true, excerptComment: true },
+  ];
+  for (const kind of ['text', 'image']) for (const keepOnlyExcerpt of [false, true]) for (const shape of shapes) {
+    const label = `${kind}, keepOnlyExcerpt=${keepOnlyExcerpt}, ${shape.name}`;
+    const runtime = harness();
+    const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+    const sourceNote = runtime.note('SOURCE', shape.comments);
+    const originalIdentity = attachPrimaryExcerpt(sourceNote, kind);
+    const result = runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+      { ...mergeOptions, keepOnlyExcerpt });
+    assert.equal(result.success, true, label);
+    assert.equal(sourceNote.deleted, undefined, `${label}: document excerpt was physically deleted`);
+    assert.equal(sourceNote.merged, true, `${label}: source must enter the native merge`);
+    assert.equal(runtime.registry.get('SOURCE'), sourceNote, `${label}: native backing source must still exist`);
+    assert.equal(sourceNote.groupNoteId, 'TARGET', `${label}: backing must belong to the merged target`);
+    assert.equal(primaryExcerptIdentity(sourceNote), originalIdentity, `${label}: document identity changed`);
+    assert.deepEqual(runtime.calls.nativeMerges.filter(call => call.sourceId === 'SOURCE'), [{ sourceId: 'SOURCE', targetId: 'TARGET' }],
+      `${label}: primary excerpt must merge exactly once`);
+    const shells = target.comments.filter(comment => comment.noteid === 'SOURCE');
+    assert.equal(shells.length, 1, `${label}: target must contain one native primary-excerpt link`);
+    assert.equal(shells[0].q_htext, sourceNote.excerptText, label);
+    assert.equal(shells[0].q_hpic, sourceNote.excerptPic, label);
+    const content = JSON.stringify(target.comments);
+    if (shape.fieldContent) assert.equal(content.includes('field content'), !keepOnlyExcerpt, label);
+    if (shape.excerptComment) assert.ok(content.includes('existing excerpt comment'), label);
+    assert.ok(!content.includes('skipped old parent'), label);
+    assert.ok(!content.includes('skipped related content'), label);
+    assertSilent(runtime);
+  }
+}
+
+function assertMissingExcerptRejectsBeforeWrites() {
+  for (const comments of [[], [
+    { type: 'HtmlComment', text: '核心总结' },
+    { type: 'markdownComment', text: '[target](marginnote4app://note/TARGET)' },
+  ]]) {
+    const runtime = harness();
+    const sourceNote = runtime.note('SOURCE', comments);
+    const target = runtime.note('TARGET', [
+      { type: 'HtmlComment', text: '核心总结' },
+      { type: 'markdownComment', text: '[source](marginnote4app://note/SOURCE)' },
+    ]);
+    const snapshot = note => JSON.stringify({ title: note.title, noteTitle: note.noteTitle, comments: note.comments,
+      deleted: note.deleted, merged: note.merged });
+    const sourceBefore = snapshot(sourceNote), targetBefore = snapshot(target);
+    assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+      { ...mergeOptions, removeTitle: false, keepOnlyExcerpt: true }), /没有摘录/);
+    assert.equal(snapshot(sourceNote), sourceBefore, 'missing excerpts must fail before source mutations');
+    assert.equal(snapshot(target), targetBefore, 'missing excerpts must fail before title or incoming-link mutations');
+    assert.deepEqual(runtime.calls.preprocess, [], 'missing excerpts must fail before source preprocessing');
+    assert.deepEqual(runtime.calls.nativeMerges, []);
+    assertSilent(runtime);
+  }
+}
+
+function assertPrimaryExcerptMergeFailurePreservesSource() {
+  for (const kind of ['text', 'image']) for (const keepOnlyExcerpt of [false, true]) {
+    const runtime = harness();
+    const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+    const sourceNote = runtime.note('SOURCE', [
+      { type: 'HtmlComment', text: '核心总结' }, { type: 'markdownComment', text: 'field content' },
+    ]);
+    const originalIdentity = attachPrimaryExcerpt(sourceNote, kind);
+    const failure = new Error('fixture primary-excerpt native merge failure');
+    sourceNote.mergeInto = () => { throw failure; };
+    assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+      { ...mergeOptions, keepOnlyExcerpt }), error => error === failure);
+    assert.equal(runtime.registry.get('SOURCE'), sourceNote);
+    assert.equal(primaryExcerptIdentity(sourceNote), originalIdentity);
+    assert.equal(sourceNote.deleted, undefined);
+    assert.equal(sourceNote.merged, undefined);
+    assertSilent(runtime);
+  }
+}
+
+function assertOwnedFieldExcerptsRejectBeforeWrites() {
+  const ownedPayloads = [{}, { draft: true }, { q_htext: 'owned document excerpt' }, { q_hpic: { md5: 'OWNED-IMAGE' } }, { q_hblank: true }];
+  for (const flags of ownedPayloads) {
+    for (const keepOnlyExcerpt of [false, true]) for (const fieldName of ['核心总结', '相关链接']) {
+      const runtime = harness();
+      const sourceNote = runtime.note('SOURCE', [
+        { type: 'HtmlComment', text: fieldName }, { type: 'LinkNote', noteid: 'OWNED', ...flags },
+      ]);
+      attachPrimaryExcerpt(sourceNote, 'text');
+      const target = runtime.note('TARGET', [
+        { type: 'HtmlComment', text: '核心总结' },
+        { type: 'markdownComment', text: '[source](marginnote4app://note/SOURCE)' },
+      ]);
+      const snapshot = note => JSON.stringify({ title: note.title, noteTitle: note.noteTitle, comments: note.comments,
+        document: primaryExcerptIdentity(note), deleted: note.deleted, merged: note.merged });
+      const sourceBefore = snapshot(sourceNote), targetBefore = snapshot(target);
+      assert.throws(() => runtime.Template.assertMergeCommentRemovalSafe(sourceNote, [1]), /字段中的原生摘录/,
+        'every raw LinkNote, including empty and draft payloads, owns its backing source');
+      assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+        { ...mergeOptions, removeTitle: false, keepOnlyExcerpt }), /字段中的原生摘录/);
+      assert.equal(snapshot(sourceNote), sourceBefore, 'owned field excerpts must reject before source writes');
+      assert.equal(snapshot(target), targetBefore, 'owned field excerpts must reject before title or incoming-link writes');
+      assert.deepEqual(runtime.calls.preprocess, []);
+      assert.deepEqual(runtime.calls.extractOptions, []);
+      assert.deepEqual(runtime.calls.nativeMerges, []);
+      assertSilent(runtime);
+    }
+  }
+  for (const keepOnlyExcerpt of [false, true]) for (const flags of ownedPayloads) {
+    const runtime = harness();
+    const sourceNote = runtime.note('SOURCE', [
+      { type: 'LinkNote', noteid: 'OWNED', ...flags },
+      { type: 'HtmlComment', text: '核心总结' }, { type: 'markdownComment', text: 'field content' },
+    ]);
+    const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+    assert.equal(runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+      { ...mergeOptions, keepOnlyExcerpt }).success, true);
+    assert.equal(target.comments.filter(comment => comment.noteid === 'OWNED').length, 1,
+      'native excerpt links in the retained excerpt block must remain mergeable');
+    assertSilent(runtime);
+  }
+}
+
+function assertNullNativeValuesAreNotExcerpts() {
+  const runtime = harness();
+  const placeholder = { paint: 'ONE-PIXEL-BLANK-PLACEHOLDER' };
+  assert.equal(runtime.Template.noteHasExtractableExcerpt({ isBlankNote: true, excerptPic: undefined,
+    note: { excerptText: '', excerptPic: placeholder } }), false, 'a confirmed blank container has no real primary excerpt');
+  assert.equal(runtime.Template.noteHasExtractableExcerpt({ isBlankNote: true, excerptText: 'actual primary text',
+    note: { excerptPic: placeholder } }), true, 'blank metadata cannot hide actual primary text');
+  assert.equal(runtime.Template.noteHasExtractableExcerpt({ isBlankNote: true, excerptPic: undefined,
+    note: { excerptText: 'actual native primary text', excerptPic: placeholder } }), true);
+  const nativeNull = { className: () => 'NSNull', toString: () => '[object NSNull]' };
+  for (const empty of [undefined, null, '', 'null', '<null>', 'NSNull', nativeNull]) {
+    assert.equal(runtime.Template.noteHasExtractableExcerpt({ excerptText: empty, excerptPic: empty }), false,
+      'native null values cannot qualify a source as a document excerpt');
+    assert.equal(runtime.Template.noteHasExtractableExcerpt({ note: { excerptText: empty, excerptPic: empty } }), false,
+      'native null values on the backing note cannot qualify as excerpts');
+  }
+  assert.equal(runtime.Template.noteHasExtractableExcerpt({ excerptText: nativeNull, excerptPic: null,
+    note: { excerptText: 'actual primary excerpt' } }), true);
+  assert.equal(runtime.Template.noteHasExtractableExcerpt({ excerptText: null, excerptPic: nativeNull,
+    note: { excerptPic: { md5: 'ACTUAL-IMAGE' } } }), true);
+  const sourceNote = runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' }]);
+  sourceNote.excerptText = nativeNull;
+  sourceNote.excerptPic = nativeNull;
+  const target = runtime.note('TARGET', []);
+  assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote,
+    { ...mergeOptions, keepOnlyExcerpt: true }), /没有摘录/);
+  assert.deepEqual(runtime.calls.preprocess, []);
+  assert.deepEqual(runtime.calls.nativeMerges, []);
+  assertSilent(runtime);
 }
 
 function assertIncomingFailurePropagates() {
@@ -495,6 +714,94 @@ function assertTargetBodyUpdatedAfterCounterpartLinksRemoved() {
   assertSilent(runtime);
 }
 
+function assertFieldCopyAndAppendMustVerifyBeforeSourceRemoval() {
+  for (const fault of ['copyMissingComment', 'copyExtraComment', 'copyChangedComment', 'copyUnexpectedChild', 'copyExtraExcerpt',
+    'copyMergeNoop', 'copyMergeMissingComment', 'copyMergeChangesPrefix']) {
+    const runtime = harness({ [fault]: true });
+    const sourceNote = runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' },
+      { type: 'markdownComment', text: 'first original field body' }, { type: 'markdownComment', text: 'second original field body' }]);
+    const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' },
+      { type: 'markdownComment', text: 'existing target body' }]);
+    const original = JSON.stringify(sourceNote.comments);
+    assert.throws(() => runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote, mergeOptions),
+      error => /副本|合并|核验/.test(error.message) && error.searchMutationUncertain === true,
+      `${fault}: incomplete extraction or native append must stop before source removal`);
+    assert.equal(JSON.stringify(sourceNote.comments), original, `${fault}: the complete source field must remain`);
+    assert.equal(runtime.registry.get('SOURCE'), sourceNote); assert.deepEqual(runtime.calls.deletions, []);
+    assert.equal(runtime.calls.nativeMerges.some(call => call.sourceId === 'SOURCE'), false,
+      `${fault}: the original source must not enter final merge after failed field verification`);
+  }
+}
+
+function assertBlankCopyContainersRemainMergeable() {
+  for (const copyBlankConsumed of [false, true]) {
+  const runtime = harness({ copyBlankContainer: !copyBlankConsumed, copyBlankConsumed });
+  const sourceNote = runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' },
+    { type: 'markdownComment', text: 'complete copied field body' }]);
+  const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+  const result = runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote, mergeOptions);
+  assert.equal(result.success, true, 'a legitimate blank copy container is not an unexpected document excerpt');
+  assert.ok(target.comments.some(comment => comment.text === 'complete copied field body'));
+  const blank = target.comments.find(comment => comment.type === 'LinkNote' && comment.q_hblank);
+  if (copyBlankConsumed) {
+    assert.equal(blank, undefined); assert.equal(runtime.registry.has('EXTRACT-1'), false,
+      'the native merge may consume a known blank temporary container after all its comments are copied');
+  } else {
+    assert.equal(blank.noteid, 'EXTRACT-1'); assert.ok(runtime.registry.has(blank.noteid));
+  }
+  assert.deepEqual(runtime.calls.deletions, []);
+  }
+}
+
+function assertFinalNativeMergeMustPreserveMainExcerpt() {
+  for (const fault of ['mainMergeNoop', 'mainMergeDeletesBackend']) {
+    const runtime = harness({ [fault]: true });
+    const sourceNote = runtime.note('SOURCE', []); attachPrimaryExcerpt(sourceNote, 'text');
+    const target = runtime.note('TARGET', [{ type: 'markdownComment', text: 'existing target body' }]);
+    const result = runtime.Template.renewKnowledgeNotes(target, sourceNote, { ...mergeOptions, undoGrouping: false });
+    assert.equal(result.success, false, `${fault}: a missing native main excerpt cannot report success`);
+    assert.equal(result.requiresUndo, true, `${fault}: native failure must preserve the explicit undo requirement`);
+    assert.deepEqual(runtime.calls.deletions, []);
+  }
+}
+
+function assertNativeTextProvenanceDoesNotChangeCopiedContent() {
+  const runtime = harness({ copyNativeProvenance: true });
+  const sourceNote = runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' },
+    { type: 'TextNote', text: 'original field body', markdown: true }]);
+  const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+  const result = runtime.Template.renewKnowledgeNotesInTransaction(target, sourceNote, mergeOptions);
+  assert.equal(result.success, true);
+  assert.ok(target.comments.some(comment => comment.text === 'original field body' && comment.noteid === 'EXTRACT-1'));
+  assert.deepEqual(runtime.calls.deletions, []);
+}
+
+function assertLegacyReadsCurrentNativeFieldBeforeCopying() {
+  const runtime = harness();
+  const stale = runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' },
+    { type: 'TextNote', text: 'stale cached field body' }]);
+  const cached = Object.create(stale); cached.note = stale;
+  Object.defineProperty(cached, 'comments', { get() { return this.note.comments; } });
+  Object.defineProperty(cached, 'MNComments', { get() { return this.note.comments; } });
+  runtime.note('SOURCE', [{ type: 'HtmlComment', text: '核心总结' },
+    { type: 'TextNote', text: 'latest native field body' }]);
+  const target = runtime.note('TARGET', [{ type: 'HtmlComment', text: '核心总结' }]);
+  const result = runtime.Template.renewKnowledgeNotesInTransaction(target, cached, mergeOptions);
+  assert.equal(result.success, true);
+  assert.ok(target.comments.some(comment => comment.text === 'latest native field body'));
+  assert.equal(target.comments.some(comment => comment.text === 'stale cached field body'), false);
+}
+
+assertFieldCopyAndAppendMustVerifyBeforeSourceRemoval();
+assertBlankCopyContainersRemainMergeable();
+assertFinalNativeMergeMustPreserveMainExcerpt();
+assertNativeTextProvenanceDoesNotChangeCopiedContent();
+assertLegacyReadsCurrentNativeFieldBeforeCopying();
+assertPrimaryDocumentExcerptsRetained();
+assertMissingExcerptRejectsBeforeWrites();
+assertPrimaryExcerptMergeFailurePreservesSource();
+assertOwnedFieldExcerptsRejectBeforeWrites();
+assertNullNativeValuesAreNotExcerpts();
 assertFixed(runProbe());
 assertExtractionUndoOptionsForwarded();
 assertMergeBranches();

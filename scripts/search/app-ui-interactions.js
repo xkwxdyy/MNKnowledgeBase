@@ -255,6 +255,19 @@ function hasActiveTextSelection() {
 }
 
 function handleResultCardInteraction(event) {
+  const workbenchTrigger = event.target.closest('.card-workbench-trigger');
+  if (workbenchTrigger) {
+    event.stopPropagation();
+    if (event.type !== 'click' || workbenchTrigger.disabled) return;
+    const cardEl = workbenchTrigger.closest('.card');
+    const cardId = cardEl?.dataset?.id;
+    if (cardId && state.selectedCardId !== cardId) {
+      toggleSelection(cardId, cardEl);
+    }
+    openSidebar();
+    return;
+  }
+
   const cardEl = event.target.closest('.card');
   if (!cardEl) return;
 
@@ -262,20 +275,56 @@ function handleResultCardInteraction(event) {
   const cardId = cardEl.dataset.id;
 
   if (event.type === 'dblclick') {
-    const isMobile = window.innerWidth <= 1024;
-    if (isMobile) {
-      if (state.selectedCardId !== cardId) {
-        toggleSelection(cardId, cardEl);
-      }
-      openSidebar();
+    if (state.selectedCardId !== cardId) {
+      toggleSelection(cardId, cardEl);
     }
+    openSidebar();
     return;
   }
 
   if (event.type === 'click') {
     if (event.detail !== 0 && hasActiveTextSelection()) return;
-    toggleSelection(cardId, cardEl);
+    toggleSelection(cardId, cardEl, { pointerClick: event.detail > 0 });
   }
+}
+
+function handleSelectedCardInspectorClick(event) {
+  const selectChip = event.target.closest('[data-inspector-select-id]');
+  if (selectChip) {
+    const nextId = normalizeCardId(selectChip.dataset.inspectorSelectId);
+    if (!nextId) return;
+    state.selectedCardId = nextId;
+    setSelectedCardElement(getRenderedCardElementById(nextId));
+    updateSelectionInfo();
+    updateActionButtonsState();
+    if (typeof showMinorSuccessToast === 'function') {
+      showMinorSuccessToast('已切换目标卡片 A', 750);
+    }
+    return;
+  }
+
+  const actionBtn = event.target.closest('[data-inspector-action]');
+  if (!actionBtn || actionBtn.disabled) return;
+  const action = actionBtn.dataset.inspectorAction;
+  if (action === 'clear-selection') {
+    clearSelection();
+    return;
+  }
+  const cardId = normalizeCardId(state.selectedCardId);
+  if (!cardId) return;
+  if (action === 'focus-float-mindmap') {
+    if (!postBridge('focusCardInFloatMindMap', withSearchUsageParams(
+      { id: cardId },
+      cardId,
+      SEARCH_USAGE_TIER_POINTS.locate,
+    ))) {
+      showToast('操作未完成：在浮窗中定位');
+    } else {
+      showToast('正在浮窗中定位...');
+    }
+    return;
+  }
+  handleCardAction(action, cardId, actionBtn);
 }
 
 function handleResultsInteraction(event) {
@@ -348,6 +397,7 @@ function setupDelegation() {
   dom.results.addEventListener('dblclick', handleResultsInteraction);
   dom.results.addEventListener('keydown', handleResultsKeydown);
   dom.results.addEventListener('focusout', handleResultsFocusOut);
+  dom.selectedCardInfo?.addEventListener('click', handleSelectedCardInspectorClick);
 
   bindResultsTouchLongPress(handleLocateLongPressStart, handleLocateLongPressMove, handleLocateLongPressEnd);
   bindResultsTouchLongPress(handlePinLongPressStart, handlePinLongPressMove, handlePinLongPressEnd);
@@ -382,11 +432,7 @@ function postCardActionRequest(
 }
 
 function handleAddTemplateCardAction(cardId) {
-  if (postBridge('addTemplate', { id: cardId })) {
-    showMinorSuccessToast('已打开模板工作台');
-    return;
-  }
-  showToast('操作失败');
+  postTrackedSidebarAction('template', 'addTemplate', { id: cardId }, '增加模板');
 }
 
 function handleFocusDocCardAction(cardId) {
@@ -441,17 +487,20 @@ function handleCopyUrlCardAction(cardId) {
 }
 
 function handleBiLinkCardAction(cardId, target) {
+  if (isSearchMutationPending()) {
+    clearPendingCardActionIcon();
+    showToast('已有卡片修改尚未确认完成，请先核对结果');
+    return;
+  }
   const clickState = iconClickStates.get(target) || { timer: null, armed: false };
   if (pendingCardActionIcon === target && clickState.armed) {
     clearPendingCardActionIcon(target);
-    if (!postBridge('bidirectionalLinkFromeFocusNoteToTargetNote', withSearchUsageParams(
+    if (!postTrackedSidebarAction('merge', 'bidirectionalLinkFromeFocusNoteToTargetNote', withSearchUsageParams(
       { id: cardId },
       cardId,
       SEARCH_USAGE_TIER_POINTS.link,
-    ))) {
+    ), '建立双向链接')) {
       showToast('操作失败');
-    } else {
-      showToast('✅ 已建立双向链接');
     }
     return;
   }

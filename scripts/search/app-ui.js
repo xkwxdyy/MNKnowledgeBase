@@ -417,6 +417,11 @@ function postSidebarAction(actionName, id, failureToast = '操作失败', usageT
   const params = usageTier
     ? withSearchUsageParams({ id }, id, usageTier)
     : { id };
+  const section = /^(merge|clearTitle|keepOnlyExcerpt)/.test(actionName) ? 'merge'
+    : /^moveFocusNote/.test(actionName) ? 'move'
+    : /^addTemplate/.test(actionName) ? 'template'
+    : actionName === 'bidirectionalLinkFromeFocusNoteToTargetNote' ? 'merge' : '';
+  if (section) return postTrackedSidebarAction(section, actionName, params, actionName);
   if (postBridge(actionName, params)) {
     return true;
   }
@@ -440,11 +445,20 @@ function handleCopyMarkdownSidebarAction(id) {
 const sidebarActionRequests = Object.create(null);
 let sidebarActionSequence = 0;
 const sidebarActionSession = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+function isSearchMutationPending() {
+  return Object.keys(sidebarActionRequests).length > 0 || window.__MNKBOrganizationMutationPending === true;
+}
+window.isSearchMutationPending = isSearchMutationPending;
 function completeSidebarAction(payload) {
   if (!payload || typeof payload !== 'object') return false;
   const pending = sidebarActionRequests[payload.section];
   if (!pending || pending.requestId !== payload.requestId || pending.action !== payload.action) return false;
   clearTimeout(pending.timer);
+  if (payload.uncertain === true) {
+    pending.uncertain = true;
+    setLastActionFeedback(payload.section, `结果未确认：${payload.message || '请核对卡片状态；重新加载搜索页面后再操作'}`, 'error');
+    return true;
+  }
   delete sidebarActionRequests[payload.section];
   setLastActionFeedback(payload.section, payload.success === true
     ? `已执行：${pending.summary}`
@@ -453,16 +467,18 @@ function completeSidebarAction(payload) {
 }
 window.completeSidebarAction = completeSidebarAction;
 function postTrackedSidebarAction(section, action, params, summary) {
-  const previous = sidebarActionRequests[section];
-  if (previous) clearTimeout(previous.timer);
+  if (isSearchMutationPending()) {
+    setLastActionFeedback(section, '已有卡片修改尚未确认完成，请等待回执；结果未知时请核对卡片并重新加载搜索页面', 'error');
+    return false;
+  }
   const requestId = `${sidebarActionSession}-${++sidebarActionSequence}`;
   const pending = { requestId, action, summary, timer: null };
   sidebarActionRequests[section] = pending;
   setLastActionFeedback(section, `执行中：${summary}`, 'pending');
   pending.timer = setTimeout(() => {
     if (sidebarActionRequests[section] !== pending) return;
-    delete sidebarActionRequests[section];
-    setLastActionFeedback(section, '结果未确认：未收到完成回执，请核对卡片后再操作', 'error');
+    pending.uncertain = true;
+    setLastActionFeedback(section, '结果未确认：未收到完成回执，请核对卡片；重新加载搜索页面后再操作', 'error');
   }, 45000);
   try {
     if (postBridge(action, { ...params, sidebarRequestId: requestId, sidebarSection: section })) return true;

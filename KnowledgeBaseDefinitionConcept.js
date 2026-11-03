@@ -259,7 +259,9 @@ var KnowledgeBaseDefinitionConcept = (function () {
       finish(job)
       return !!job
     }
-    return { begin: begin, retarget: retarget, finish: finish, enqueue: enqueue, deferMakeCard: deferMakeCard, stop: function () { stopped = true; queue.forEach(release); queue = [] }, pending: function () { return Object.keys(jobs).length } }
+    return { begin: begin, retarget: retarget, finish: finish, enqueue: enqueue, deferMakeCard: deferMakeCard,
+      isPending: function (note) { var job = note && jobs[text(note.noteId)]; return !!(job && !job.applying && !stopped) },
+      stop: function () { stopped = true; queue.forEach(release); queue = [] }, pending: function () { return Object.keys(jobs).length } }
   }
   var runtime
   function sendSilently(request) {

@@ -97,6 +97,11 @@ function createSidebarConfirmState() {
   };
 }
 
+function sidebarConfirmationContext(action) {
+  return JSON.stringify({ action, targetId: state.selectedCardId,
+    merge: state.mergeOptions, move: state.moveOptions, template: state.templateOptions });
+}
+
 function syncSidebarConfirmCopy(btn, clickState, pending) {
   if (!btn) return;
   const title = btn.querySelector('.sidebar-btn-title');
@@ -158,15 +163,29 @@ function bindSidebarActionButton(btn, action, confirmState) {
 
   btn.addEventListener('click', () => {
     if (btn.disabled) return;
+    if (typeof isSearchMutationPending === 'function' && isSearchMutationPending()) {
+      clearPendingSidebarConfirm(confirmState);
+      showToast('已有卡片修改尚未确认完成，请先核对结果');
+      return;
+    }
 
     const clickState = confirmState.buttonClickStates.get(btn) || { timer: null, armed: false };
-    if (confirmState.pendingButton === btn && clickState.armed) {
+    const context = sidebarConfirmationContext(action);
+    if (confirmState.pendingButton === btn && clickState.armed && clickState.context === context) {
       clearPendingSidebarConfirm(confirmState, btn);
       handleSidebarAction(action);
       return;
     }
 
     armSidebarConfirm(confirmState, btn);
+    confirmState.buttonClickStates.get(btn).context = context;
+  });
+
+  btn.addEventListener('keydown', (event) => {
+    if ((event.key === 'Enter' || event.key === ' ') && (event.repeat || event.isComposing || event.keyCode === 229)) {
+      event.preventDefault();
+    }
+    if (event.key === 'Escape') clearPendingSidebarConfirm(confirmState);
   });
 
   btn.addEventListener('blur', () => {
@@ -180,6 +199,11 @@ function attachSidebarActionListeners() {
   const confirmState = createSidebarConfirmState();
   getSidebarActionBindings().forEach(({ btn, action }) => {
     bindSidebarActionButton(btn, action, confirmState);
+  });
+  window.addEventListener('blur', () => clearPendingSidebarConfirm(confirmState));
+  window.addEventListener('pagehide', () => clearPendingSidebarConfirm(confirmState));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearPendingSidebarConfirm(confirmState);
   });
 }
 

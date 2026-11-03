@@ -18,5 +18,18 @@ const prefix = source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer'));
   assert.equal(result.pendingVerification,true);
   await result.verification;
   assert.equal(result.success,true);assert.equal(finalizations,1);
+  let callbacks = 0, hooks = 0, delayed;
+  T.renewKnowledgeNotesInTransaction=()=>{ callbacks++; return {success:true}; };
+  T.renewKnowledgeNotes({}, {}, {throwOnError:true,afterMergeInTransaction(){assert.equal(depth,1);hooks++;}});
+  assert.equal(hooks,1,'related-link updates must run inside the merge undo group');
+  assert.throws(()=>T.renewKnowledgeNotes({}, {}, {throwOnError:true,afterMergeInTransaction(){throw Error('related link failed');}}),
+    error=>error.searchMutationUncertain===true && /related link failed/.test(error.message));
+  context.MNUtil.undoGrouping=fn=>{ depth++; fn(); fn(); depth--; };
+  callbacks=0;
+  T.renewKnowledgeNotes({}, {}, {throwOnError:true}); assert.equal(callbacks,1,'duplicate native callbacks must not repeat a merge');
+  context.MNUtil.undoGrouping=fn=>{ delayed=fn; };
+  callbacks=0;
+  assert.throws(()=>T.renewKnowledgeNotes({}, {}, {throwOnError:true}),/未完成/);
+  delayed(); assert.equal(callbacks,0,'late native callbacks must not mutate after failure');
   console.log('native merge result: swallowed callback failure captured; retirement verified after undo group commits');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1013,7 +1013,23 @@ function getLongPressDelay(event, baseMs) {
       return false;
     }
 
+    function handleRowMoveButtonTarget(target, event) {
+      const button = target.closest('.row-move-btn');
+      if (!button) return false;
+      stopDelegatedEvent(event);
+      closeContainingRowMenu(button);
+      if (button.disabled) return true;
+      const commentIndex = parseInt(button.dataset.index, 10);
+      if (Number.isNaN(commentIndex)) return true;
+      const action = button.dataset.rowMove;
+      if (action === 'up' || action === 'down') quickMoveSingleComment(commentIndex, action);
+      else if (action === 'field-top' || action === 'field-bottom') moveSingleCommentToFieldEdge(commentIndex, action === 'field-top' ? 'top' : 'bottom');
+      else if (action === 'destination') openMoveDestinationForComment(commentIndex);
+      return true;
+    }
+
     function handleCommentCardActionClick(target, card, event) {
+      if (handleRowMoveButtonTarget(target, event)) return true;
       if (handleExpandButtonTarget(target, card, event)) return true;
       if (handleMarginNoteLinkTarget(target, event)) return true;
       if (handleLocateButtonTarget(target, event)) return true;
@@ -1101,6 +1117,12 @@ function getLongPressDelay(event, baseMs) {
       const fieldCountBadge = target.closest('.field-count[role="button"]');
       if (fieldCountBadge && dom.commentsList && dom.commentsList.contains(fieldCountBadge)) {
         handleFieldHeaderClickTarget(fieldCountBadge, event);
+        return;
+      }
+
+      const insertPoint = target.closest('.insert-point');
+      if (insertPoint && dom.commentsList && dom.commentsList.contains(insertPoint)) {
+        handleInsertPointClickTarget(insertPoint, event);
         return;
       }
 

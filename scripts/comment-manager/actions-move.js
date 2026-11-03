@@ -362,6 +362,12 @@
 
         return true;
       }
+      // 无其他浮层时，Esc 清空选择并收起底部操作栏。
+      if (state.selectedIndices && state.selectedIndices.size > 0
+        && !state.pendingMutations.size && !state.isCommentsRendering) {
+        clearSelection();
+        return true;
+      }
       return false;
     }
 
@@ -517,6 +523,136 @@
       performMoveToIndex(targetIndex, { hint });
     }
 
+    // ========================================
+    // 落点描述：所有移动入口共用「字段 + 位次」文案
+    // ========================================
+    function safeCommentIndex(value) {
+      if (typeof normalizeCommentIndex === 'function') return normalizeCommentIndex(value);
+      const parsed = Number.parseInt(value, 10);
+      return Number.isNaN(parsed) || parsed < 0 ? NaN : parsed;
+    }
+
+    function safeCommentPosition(index) {
+      if (typeof getCommentPositionByIndex === 'function') return getCommentPositionByIndex(index);
+      const normalized = safeCommentIndex(index);
+      const comments = Array.isArray(state.comments) ? state.comments : [];
+      return comments.findIndex((comment, pos) => safeCommentIndex(comment && comment.index !== undefined ? comment.index : pos) === normalized);
+    }
+
+    function getFieldDisplayName(field) {
+      const name = String((field && field.name) || '').replace(/[：:]+$/g, '').trim();
+      return name || '摘录';
+    }
+
+    function getFieldHeaderNameMap() {
+      const map = new Map();
+      (Array.isArray(state.fields) ? state.fields : []).forEach((field) => {
+        if (field && typeof field.index === 'number' && field.index >= 0) {
+          map.set(field.index, getFieldDisplayName(field));
+        }
+      });
+      return map;
+    }
+
+    /**
+     * 为列表的每个插入槽（0..list.length）生成落点描述。
+     * 槽 p 位于 list[p-1] 与 list[p] 之间；字段标题评论本身作为分段边界。
+     */
+    function buildSlotDescriptors(list, headerNames = getFieldHeaderNameMap()) {
+      const items = Array.isArray(list) ? list : [];
+      const slots = new Array(items.length + 1);
+      let fieldName = '摘录';
+      let fieldKey = 'field-default';
+      let fieldStart = 0;
+      let segmentStart = 0;
+      const finishSegment = (end) => {
+        const total = end - fieldStart;
+        for (let slot = segmentStart; slot <= end; slot++) {
+          const ordinal = slot - fieldStart + 1;
+          const atStart = slot === fieldStart;
+          const atEnd = slot === end;
+          let label;
+          if (atStart && atEnd) label = `「${fieldName}」（空字段）`;
+          else if (atStart) label = `「${fieldName}」开头`;
+          else if (atEnd) label = `「${fieldName}」末尾`;
+          else label = `「${fieldName}」第 ${ordinal} 位`;
+          slots[slot] = { fieldName, fieldKey, ordinal, total, atStart, atEnd, label };
+        }
+      };
+      items.forEach((comment, position) => {
+        const index = comment ? safeCommentIndex(comment.index) : NaN;
+        if (!headerNames.has(index)) return;
+        finishSegment(position);
+        fieldName = headerNames.get(index);
+        fieldKey = `field-${index}`;
+        fieldStart = position + 1;
+        segmentStart = position + 1;
+      });
+      finishSegment(items.length);
+      return slots;
+    }
+
+    function describeTargetIndex(targetIndex, context) {
+      const comments = Array.isArray(state.comments) ? state.comments : [];
+      const ctx = context || buildMoveSlotContext(state.selectedIndices);
+      const position = targetIndex >= comments.length ? comments.length : safeCommentPosition(targetIndex);
+      const slot = ctx.remainingBefore[position < 0 ? comments.length : position];
+      return ctx.slots[slot] || null;
+    }
+
+    // 落点按「移走选中项之后」的列表计数，提示的位次就是移动完成后的位次。
+    function buildMoveSlotContext(selectedIndices) {
+      const comments = Array.isArray(state.comments) ? state.comments : [];
+      const selected = new Set(selectedIndices || []);
+      const remaining = [];
+      const remainingBefore = new Array(comments.length + 1);
+      comments.forEach((comment, position) => {
+        remainingBefore[position] = remaining.length;
+        if (!selected.has(safeCommentIndex(comment && comment.index))) remaining.push(comment);
+      });
+      remainingBefore[comments.length] = remaining.length;
+      return { remaining, remainingBefore, slots: buildSlotDescriptors(remaining) };
+    }
+
+    function findFieldContainingPosition(position) {
+      const fields = Array.isArray(state.fields) ? state.fields : [];
+      return fields.find((field) => field
+        && typeof field.startIndex === 'number'
+        && position >= field.startIndex
+        && position <= field.endIndex) || null;
+    }
+
+    // 单条评论移到所在字段的顶部或底部（行菜单入口），保留其他选择。
+    function moveSingleCommentToFieldEdge(commentIndex, edge) {
+      const normalizedIndex = normalizeCommentIndex(commentIndex);
+      if (Number.isNaN(normalizedIndex) || !requireNoteId()) return false;
+      const position = getCommentPositionByIndex(normalizedIndex);
+      const field = findFieldContainingPosition(position);
+      if (!field) {
+        showToast('未找到所在字段');
+        return false;
+      }
+      const toBottom = edge === 'bottom';
+      const targetIndex = getCommentIndexAtPosition(
+        toBottom ? field.endIndex + 1 : field.startIndex,
+        { fallbackToAppend: true },
+      );
+      if (state.moveMode) exitMoveMode();
+      const submitted = submitCommentMove([normalizedIndex], targetIndex, { preserveSelection: true });
+      if (!submitted) showToast(toBottom ? '已经在字段底部' : '已经在字段顶部');
+      return !!submitted;
+    }
+
+    // 行菜单「移动到…」：只选中当前评论并打开移动面板。
+    function openMoveDestinationForComment(commentIndex) {
+      const normalizedIndex = normalizeCommentIndex(commentIndex);
+      if (Number.isNaN(normalizedIndex)) return;
+      replaceSelection([normalizedIndex]);
+      state.selectionAnchor = normalizedIndex;
+      updateUI();
+      openCompactToolsPanel('organize');
+    }
+
     function clearInsertPoints() {
       insertPointNodes.forEach((point) => {
         if (point && point.parentNode) {
@@ -636,12 +772,15 @@
       );
     }
 
+    let insertSlotDescriptors = null;
+
     function renderInsertPoints() {
       clearInsertPoints();
 
       const fields = state.fields || parseFieldsFromComments();
       const insertedTargets = new Set();
       const registerInsertPoint = createInsertPointRegistrar(insertedTargets);
+      insertSlotDescriptors = buildMoveSlotContext(state.selectedIndices);
 
       prependGlobalInsertPoints(fields, registerInsertPoint);
 
@@ -650,12 +789,15 @@
         if (!fieldCommentsContainer) return;
         appendFieldInsertPoints(field, fieldCommentsContainer, registerInsertPoint);
       });
+      insertSlotDescriptors = null;
     }
 
     function createInsertPoint(targetIndex, fieldName, position) {
       const insertPoint = document.createElement('div');
       insertPoint.className = 'insert-point show';
       insertPoint.dataset.targetIndex = targetIndex;
+      insertPoint.setAttribute('role', 'button');
+      insertPoint.tabIndex = 0;
 
       if (
         typeof KnowledgeBaseCommentMove !== 'undefined'
@@ -682,13 +824,17 @@
         }
       }
 
-      const positionHint = position ? ` (${position})` : '';
-      const fieldHint = fieldName !== '摘录' ? `「${fieldName}」区${positionHint}` : positionHint;
+      const slot = describeTargetIndex(targetIndex, insertSlotDescriptors);
+      const positionHint = position === '置顶' ? '卡片最前' : '';
+      const slotLabel = positionHint || (slot ? slot.label : `「${fieldName}」`);
+      insertPoint.setAttribute('aria-label', `放到${slotLabel}`);
+      insertPoint.title = `放到${slotLabel}`;
+      const plusIcon = typeof uiIcon === 'function' ? uiIcon('plus', 16) : '+';
 
       insertPoint.innerHTML = `
-        <div class="insert-line">移到这里</div>
-        <div class="insert-context">${escapeHtml(describeCommentLanding(targetIndex))}</div>
-        <div class="field-hint">${escapeHtml(fieldHint)}</div>
+        <span class="insert-plus" aria-hidden="true">${plusIcon}</span>
+        <span class="insert-line">放到这里</span>
+        <span class="field-hint">${escapeHtml(slotLabel)}</span>
       `;
 
       insertPointNodes.push(insertPoint);

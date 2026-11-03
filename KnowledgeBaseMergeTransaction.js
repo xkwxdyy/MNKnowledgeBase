@@ -8,6 +8,8 @@ var KnowledgeBaseMergeTransaction = (() => {
   const normId = value => text(value).toUpperCase();
   const raw = note => Array.from(note && note.comments || []);
   const managed = (Template, note) => Template.getSafeComments(note, true);
+  const ownsExcerpt = comment => text(comment && comment.type) === 'LinkNote';
+  const hasOwnedExcerptComments = note => raw(note).some(ownsExcerpt);
   const fail = message => { throw new Error(message); };
   const canonical = value => {
     if (value === undefined || value === null || String(value) === '[object NSNull]') return '';
@@ -16,7 +18,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     return Object.keys(value).sort().reduce((result, key) => { result[key] = canonical(value[key]); return result; }, {});
   };
   function key(comment, options = {}) {
-    const fields = ['type', 'text', 'markdown', 'paint', 'drawing', 'audio', 'q_htext', 'q_hpic', 'q_hblank', 'html', 'htmlText', 'size', 'tag', 'collapsed'];
+    const fields = ['type', 'text', 'markdown', 'paint', 'drawing', 'audio', 'q_htext', 'q_hpic', 'q_hblank', 'draft', 'html', 'htmlText', 'size', 'tag', 'collapsed'];
     if (!options.ignoreProvenance || text(comment && comment.type) === 'LinkNote') fields.push('noteid', 'noteId');
     if (!options.ignoreIdentity) fields.push('commentId');
     return JSON.stringify(fields.map(field => canonical(comment && comment[field])));
@@ -26,6 +28,46 @@ var KnowledgeBaseMergeTransaction = (() => {
   function nativeNote(noteId) {
     if (typeof MNUtil === 'undefined' || typeof MNUtil.getNoteById !== 'function') fail('无法核验原生卡片状态，合并未执行');
     return MNUtil.getNoteById(noteId, false);
+  }
+  function excerptGeometry(value, fields) {
+    if (!value || text(value) === '') return '';
+    if (typeof value === 'object' && fields.some(field => value[field] !== undefined)) {
+      return fields.map(field => canonical(value[field]));
+    }
+    let serialized = value;
+    if (typeof value !== 'string') {
+      if (typeof MNUtil !== 'undefined' && typeof MNUtil.NSValue2String === 'function') serialized = MNUtil.NSValue2String(value);
+      else if (typeof Database !== 'undefined' && typeof Database.transArrayToJSCompatible === 'function') serialized = Database.transArrayToJSCompatible([value])[0];
+    }
+    const numbers = typeof serialized === 'string' && serialized.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi);
+    if (!numbers || numbers.length !== fields.length) fail('无法读取原生摘录定位坐标，合并未执行');
+    return numbers.map(value => String(Number(value)));
+  }
+  function excerptPictureSnapshot(picture) {
+    if (!picture || text(picture) === '') return '';
+    const result = canonical(picture);
+    // MNNote.excerptPic writes derived size/selList caches when read.
+    delete result.size; delete result.selList;
+    result.selLst = Array.from(picture.selLst || []).map(selection => ({
+      ...canonical(selection),
+      rect: excerptGeometry(selection.rect, ['x', 'y', 'width', 'height']),
+      imgRect: excerptGeometry(selection.imgRect, ['x', 'y', 'width', 'height']),
+    }));
+    return result;
+  }
+  function primaryExcerptSnapshot(note) {
+    if (!text(note && note.excerptText).trim() && !text(note && note.excerptPic)) return null;
+    return JSON.stringify(canonical([excerptPictureSnapshot(note.excerptPic),
+      ...['excerptText', 'excerptTextMarkdown', 'textFirst', 'docMd5', 'startPage', 'endPage'].map(field => note[field])]));
+  }
+  function assertPrimaryExcerpt(sourceId, expected) {
+    if (expected === null) return;
+    const source = nativeNote(sourceId);
+    if (!source || primaryExcerptSnapshot(source) !== expected) {
+      const error = new Error('来源主摘录底层卡片丢失，或主摘录及文档关联发生变化，请执行原生撤销');
+      error.mergeRequiresUndo = true;
+      throw error;
+    }
   }
   function unwrap(noteId) { return MNNote.new(noteId, false); }
   function rawIndices(Template, note, index) {
@@ -57,8 +99,9 @@ var KnowledgeBaseMergeTransaction = (() => {
       if (normId(id(child.parentNote)) !== normId(noteId)) fail(`子卡片原生父关系无法核验：${childId}`);
     }
   }
-  function guardRelation(target, source) {
+  function guardRelation(target, source, Template) {
     if (!id(target) || !id(source) || normId(id(target)) === normId(id(source))) fail('合并需要不同的来源卡片与目标卡片');
+    if (Template && typeof Template.assertKnowledgeMergeRelation === 'function') Template.assertKnowledgeMergeRelation(target, source);
     const visited = new Set();
     let current = target;
     while (current) {
@@ -105,16 +148,16 @@ var KnowledgeBaseMergeTransaction = (() => {
       }
       return { noteId: id(note), parentNoteId: id(note.parentNote), title: text(note.noteTitle),
         comments: raw(note).map(comment => key(comment)), tags: Array.from(note.tags || []).map(text),
-        excerptText: text(note.excerptText), excerptPic: canonical(note.excerptPic),
+        excerptText: text(note.excerptText), excerptPic: excerptPictureSnapshot(note.excerptPic), primaryExcerpt: primaryExcerptSnapshot(note),
         groupNoteId: text(note.groupNoteId), originNoteId: text(note.originNoteId),
         children: children.map(child => visit(id(child))) };
     };
     return JSON.stringify(visit(noteId));
   }
   function prepareBeforeUndoGroup(Template, target, source, options = {}) {
-    guardRelation(target, source);
+    guardRelation(target, source, Template);
     const intermediate = !!(Template.isIntermediateKnowledge && Template.isIntermediateKnowledge(source));
-    if (!intermediate && !Array.from(source.childNotes || []).length && !resolvePinMigrationAPI()) return null;
+    if (!intermediate && !Array.from(source.childNotes || []).length && !hasOwnedExcerptComments(source) && !resolvePinMigrationAPI()) return null;
     resolvePinMigrationAPI();
     if (text(source.groupNoteId) && normId(source.groupNoteId) !== normId(id(source))) fail('来源卡片已作为其他卡片的摘录保留，不能再次合并该来源');
     const sourceSnapshot = snapshotTree(id(source));
@@ -186,7 +229,7 @@ var KnowledgeBaseMergeTransaction = (() => {
       if (!assignments.has(index)) fail('存在无法映射的评论，合并未执行');
       const destination = assignments.get(index);
       if (destination === null) {
-        if (text(comment.type) === 'LinkNote' && (comment.q_htext || comment.q_hpic || comment.q_hblank)) fail('待跳过的原生摘录链接可能拥有底层卡片，不能安全删除，合并未执行');
+        if (ownsExcerpt(comment)) fail('待跳过的原生摘录链接可能拥有底层卡片，不能安全删除，合并未执行');
         destinations.push(null); return;
       }
       if (!['摘录', '摘录区'].includes(destination) && !targetNames.has(destination)) fail(`目标卡片缺少字段“${destination}”，合并未执行`);
@@ -332,13 +375,20 @@ var KnowledgeBaseMergeTransaction = (() => {
   }
   function appendAndArrange(target, source, plan, original, state, toBottom) {
     const sourceCommentKeys = raw(source).map(contentKey);
-    const sourceHasExcerpt = text(source.excerptText).trim() || (source.excerptPic && text(source.excerptPic));
+    const sourceHasExcerpt = state.sourceExcerpt !== null;
     const before = raw(target);
     if (!sameKeys(before, original.map(token => token.key))) fail('目标评论在合并前已发生变化');
     let mergeError;
     state.nativeMergeAttempted = true;
     try { target.merge(source); } catch (error) { mergeError = error; }
-    if (!mergeError && nativeNote(id(source)) && source.parentNote) source.removeFromParent();
+    if (!mergeError) {
+      assertPrimaryExcerpt(id(source), state.sourceExcerpt);
+      const freshSource = nativeNote(id(source));
+      if (freshSource && freshSource.parentNote && sourceIsRetired(id(source), id(target),
+        text(target.notebookId || (target.note && target.note.notebookId) || (typeof MNUtil !== 'undefined' && MNUtil.currentNotebookId)))) {
+        MNNote.new(freshSource, false).removeFromParent();
+      }
+    }
     const after = raw(target);
     if (!sameKeys(after.slice(0, before.length), original.map(token => token.key))) fail('原生合并修改了目标原内容');
     state.tokens = original.concat(after.slice(before.length).map((comment, index) => ({ kind: 'new', key: key(comment), serial: index })));
@@ -355,7 +405,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     for (let index = state.tokens.length - 1; index >= before.length; index--) {
       if (state.tokens[index].destination !== null) continue;
       const comment = raw(target)[index];
-      if (text(comment.type) === 'LinkNote' && (comment.q_htext || comment.q_hpic || comment.q_hblank)) fail('新增摘录链接可能拥有底层卡片，不能安全删除');
+      if (ownsExcerpt(comment)) fail('新增摘录链接可能拥有底层卡片，不能安全删除');
       const expected = state.tokens.slice(); expected.splice(index, 1);
       target.removeCommentByIndex(index);
       if (!sameKeys(raw(target), expected.map(token => token.key))) fail('新增字段内容移除结果无法核验');
@@ -377,7 +427,8 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!result || result.success !== true) fail(`卡片索引保存失败：${result && result.error || id(note)}`);
     return result;
   }
-  function sourceIsRetired(sourceId, targetId, topicId) {
+  function sourceIsRetired(sourceId, targetId, topicId, sourceExcerpt = null) {
+    assertPrimaryExcerpt(sourceId, sourceExcerpt);
     const source = nativeNote(sourceId);
     if (!source) return true; // Native merge consumes plain notes without a main excerpt.
     if (normId(id(source)) !== normId(sourceId)) fail('来源卡片原生身份无法核验');
@@ -387,7 +438,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     }
     return false;
   }
-  function makeReceipt(Template, sourceId, targetId, migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot) {
+  function makeReceipt(Template, sourceId, targetId, migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot, sourceExcerpt) {
     return {
       sourceNoteId: sourceId, targetNoteId: targetId, pinMigration: migration,
       isSourceActive() {
@@ -413,10 +464,10 @@ var KnowledgeBaseMergeTransaction = (() => {
     };
   }
   function run(Template, target, source, options = {}, legacyCallback) {
-    guardRelation(target, source);
+    guardRelation(target, source, Template);
     const intermediate = !!(Template.isIntermediateKnowledge && Template.isIntermediateKnowledge(source));
     const pinnerPresent = !!resolvePinMigrationAPI();
-    if (!options._preparedMerge && !intermediate && !Array.from(source.childNotes || []).length && !pinnerPresent && typeof legacyCallback === 'function') {
+    if (!options._preparedMerge && !intermediate && !Array.from(source.childNotes || []).length && !hasOwnedExcerptComments(source) && !pinnerPresent && typeof legacyCallback === 'function') {
       return legacyCallback(target, source, options);
     }
     checkedNativeNote(id(source)); checkedNativeNote(id(target));
@@ -437,7 +488,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const targetChildren = Array.from(target.childNotes || []).map(id);
     const mergedChildren = targetChildren.filter(childId => normId(childId) !== normId(id(source))).concat(sourceChildren.map(id));
     const incoming = incomingPlan(Template, source, target);
-    const state = { tokens: null, nativeMergeAttempted: false };
+    const state = { tokens: null, nativeMergeAttempted: false, sourceExcerpt: primaryExcerptSnapshot(checkedNativeNote(id(source))) };
     const warnings = [];
     let pinAttempted = false, childrenAttempted = false, failure = null, indexResult;
     try {
@@ -473,7 +524,10 @@ var KnowledgeBaseMergeTransaction = (() => {
         change.applied = true;
       }
       checkedPin(migration, 'verify');
-      assertNativeChildren(id(target), mergedChildren);
+      // A direct-child source may remain until the surrounding native undo group commits.
+      const currentSource = nativeNote(id(source));
+      const sourceStillChild = currentSource && normId(id(currentSource.parentNote)) === normId(id(target));
+      assertNativeChildren(id(target), sourceStillChild ? targetChildren.concat(sourceChildren.map(id)) : mergedChildren);
       indexResult = checkedIndex(Template, target, { staleIds: [id(source)] });
       const indexedIncomingIds = new Set([id(target), id(source)]);
       for (const change of incoming) {
@@ -513,12 +567,12 @@ var KnowledgeBaseMergeTransaction = (() => {
     const topicId = text(target.notebookId || (target.note && target.note.notebookId) || (typeof MNUtil !== 'undefined' && MNUtil.currentNotebookId));
     const changedIncomingIds = Array.from(new Set(incoming.filter(change => change.applied || change.afterKey).map(change => id(change.note))))
       .filter(noteId => noteId !== id(source) && noteId !== id(target));
-    const receipt = makeReceipt(Template, id(source), id(target), migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot);
+    const receipt = makeReceipt(Template, id(source), id(target), migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot, state.sourceExcerpt);
     const result = { success: false, committed: true, requiresUndo: !!failure, preparedBeforeUndoGroup: !!prepared,
       pendingVerification: true, sourceRemovalUnverified: true, sourceRetirementUnverified: true,
       postcommitStructureUnverified: true, sourceNoteId: id(source), targetNoteId: id(target), warnings, _undoReceipt: receipt,
       error: failure ? `原生合并后处理失败，请执行原生撤销并核验卡片及 Pin：${failure.message || failure}` : '原生合并已提交，需在撤销分组结束后核验来源摘录归属' };
-    pendingRemovals.set(result, { receipt, topicId, targetChildren: mergedChildren, failure });
+    pendingRemovals.set(result, { receipt, topicId, targetChildren: mergedChildren, sourceExcerpt: state.sourceExcerpt, failure });
     if ((migration || typeof receipt.onStateReconciled === 'function') && !receipts.includes(receipt)) receipts.push(receipt);
     return result;
   }
@@ -529,10 +583,16 @@ var KnowledgeBaseMergeTransaction = (() => {
     const pending = pendingRemovals.get(result);
     if (!pending) fail('合并归属核验记录不可用，请检查原生卡片状态');
     try {
-      if (!sourceIsRetired(result.sourceNoteId, result.targetNoteId, pending.topicId)) {
+      if (!sourceIsRetired(result.sourceNoteId, result.targetNoteId, pending.topicId, pending.sourceExcerpt)) {
         result.sourceRemovalUnverified = result.sourceRetirementUnverified = true;
         if (!result.requiresUndo) result.error = '来源摘录归属尚未核验，请在撤销分组结束后重试核验；子树和 Pin 保持指向目标卡片';
         return result;
+      }
+      const retiredSource = nativeNote(result.sourceNoteId);
+      if (retiredSource && retiredSource.parentNote) {
+        const error = new Error('原生合并后来源仍保留原父关系，请执行原生撤销并核验卡片');
+        error.mergeRequiresUndo = true;
+        throw error;
       }
       result.sourceRemovalUnverified = result.sourceRetirementUnverified = false;
       // Failed post-merge work still needs native undo; registering this receipt only
@@ -548,6 +608,14 @@ var KnowledgeBaseMergeTransaction = (() => {
       result.postcommitStructureUnverified = false;
       checkedPin(pending.receipt.pinMigration, 'verify');
     } catch (error) {
+      if (error.mergeRequiresUndo) {
+        result.success = false;
+        result.requiresUndo = true;
+        result.pendingVerification = false;
+        result.error = error.message;
+        pendingRemovals.delete(result);
+        return result;
+      }
       if (!result.requiresUndo) result.error = `合并归属尚未核验，请稍后重试核验：${error.message || error}；子树和 Pin 不自动迁回来源卡片`;
       return result;
     }
@@ -563,6 +631,8 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!receipts.includes(receipt)) receipts.push(receipt);
     return receipt;
   }
-  return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt, getUndoReceipts: () => receipts.slice(), forgetUndoReceipt: receipt => { const index = receipts.indexOf(receipt); if (index >= 0) receipts.splice(index, 1); } };
+  return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt,
+    captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt,
+    getUndoReceipts: () => receipts.slice(), forgetUndoReceipt: receipt => { const index = receipts.indexOf(receipt); if (index >= 0) receipts.splice(index, 1); } };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseMergeTransaction;

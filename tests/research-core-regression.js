@@ -432,7 +432,8 @@ async function tests() {
   // Exercise AddTemplate sibling creation and createTemplateChain against an OCR-only definition.
   {
     const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
-    const addStart = source.indexOf('static async addTemplate(note, focusLastNote = true)')
+    const addStart = source.indexOf('static async addTemplate(note,')
+    assert(addStart >= 0, 'production AddTemplate must be extracted')
     const addBody = source.slice(addStart, source.indexOf('\n  static getTemplateChainBaseTitle(', addStart))
     const chainStart = source.indexOf('static createTemplateChain(note, options = {})')
     const chainBody = source.slice(chainStart, source.indexOf('\n  static focusCreatedTemplateNote(', chainStart))

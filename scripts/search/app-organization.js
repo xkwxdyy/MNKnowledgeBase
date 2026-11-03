@@ -4,7 +4,7 @@
   const Core = window.KnowledgeBaseOrganization;
   if (!Core) return;
   const payloads = new Map(), pending = new Map();
-  let source = null, epoch = 0, busy = false, editor = null, lastTarget = null;
+  let source = null, epoch = 0, busy = false, editor = null, lastTarget = null, executionRequestId = null;
   const $ = id => document.getElementById(id);
   const panel = $('organizationPanel'), status = $('organizationStatus');
   function el(tag, text, className) {
@@ -21,19 +21,29 @@
     const requestId = 'organization-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     payloads.set(requestId, { ...payload, requestId });
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(requestId); payloads.delete(requestId); reject(new Error('整理请求超时；执行结果未知时请先刷新核对，勿重复提交')); }, 90000);
+      const timer = setTimeout(() => {
+        pending.delete(requestId); payloads.delete(requestId);
+        const error = new Error('整理请求超时；执行结果未知时请先刷新核对，勿重复提交');
+        error.resultUnknown = true; reject(error);
+      }, 90000);
       pending.set(requestId, { resolve, reject, timer, action });
+      if (action === 'organizationExecute') executionRequestId = requestId;
       if (!postToAddon(action, { requestId })) { clearTimeout(timer); pending.delete(requestId); payloads.delete(requestId); reject(new Error('无法连接 MarginNote')); }
     });
   }
   function base() { return { sourceId: source.id, sourceRevision: source.revision }; }
   function modelChoice() { return { modelSource: state.aiCardSearch.selectedSource, model: state.aiCardSearch.selectedModel }; }
   async function readSource() {
+    if (busy || window.__MNKBOrganizationMutationPending || (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending())) {
+      throw new Error('已有卡片修改结果尚未确认，请先核对执行结果');
+    }
     const current = ++epoch;
     const result = await request('organizationContext');
     if (current !== epoch) throw new Error('整理来源请求已失效');
     source = result.source;
-    $('organizationSource').textContent = '待整理 B：' + (source.title || '无标题') + ' · ' + (source.type || '类型待确认');
+    const sourceNode = $('organizationSource');
+    sourceNode.textContent = '待整理 B：' + (source.title || '无标题') + ' · ' + (source.type || '类型待确认');
+    sourceNode.classList.add('is-loaded');
     status.textContent = '先查找等价卡片；没有合适结果时查找上级归类。';
     updateSelection(); return source;
   }
@@ -67,6 +77,12 @@
     $('organizationMove').disabled = busy || !selected || selected.type !== '归类';
     $('organizationProof').hidden = !selected || !['命题', '例子', '反例', '思想方法'].includes(selected.type);
     $('organizationProof').disabled = busy;
+    const candidateList = $('organizationCandidates');
+    if (candidateList) {
+      candidateList.querySelectorAll('.organization-candidate').forEach(node => {
+        node.classList.toggle('is-selected', Boolean(state.selectedCardId && node.dataset.cardId === String(state.selectedCardId)));
+      });
+    }
   }
   function localCandidates(stage) {
     const query = [source.title, source.excerpt].filter(Boolean).join(' ').slice(0, 500);
@@ -126,8 +142,14 @@
         state.selectedCardId = card.id; setSelectedCardElement(getRenderedCardElementById(card.id));
         updateSelectionInfo(); updateActionButtonsState(); openSidebar();
       });
+      const relationKey = row.relation || 'uncertain';
       item.classList.add('organization-candidate');
-      item.append(el('span', labels[row.relation], 'organization-relation'), el('strong', card.title || '无标题'), el('small', row.reason));
+      item.dataset.cardId = String(card.id);
+      item.dataset.relation = relationKey;
+      item.classList.toggle('is-selected', Boolean(state.selectedCardId && String(state.selectedCardId) === String(card.id)));
+      const badge = el('span', labels[relationKey] || labels.uncertain, 'organization-relation');
+      badge.dataset.relation = relationKey;
+      item.append(badge, el('strong', card.title || '无标题'), el('small', row.reason));
       list.append(item);
     });
   }
@@ -229,18 +251,25 @@
     if (result.plan.deletedIds.length) body.append(el('p', '内容和子树迁移完成后移除来源：' + result.plan.deletedIds.map(title).join('；'), 'organization-removal'));
     body.append(el('p', '本次操作使用同一撤销分组。执行失败时停止后续操作，并提示撤销；不自动重试。'));
     const execute = button('确认执行', async () => {
+      if (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending()) throw new Error('已有卡片修改请求尚未完成，请先核对执行结果');
+      window.__MNKBOrganizationMutationPending = true;
       busy = true; execute.disabled = true; back.disabled = true; updateSelection();
       try {
         const done = await request('organizationExecute', { ...base(), targetId: active.model.targetId,
           previewToken: active.previewToken, executionId: active.executionId });
         if (done.requiresUndo) throw new Error(done.error);
         closeDialog(); editor = null; source = null;
-        $('organizationSource').textContent = '整理完成；下次操作将重新读取脑图选卡。';
+        const sourceNode = $('organizationSource');
+        sourceNode.textContent = '整理完成；下次操作将重新读取脑图选卡。';
+        sourceNode.classList.remove('is-loaded');
         $('organizationCandidates').replaceChildren();
         status.textContent = done.indexWarning || '整理完成。';
         const locate = button('⌖', () => postToAddon('focusCardInMindMap', { noteId: done.targetId }), '定位处理后的卡片');
         status.append(' ', locate);
-      } catch (error) { body.append(el('p', error.message, 'organization-removal'), button('关闭预览', cancel)); status.textContent = error.message; }
+      } catch (error) {
+        if (!error.resultUnknown) { window.__MNKBOrganizationMutationPending = false; executionRequestId = null; }
+        body.append(el('p', error.message, 'organization-removal'), button('关闭预览', cancel)); status.textContent = error.message;
+      }
       finally { busy = false; updateSelection(); }
     });
     const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
@@ -248,9 +277,14 @@
   }
   window.MNKBOrganizationUI = {
     takePayload(id) { const payload = payloads.get(id); payloads.delete(id); return payload ? JSON.stringify(payload) : ''; },
-    complete(result) { const waiter = pending.get(result.requestId); if (!waiter) return false;
+    complete(result) {
+      const resultUnknown = result.requiresUndo === true || result.uncertain === true;
+      if (executionRequestId === result.requestId && !resultUnknown) { executionRequestId = null; window.__MNKBOrganizationMutationPending = false; }
+      const waiter = pending.get(result.requestId); if (!waiter) return false;
       clearTimeout(waiter.timer); pending.delete(result.requestId);
-      if (result.success === false) waiter.reject(new Error(result.error || '整理操作未完成')); else waiter.resolve(result); return true; },
+      if (result.success === false || resultUnknown) {
+        const error = new Error(result.error || '整理操作未完成'); error.resultUnknown = resultUnknown; waiter.reject(error);
+      } else waiter.resolve(result); return true; },
     updateSelection, readSource, find, start, cancel, cancelSearch,
   };
   $('organizationReadSource').addEventListener('click', () => readSource().catch(fail));

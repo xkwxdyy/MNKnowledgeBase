@@ -4,6 +4,27 @@
   const Core = root.KnowledgeBaseOrganization;
   const sessions = new WeakMap();
   const string = value => String(value == null ? '' : value);
+  const identity = value => {
+    const result = value ? string(value).trim() : '';
+    return ['', 'null', '<null>', 'NSNull', '[object NSNull]'].includes(result) ? '' : result.toUpperCase();
+  };
+  const ownsExcerpt = comment => comment && comment.type === 'LinkNote';
+  const needsNativeMerge = n => KnowledgeBaseTemplate.noteHasExtractableExcerpt(n) || KnowledgeBaseTemplate.getSafeComments(n, false).some(ownsExcerpt);
+  function assertEditable(n) {
+    const noteId = identity(n.noteId), notebookId = identity(n.notebookId);
+    if (!notebookId) throw new Error('卡片学习集身份无法核验，未执行整理');
+    const groupId = identity(n.groupNoteId);
+    const realGroupId = typeof n.realGroupNoteIdForTopicId === 'function' ? identity(n.realGroupNoteIdForTopicId(n.notebookId)) : '';
+    if ((groupId && groupId !== noteId) || (realGroupId && realGroupId !== noteId)) {
+      throw new Error('该摘录已属于其他卡片，请选择完整卡片后重新审阅');
+    }
+  }
+  function assertSameNotebook(source, target) {
+    assertEditable(source); assertEditable(target);
+    if (identity(source.notebookId) !== identity(target.notebookId)) throw new Error('来源和目标不在同一学习集，未执行整理');
+    const currentNotebook = identity(MNUtil.currentNotebookId);
+    if (currentNotebook && identity(source.notebookId) !== currentNotebook) throw new Error('学习集已切换，请重新读取整理来源');
+  }
   function hash(value) {
     const text = JSON.stringify(value); let h = 2166136261;
     for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
@@ -31,8 +52,14 @@
     const values = comments.map(c => {
       try { return JSON.parse(JSON.stringify(c)); } catch (_) { return string(c); }
     });
-    return hash([n.noteId, n.title || n.noteTitle, n.colorIndex, n.parentNote && n.parentNote.noteId,
-      n.indexInBrotherNotes, n.excerptText, n.excerptPic, n.docMd5, n.startPage,
+    const snapshot = typeof KnowledgeBaseMergeTransaction !== 'undefined' && KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot;
+    const excerpt = typeof snapshot === 'function' ? snapshot(MNUtil.getNoteById(string(n.noteId), false)) : [n.excerptText, n.excerptPic];
+    const backings = typeof snapshot === 'function' ? comments.filter(ownsExcerpt).map(comment => {
+      const id = string(comment.noteid || comment.noteId), backing = MNUtil.getNoteById(id, false);
+      return [id, backing ? [identity(backing.groupNoteId), snapshot(backing)] : 'missing'];
+    }) : [];
+    return hash([n.noteId, identity(n.notebookId), identity(n.groupNoteId), n.title || n.noteTitle, n.colorIndex, n.parentNote && n.parentNote.noteId,
+      n.indexInBrotherNotes, excerpt, backings, n.docMd5, n.startPage, n.endPage,
       instance && typeof instance.getCommentRevisionForManager === 'function' ? instance.getCommentRevisionForManager(n) : '',
       values, children(n).map(c => string(c.noteId))]);
   }
@@ -52,17 +79,19 @@
       + (n.excerptText || n.excerptPic ? 1 : 0);
     if (excerptCount) fields.unshift({ name: '摘录', count: excerptCount });
     const comments = KnowledgeBaseTemplate.getSafeComments(n, true);
-    return { id: string(n.noteId), title: string(n.noteTitle || n.title), type: type(n), color: n.colorIndex,
+    return { id: string(n.noteId), notebookId: identity(n.notebookId), groupNoteId: identity(n.groupNoteId), title: string(n.noteTitle || n.title), type: type(n), color: n.colorIndex,
       parentId: string(n.parentNote && n.parentNote.noteId), path: path || knowledgePath(n), revision: revision(n),
       children: children(n).map(c => string(c.noteId)), fields,
       excerpt: string(n.excerptText).slice(0, 2400),
       content: comments.map(c => KnowledgeBaseTemplate.getSafeCommentText(c)).filter(Boolean).join('\n').slice(0, 6000),
-      legacy: KnowledgeBaseTemplate.isOldTemplateCard(n) ? KnowledgeBaseTemplate.previewOldTemplateCard(n) : null };
+      nativeMerge: needsNativeMerge(n),
+      legacy: !needsNativeMerge(n) && KnowledgeBaseTemplate.isOldTemplateCard(n) ? KnowledgeBaseTemplate.previewOldTemplateCard(n) : null };
   }
   function tree(rootNote, excludedId) {
     const result = [], seen = new Set();
     const visit = (n, path) => {
       if (string(n.noteId) === excludedId) return;
+      assertSameNotebook(rootNote, n);
       if (seen.has(string(n.noteId))) throw new Error('子树存在循环或重复归属，未执行整理');
       if (seen.size >= 5000) throw new Error('子树过大，请先选择较小的整理范围');
       seen.add(string(n.noteId));
@@ -75,8 +104,10 @@
     visit(rootNote, rootNote.parentNote ? knowledgePath(rootNote.parentNote) : ''); return result;
   }
   function context(controller) {
+    if (controller._searchMutationInFlight) throw new Error('已有卡片修改正在执行，不能变更整理来源');
     const selected = MNNote.getFocusNote();
     const source = selected && selected.noteId ? selected : note(controller.searchFocusNoteId);
+    assertSameNotebook(source, source);
     const result = describe(source);
     controller.searchFocusNoteId = result.id;
     session(controller).generation++;
@@ -87,6 +118,7 @@
     const saved = session(controller).source;
     if (!saved || payload.sourceId !== saved.id || payload.sourceRevision !== saved.revision) throw new Error('整理来源已变化，请重新读取脑图选卡');
     const current = note(saved.id);
+    assertSameNotebook(current, current);
     if (revision(current) !== saved.revision) throw new Error('来源卡片已变化，请重新读取');
     const focused = MNNote.getFocusNote();
     if (focused && focused.noteId && string(focused.noteId) !== saved.id) throw new Error('脑图选卡已变化，请重新读取整理来源');
@@ -94,6 +126,7 @@
   }
   function model(controller, payload) {
     const source = verifySource(controller, payload), target = note(payload.targetId);
+    assertSameNotebook(source, target);
     const sourceNodes = tree(source), targetNodes = tree(target, source.noteId);
     const result = { sourceId: string(source.noteId), targetId: string(target.noteId), sourceNodes, targetNodes };
     result.revision = hash([sourceNodes.map(n => [n.id, n.revision]), targetNodes.map(n => [n.id, n.revision])]);
@@ -118,7 +151,7 @@
     relink(child);
   }
   function contentSignature(comment) {
-    const fields = ['type', 'text', 'markdown', 'paint', 'drawing', 'audio', 'q_htext', 'q_hpic', 'q_hblank', 'html', 'htmlText'];
+    const fields = ['type', 'text', 'markdown', 'paint', 'drawing', 'audio', 'q_htext', 'q_hpic', 'q_hblank', 'html', 'htmlText', 'size', 'tag', 'collapsed', 'draft'];
     if (comment.type === 'LinkNote') fields.push('noteid', 'noteId');
     const normalize = value => {
       if (value == null) return '';
@@ -138,13 +171,28 @@
     });
     if ([...expected.values()].some(count => count > 0)) throw new Error('目标内容迁移校验失败，未移除原内容');
   }
-  function mergeContents(source, target, intent, changed, intermediate = false, beforeRetire = null) {
+  function extractVerified(source, indices) {
+    const T = KnowledgeBaseTemplate;
+    const rawIndices = T.getRawCommentIndicesForManagerIndices(source, indices);
+    if (rawIndices.length !== indices.length) throw new Error('评论位置无法唯一确认，未移除原内容');
+    const original = T.getSafeComments(source, false);
+    const expected = rawIndices.slice().sort((a, b) => a - b).map(index => contentSignature(original[index]));
+    const extracted = T.extractComments(source, indices, { createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false });
+    const actual = T.getSafeComments(extracted, false).map(contentSignature);
+    if (actual.length !== expected.length || expected.some((value, index) => value !== actual[index])) {
+      throw new Error('评论副本不完整或内容不一致，未移除原内容');
+    }
+    return extracted;
+  }
+  function mergeContents(source, target, intent, changed, intermediate = false, beforeRetire = null, structuralContext = null) {
     const T = KnowledgeBaseTemplate;
     const targetType = type(target), sourceType = type(source);
     const excerptField = intent === 'proof' ? T.resolveFieldName('证明', targetType) : '摘录';
     // Transfer complete native comments. Neither AI nor string reconstruction writes content.
     const parsed = T.parseNoteComments(source), all = T.getSafeComments(source, true);
     const fields = parsed.htmlCommentsObjArr || [];
+    const structure = structuralContext || { parentId: source.parentNote && source.parentNote.noteId, children: children(source).map(n => n.noteId) };
+    const structuralChildren = new Set((structure.children || []).map(identity));
     const groups = fields.map(f => ({ name: T.normalizeFieldName(f.text), indices: f.includingFieldBlockIndexArr.slice(), body: f.excludingFieldBlockIndexArr.slice() }));
     const start = fields.length ? fields[0].index : all.length;
     if (start) {
@@ -165,9 +213,12 @@
       const structural = ['所属', '包含'].includes(group.name);
       if (structural) {
         // Keep non-link annotations from structural fields in an explicit archive child.
-        const meaningful = group.body.filter(i => !T.getStandaloneNoteLinkInfoFromComment(all[i]));
+        const meaningful = group.body.filter(i => {
+          const link = T.getStandaloneNoteLinkInfoFromComment(all[i]);
+          return !link || (group.name === '所属' ? identity(link.noteId) !== identity(structure.parentId) : !structuralChildren.has(identity(link.noteId)));
+        });
         if (meaningful.length) {
-          const archive = T.extractComments(source, meaningful, { createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false });
+          const archive = extractVerified(source, meaningful);
           archive.title = '历史内容：' + group.name;
           move(archive, target, changed);
           if (changed) changed.add(string(archive.noteId));
@@ -176,14 +227,14 @@
         const field = group.name === '摘录' ? excerptField : T.resolveFieldName(group.name, targetType);
         const existing = T.findFieldObjectByNormalizedName(target, field);
         const copyIndices = (field === '摘录' || existing) ? group.body : group.indices;
-        const extracted = T.extractComments(source, copyIndices, { createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false });
+        const extracted = extractVerified(source, copyIndices);
         appendVerified(extracted, target);
         if (field === '摘录' || existing) T.autoMoveNewContentToField(target, field, true, false, false);
       } else if (!structural && group.indices.length) {
         // Unknown HTML can itself hold valuable content even without following comments.
         const comment = all[group.indices[0]];
         if (!T.legacyFieldName(comment)) {
-          const extracted = T.extractComments(source, group.indices, { createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false });
+          const extracted = extractVerified(source, group.indices);
           appendVerified(extracted, target);
         }
       }
@@ -194,8 +245,158 @@
     // Native merge retires the logical source and retains any native backing excerpt
     // and host-managed references; direct delete would lose primary excerpts.
     source.title = '';
+    const receipt = captureMergeReceipt(source, target);
     if (beforeRetire) beforeRetire();
     source.mergeInto(target);
+    return receipt;
+  }
+  function nativeRetired(source, targetId) {
+    if (!source) return true;
+    if (identity(source.groupNoteId) === identity(targetId)) return true;
+    return typeof source.realGroupNoteIdForTopicId === 'function'
+      && identity(source.realGroupNoteIdForTopicId(source.notebookId)) === identity(targetId);
+  }
+  function assertNativeMergeAvailable(source, target) {
+    const api = KnowledgeBaseMergeTransaction;
+    if (typeof target.merge !== 'function' || typeof target.sortCommentsByNewIndices !== 'function'
+      || typeof target.removeCommentByIndex !== 'function' || typeof source.removeFromParent !== 'function'
+      || typeof api.captureNativeExcerptSnapshot !== 'function' || typeof api.assertNativeExcerptSnapshot !== 'function') {
+      throw new Error('宿主缺少保留原生摘录的安全合并接口');
+    }
+    api.captureNativeExcerptSnapshot(MNUtil.getNoteById(string(source.noteId), false));
+    api.captureNativeExcerptSnapshot(MNUtil.getNoteById(string(target.noteId), false));
+    [...KnowledgeBaseTemplate.getSafeComments(source, false), ...KnowledgeBaseTemplate.getSafeComments(target, false)].filter(ownsExcerpt).forEach(comment => {
+      const backing = MNUtil.getNoteById(string(comment.noteid || comment.noteId), false);
+      if (!backing) throw new Error('原生摘录底层卡片无法核验，未执行合并');
+      api.captureNativeExcerptSnapshot(backing);
+    });
+  }
+  function captureMergeReceipt(source, target) {
+    const T = KnowledgeBaseTemplate, api = KnowledgeBaseMergeTransaction;
+    const sourceId = string(source.noteId), targetId = string(target.noteId), retainedTree = [];
+    const seen = new Set();
+    const visit = current => {
+      const id = string(current.noteId);
+      if (id === sourceId) return;
+      if (seen.has(id) || seen.size >= 5000) throw new Error('目标子树无法完整核验，未执行合并');
+      seen.add(id);
+      const kept = children(current).filter(child => string(child.noteId) !== sourceId);
+      retainedTree.push({ id, children: kept.map(child => string(child.noteId)) }); kept.forEach(visit);
+    };
+    visit(target);
+    const owned = [...T.getSafeComments(source, false), ...T.getSafeComments(target, false)].filter(ownsExcerpt).map(comment => {
+      const noteId = string(comment.noteid || comment.noteId), backing = MNUtil.getNoteById(noteId, false);
+      if (!backing) throw new Error('原生摘录底层卡片无法核验，未执行合并');
+      return { noteId, snapshot: api.captureNativeExcerptSnapshot(backing) };
+    });
+    return { sourceId, targetId, retainedTree, owned,
+      sourceExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(sourceId, false)),
+      targetExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(targetId, false)) };
+  }
+  function mergeNativeContents(source, target, intent, intermediate, structure, beforeRetire) {
+    const T = KnowledgeBaseTemplate, api = KnowledgeBaseMergeTransaction;
+    assertNativeMergeAvailable(source, target);
+    const receipt = captureMergeReceipt(source, target), { sourceId, targetId, sourceExcerpt, targetExcerpt } = receipt;
+    const originalSource = Array.from(T.getSafeComments(source, false)), sourceKeys = originalSource.map(contentSignature);
+    const sourceFields = T.parseNoteComments(source).htmlCommentsObjArr || [];
+    const targetFields = (T.parseNoteComments(target).htmlCommentsObjArr || []).map(field => {
+      const indices = T.getRawCommentIndicesForManagerIndices(target, [field.index]);
+      if (indices.length !== 1) throw new Error('目标字段位置无法核验，未执行原生合并');
+      return { name: T.normalizeFieldName(field.text), index: indices[0] };
+    });
+    const excerptField = intent === 'proof' ? T.resolveFieldName('证明', type(target)) : '摘录';
+    const destinations = originalSource.map(() => excerptField);
+    const rawIndex = index => {
+      const values = T.getRawCommentIndicesForManagerIndices(source, [index]);
+      if (values.length !== 1) throw new Error('评论位置无法唯一确认，未执行原生合并');
+      return values[0];
+    };
+    const managed = T.getSafeComments(source, true), childIds = new Set((structure.children || []).map(identity));
+    const firstField = sourceFields.length ? sourceFields[0].index : managed.length;
+    if (intermediate && intent !== 'proof') for (let index = 0; index < firstField; index++) {
+      if (T.getStandaloneNoteLinkInfoFromComment(managed[index])) destinations[rawIndex(index)] = '应用';
+    }
+    for (const field of sourceFields) {
+      const name = T.normalizeFieldName(field.text), header = rawIndex(field.index);
+      if (['所属', '包含'].includes(name)) {
+        destinations[header] = null;
+        field.excludingFieldBlockIndexArr.forEach(index => {
+          const link = T.getStandaloneNoteLinkInfoFromComment(managed[index]);
+          const structural = link && (name === '所属' ? identity(link.noteId) === identity(structure.parentId) : childIds.has(identity(link.noteId)));
+          destinations[rawIndex(index)] = structural && !ownsExcerpt(originalSource[rawIndex(index)]) ? null : excerptField;
+        });
+      } else {
+        const destination = ['摘录', '摘录区'].includes(name) ? excerptField : T.resolveFieldName(name, type(target));
+        const existing = destination === '摘录' || targetFields.some(item => item.name === destination);
+        const unknownHeader = !field.excludingFieldBlockIndexArr.length && !T.legacyFieldName(managed[field.index]);
+        destinations[header] = existing && !unknownHeader ? null : '__tail';
+        field.excludingFieldBlockIndexArr.forEach(index => { destinations[rawIndex(index)] = existing ? destination : '__tail'; });
+      }
+    }
+    if (destinations.some((destination, index) => destination === null && ownsExcerpt(originalSource[index]))) throw new Error('原生摘录不能从合并计划中删除');
+    for (const destination of destinations.concat(sourceExcerpt === null ? [] : [excerptField])) {
+      if (destination !== null && !['摘录', '__tail'].includes(destination) && !targetFields.some(field => field.name === destination)) throw new Error('目标缺少内容接收字段，未执行原生合并');
+    }
+    if (intermediate && T.isIntermediateKnowledge(source)) T.completeIntermediateKnowledge(source);
+    if (intent !== 'proof' && !intermediate) T.mergeTitleLinkWords(target, source, { allowAllSourceTypes: true });
+    const originalTitle = target.noteTitle, original = Array.from(T.getSafeComments(target, false)), originalKeys = original.map(contentSignature);
+    const originalTags = Array.from(target.tags || []);
+    beforeRetire(); target.merge(source);
+    const after = T.getSafeComments(target, false), extra = after.length - original.length - originalSource.length;
+    if (extra < 0 || extra > 1 || (sourceExcerpt !== null && extra !== 1)
+      || originalKeys.some((key, index) => contentSignature(after[index]) !== key)
+      || sourceKeys.some((key, index) => contentSignature(after[original.length + extra + index]) !== key)) throw new Error('原生合并未完整保留原内容，请执行原生撤销');
+    if (extra && (after[original.length].type !== 'LinkNote' || identity(after[original.length].noteid || after[original.length].noteId) !== identity(sourceId))) throw new Error('主摘录来源身份无法核验，请执行原生撤销');
+    api.assertNativeExcerptSnapshot(sourceId, sourceExcerpt); api.assertNativeExcerptSnapshot(targetId, targetExcerpt);
+    if (originalTags.some(tag => !Array.from(target.tags || []).includes(tag))) throw new Error('原生合并丢失目标原有标签，请执行原生撤销');
+    target.noteTitle = originalTitle;
+    const freshSource = MNUtil.getNoteById(sourceId, false);
+    if (freshSource && freshSource.parentNote && nativeRetired(freshSource, targetId)) note(sourceId).removeFromParent();
+    const tokens = after.map((comment, index) => ({ key: contentSignature(comment), old: index < original.length,
+      destination: index < original.length ? null : index < original.length + extra ? excerptField : destinations[index - original.length - extra] }));
+    for (let index = tokens.length - 1; index >= original.length; index--) if (tokens[index].destination === null) {
+      if (ownsExcerpt(T.getSafeComments(target, false)[index])) throw new Error('原生摘录不能从合并结果中删除');
+      target.removeCommentByIndex(index); tokens.splice(index, 1);
+    }
+    const buckets = new Map();
+    for (const token of tokens.filter(token => !token.old)) {
+      const position = targetFields.findIndex(field => field.name === token.destination);
+      const boundary = token.destination === '摘录' ? (targetFields[0]?.index ?? original.length)
+        : token.destination === '__tail' ? original.length : (targetFields[position + 1]?.index ?? original.length);
+      if (!buckets.has(boundary)) buckets.set(boundary, []); buckets.get(boundary).push(token);
+    }
+    const ordered = [];
+    for (let index = 0; index <= original.length; index++) {
+      const additions = buckets.get(index) || [];
+      ordered.push(...additions.filter(token => token.destination !== '__tail'), ...additions.filter(token => token.destination === '__tail'));
+      if (index < original.length) ordered.push(tokens[index]);
+    }
+    target.sortCommentsByNewIndices(tokens.map(token => ordered.indexOf(token)));
+    const sorted = T.getSafeComments(target, false);
+    if (sorted.length !== ordered.length || ordered.some((token, index) => token.key !== contentSignature(sorted[index]))) throw new Error('原生合并后的评论顺序核验失败，请执行原生撤销');
+    return receipt;
+  }
+  function verifyNativeMerge(receipt) {
+    const api = KnowledgeBaseMergeTransaction;
+    api.assertNativeExcerptSnapshot(receipt.sourceId, receipt.sourceExcerpt);
+    api.assertNativeExcerptSnapshot(receipt.targetId, receipt.targetExcerpt);
+    for (const backing of receipt.owned) {
+      if (!MNUtil.getNoteById(backing.noteId, false)) throw new Error('合并后原生摘录底层卡片丢失，请执行原生撤销');
+      api.assertNativeExcerptSnapshot(backing.noteId, backing.snapshot);
+    }
+    const source = MNUtil.getNoteById(receipt.sourceId, false);
+    if (!nativeRetired(source, receipt.targetId)) return false;
+    if (source && source.parentNote) throw new Error('原生合并后来源仍保留原父关系，请执行原生撤销');
+    for (const retained of receipt.retainedTree) {
+      const childIds = children(note(retained.id)).map(child => string(child.noteId));
+      let position = -1;
+      for (const childId of retained.children) {
+        const next = childIds.indexOf(childId);
+        if (next <= position) throw new Error('合并后目标子树缺失或原有顺序变化，请执行原生撤销');
+        position = next;
+      }
+    }
+    return true;
   }
   function preparePinMigrations(plan) {
     if (!plan.merges.length) return new Map();
@@ -231,11 +432,21 @@
     if (!/^[\w.:-]{1,160}$/.test(receiptId)) throw new Error('缺少有效执行编号');
     if (state.receipts.has(receiptId)) return state.receipts.get(receiptId);
     if (state.busy) throw new Error('已有整理操作正在执行');
+    if (controller._searchMutationInFlight) throw new Error('已有卡片修改操作正在执行，请等待完成');
     const saved = state.preview;
     if (!saved || saved.token !== payload.previewToken) throw new Error('合并预览已失效，请重新审阅');
     const current = model(controller, payload);
     if (current.revision !== saved.model.revision) throw new Error('卡片内容或结构已变化，请重新审阅');
     const plan = Core.buildPlan(current, saved.plan.intent, saved.plan.choices);
+    if (plan.merges.length && (typeof KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot !== 'function'
+      || typeof KnowledgeBaseMergeTransaction.assertNativeExcerptSnapshot !== 'function')) throw new Error('缺少共享摘录核验接口，未执行合并');
+    const protectedTargets = new Map(plan.merges.map(pair => [pair.targetId,
+      KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot(MNUtil.getNoteById(pair.targetId, false))]));
+    for (const pair of [...plan.merges, ...plan.moves]) assertSameNotebook(note(pair.sourceId), note(pair.targetId));
+    for (const pair of plan.merges) {
+      const source = note(pair.sourceId), target = note(pair.targetId);
+      if (needsNativeMerge(source)) assertNativeMergeAvailable(source, target);
+    }
     // Complete all predictable checks before any mutation.
     if (plan.intent === 'proof') {
       const target = note(plan.targetId), field = KnowledgeBaseTemplate.resolveFieldName('证明', type(target));
@@ -252,7 +463,9 @@
     }
     const pinMigrations = preparePinMigrations(plan), appliedPins = [];
     state.busy = true;
-    const changed = new Set([plan.targetId]), deleted = new Set(), replacement = new Map();
+    const mutationToken = { action: 'organization', executionId: receiptId };
+    controller._searchMutationInFlight = mutationToken;
+    const changed = new Set([plan.targetId]), deleted = new Set(), replacement = new Map(), nativeMerges = [];
     let result, writesStarted = false;
     try {
       if (plan.merges.length) {
@@ -286,20 +499,25 @@
                 }
                 const wasLegacy = KnowledgeBaseTemplate.isOldTemplateCard(source);
                 const intermediate = KnowledgeBaseTemplate.isIntermediateKnowledge(source);
+                const preserveNativeExcerpt = needsNativeMerge(source);
                 KnowledgeBaseTemplate.updateAllIncomingLinks(originalURL, target.noteURL, { refresh: false, onUpdated: n => changed.add(string(n.noteId)) });
-                source = KnowledgeBaseTemplate.toNoExcerptVersion(source, source.parentNote, {
+                if (!preserveNativeExcerpt) source = KnowledgeBaseTemplate.toNoExcerptVersion(source, source.parentNote, {
                   allowTextExcerpt: true, allowMediaExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false
                 });
                 if (!source || !source.noteId || string(source.noteId) === pair.targetId) throw new Error('摘录转换未返回有效来源卡片');
-                if (wasLegacy) source = KnowledgeBaseTemplate.processOldTemplateCard(source, { refresh: false, preserveCoreFields: true });
+                assertSameNotebook(source, target);
+                if (wasLegacy && !preserveNativeExcerpt) source = KnowledgeBaseTemplate.processOldTemplateCard(source, { refresh: false, preserveCoreFields: true });
                 if (source.noteId !== originalId) KnowledgeBaseTemplate.updateAllIncomingLinks(originalURL, target.noteURL, { refresh: false });
                 if (source.noteId !== originalId) { replacement.set(originalId, source.noteId); deleted.add(originalId); }
                 // Source archives created during migration are included here.
+                const structure = { parentId: source.parentNote && source.parentNote.noteId, children: children(source).map(n => n.noteId) };
                 children(source).forEach(child => { move(child, target, changed); changed.add(string(child.noteId)); });
                 checkedPin(pinReceipt, 'verify');
-                mergeContents(source, target, plan.intent, changed, intermediate, () => {
+                const beforeRetire = () => {
                   if (pinReceipt) pinReceipt.nativeRetirementRequested = true;
-                });
+                };
+                if (preserveNativeExcerpt) nativeMerges.push(mergeNativeContents(source, target, plan.intent, intermediate, structure, beforeRetire));
+                else nativeMerges.push(mergeContents(source, target, plan.intent, changed, intermediate, beforeRetire, structure));
                 checkedPin(pinReceipt, 'verify'); checkedPin(pinReceipt, 'commit');
                 deleted.add(string(source.noteId)); changed.add(string(target.noteId));
                 relink(target, true);
@@ -314,6 +532,15 @@
       } finally { acceptingCallback = false; }
       if (callbackError) throw callbackError;
       if (!callbackComplete) throw new Error('原生撤销分组未同步完成，整理已停止');
+      for (const [targetId, snapshot] of protectedTargets) KnowledgeBaseMergeTransaction.assertNativeExcerptSnapshot(targetId, snapshot);
+      for (const receipt of nativeMerges) {
+        let verified = false;
+        for (let attempt = 0; attempt < 10 && !verified; attempt++) {
+          verified = verifyNativeMerge(receipt);
+          if (!verified && attempt < 9) await MNUtil.delay(0.05);
+        }
+        if (!verified) throw new Error('原生合并归属尚未确认，请执行原生撤销并核验摘录');
+      }
       result = { success: true, targetId: plan.intent === 'move' ? plan.sourceId : plan.targetId,
         changedIds: [...changed], deletedIds: [...deleted] };
     } catch (error) {
@@ -350,7 +577,10 @@
         }
       }
     } catch (_) { result.indexWarning = '卡片已处理，搜索索引需要刷新'; }
-    finally { state.busy = false; }
+    finally {
+      state.busy = false;
+      if (controller._searchMutationInFlight === mutationToken) controller._searchMutationInFlight = null;
+    }
     return result;
   }
   function compact(entry) {
@@ -409,9 +639,10 @@
           const plan = Core.buildPlan(current, payload.intent, payload.choices || {});
           const entries = new Map([...current.sourceNodes, ...current.targetNodes].map(n => [n.id, n]));
           plan.fields.forEach(item => {
-            const targetType = entries.get(item.targetId).type;
+            const targetType = entries.get(item.targetId).type, nativeMerge = entries.get(item.sourceId).nativeMerge;
             item.fields = item.fields.map(field => ({ ...field, destination:
               item.legacy && item.legacy.childFields.includes(field.name) ? '历史内容子卡片：' + field.name
+              : nativeMerge && ['所属', '包含'].includes(field.name) ? (plan.intent === 'proof' ? '证明' : '摘录') + '（保留结构注释，重建结构链接）'
               : targetType === '归类' && ['所属', '包含'].includes(field.name) ? '重建结构链接，正文转存为历史内容子卡片'
               : KnowledgeBaseTemplate.resolveFieldName(field.name, targetType) }));
           });
