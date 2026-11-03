@@ -303,7 +303,7 @@ function buildKnowledgeBasePlaceholderReplacementPlan(comment, linkIndex, newLin
 function knowledgeBaseNoteHasApplicationLink(targetNote, sourceNoteId) {
   const expectedId = String(sourceNoteId || "").trim()
   if (!targetNote || !expectedId) return false
-  const comments = Array.isArray(targetNote.MNComments) ? targetNote.MNComments : []
+  const comments = KnowledgeBaseTemplate.getSafeComments(targetNote, true)
   return comments.some((comment) => {
     if (!comment || !comment.text) return false
     return extractKnowledgeBaseNoteIdFromUrl(comment.text) === expectedId

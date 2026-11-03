@@ -2083,22 +2083,24 @@ class KnowledgeBaseTemplate {
 
   static getSafeComments(note, preferMNComments = true) {
     if (!note || this.isNSNullLike(note)) return [];
-    const tryGet = (key) => {
-      try {
-        const arr = note[key];
-        return Array.isArray(arr) ? arr : [];
-      } catch (_) {
-        return [];
-      }
-    };
-    if (preferMNComments) {
-      const mnComments = tryGet("MNComments");
-      if (mnComments.length > 0) return mnComments;
-      return tryGet("comments");
+    let raw, readFailed = false;
+    try { raw = note.comments; } catch (_) { readFailed = true; }
+    if (!preferMNComments && Array.isArray(raw)) return raw.slice();
+    if (Array.isArray(raw) && typeof MNComment !== "undefined" && typeof MNComment.new === "function") {
+      return raw.map((comment, index) => {
+        const wrapped = MNComment.new(comment, index, note.note || note);
+        if (!wrapped) throw new Error("Comment wrapper unavailable");
+        return wrapped;
+      });
     }
-    const comments = tryGet("comments");
-    if (comments.length > 0) return comments;
-    return tryGet("MNComments");
+    try {
+      const comments = note.MNComments;
+      if (Array.isArray(comments) && comments.length > 0) return comments.slice();
+    } catch (_) { readFailed = true; }
+    // Preserve the historical raw-only mode when no wrapper API exists.
+    if (Array.isArray(raw)) return raw.slice();
+    if (readFailed) throw new Error("Comment data unavailable");
+    return [];
   }
 
   static getSafeCommentType(comment) {
