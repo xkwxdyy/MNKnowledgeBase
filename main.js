@@ -349,15 +349,6 @@ JSB.newAddon = function(mainPath){
      * - 保存用户的临时操作状态
      * - 释放一些临时资源
      */
-    notebookWillClose: function(topicid) {
-      try { self.readingCollectionStopped = true; KnowledgeBaseResearchCore.getRuntime().close(self, topicid) }
-      catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'notebookWillClose') }
-    },
-    notebookWillOpen: function(topicid) {
-      try { KnowledgeBaseResearchCore.getRuntime().connect(self) }
-      catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'notebookWillOpen') }
-    },
-
     sceneWillResignActive: function() {
       KnowledgeBaseTitleRename.clear(self)
       // 示例中为空实现
@@ -388,6 +379,8 @@ JSB.newAddon = function(mainPath){
      */
     notebookWillOpen: function(notebookid) {
       KnowledgeBaseTitleRename.clear(self)
+      try { KnowledgeBaseResearchCore.getRuntime().connect(self) }
+      catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'notebookWillOpen') }
       // 笔记本打开时的处理（控制器已在 queryAddonCommandStatus 中延迟初始化）
     },
     
@@ -403,9 +396,12 @@ JSB.newAddon = function(mainPath){
      */
     notebookWillClose: function(notebookid) {
       KnowledgeBaseTitleRename.clear(self)
-      if (typeof KnowledgeBaseResearchCore !== 'undefined') {
-        KnowledgeBaseResearchCore.getRuntime().close(self, notebookid)
-      }
+      try {
+        self.readingCollectionStopped = true
+        if (typeof KnowledgeBaseResearchCore !== 'undefined') {
+          KnowledgeBaseResearchCore.getRuntime().close(self, notebookid)
+        }
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'notebookWillClose') }
       JSB.log('MNLOG Close Notebook: %@',notebookid);
     },
     

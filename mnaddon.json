@@ -2,7 +2,7 @@
   "addonid": "marginnote.extension.mnknowledgebase",
   "author": "Kangwei Xia",
   "title": "MN KnowledgeBase",
-  "version": "1.87.10",
+  "version": "1.87.11",
   "marginnote_version_min": "3.6.11",
   "cert_key": ""
 }

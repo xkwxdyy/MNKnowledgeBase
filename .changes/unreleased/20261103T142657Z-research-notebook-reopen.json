@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "topic": "research-notebook-reopen",
+  "changes": [
+    {
+      "id": "research-notebook-reopen",
+      "type": "fixed",
+      "zh": "合并重复的笔记本生命周期回调，恢复切换学习集后的场景操作并保持手动接收暂停。",
+      "changelog": false,
+      "announce": false
+    }
+  ]
+}
