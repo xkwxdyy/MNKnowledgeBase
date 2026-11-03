@@ -4,7 +4,7 @@ var KnowledgeBaseResearchCore = (function () {
   var ADDON_ID = 'marginnote.extension.mnresearchscene'
   var COMMAND = 'MNKBResearchCommand', RESULT = 'MNKBResearchResult'
   var STORE_KEY = 'MNKB_ResearchCore_v1'
-  var REVISION = '1.87.8', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
+  var REVISION = '1.87.9', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
   var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
   function value(object, key) {
@@ -22,7 +22,7 @@ var KnowledgeBaseResearchCore = (function () {
   }
   function errorCode(error) {
     var code = text(value(error, 'code') || value(error, 'message'))
-    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
+    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
   }
   // A bounded metadata-only record also works before MNUtil and the window observers exist.
   function trace(stage, details) {
@@ -81,7 +81,7 @@ var KnowledgeBaseResearchCore = (function () {
     }
     if (!source || (typeof source !== 'object' && typeof source !== 'function')) throw new Error('invalid-request')
     var payload = value(source, 'payload'), normalizedPayload = {}
-    for (var key of ['anchorNoteId', 'title', 'projectId', 'noteId', 'mode', 'titleInput']) {
+    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput']) {
       var item = value(payload, key)
       if (item !== undefined && item !== null) normalizedPayload[key] = typeof item === 'string' ? item : String(item)
     }
@@ -172,7 +172,9 @@ var KnowledgeBaseResearchCore = (function () {
     }
     function state(instance) {
       var s = context(instance)
-      return { projects: s.notebookId ? clone(notebook(s.notebookId).projects) : [], activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      var result = { projects: s.notebookId ? clone(notebook(s.notebookId).projects) : [], activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      if (s.mode === 'broad' && typeof deps.inboxInfo === 'function') result.inbox = deps.inboxInfo(instance)
+      return result
     }
     function guard(instance, notebookId, lifecycle, explicitCardAction) {
       var s = context(instance)
@@ -203,8 +205,15 @@ var KnowledgeBaseResearchCore = (function () {
       var original, processed, result, type, lifecycle = s.lifecycle
       if (command === 'registerProject') {
         original = note(payload.anchorNoteId, s.notebookId)
-        var project = { id: text(original.noteId), projectId: text(original.noteId), anchorNoteId: text(original.noteId), title: text(payload.title || deps.title(original)).slice(0, 500) || '科研课题' }
+        var explicitTitle = payload.title !== undefined, projectTitle = text(explicitTitle ? payload.title : deps.title(original))
+        if (explicitTitle && !projectTitle) throw new Error('project-title-missing')
+        if (explicitTitle && projectTitle.length > 500) throw new Error('project-title-too-long')
+        var project = { id: text(original.noteId), projectId: text(original.noteId), anchorNoteId: text(original.noteId), title: explicitTitle ? projectTitle : projectTitle.slice(0, 500) || '科研课题' }
         var items = notebook(s.notebookId).projects, index = items.findIndex(function (item) { return item.id === project.id })
+        if (payload.expectedTitle !== undefined) {
+          if (index < 0) throw new Error('project-unavailable')
+          if (items[index].title !== String(payload.expectedTitle)) throw new Error('project-changed')
+        }
         if (index >= 0) items[index] = project; else items.push(project)
         persist(); result = { noteId: project.anchorNoteId, project: clone(project) }
       } else if (command === 'startProject') {
@@ -411,6 +420,22 @@ var KnowledgeBaseResearchCore = (function () {
       defaultAnchor: function (instance) {
         if (!instance.ensureInboxAutoMoveTargets()) throw new Error('inbox-unavailable')
         return instance.classInputRootNote
+      },
+      inboxInfo: function (instance) {
+        var configured = '', currentNotebook = getNotebookId(instance), candidate = null
+        if (typeof template().getConfiguredReference === 'function') configured = template().getConfiguredReference('roots', 'classInput')
+        else if (typeof KnowledgeBaseConfig !== 'undefined') configured = ((KnowledgeBaseConfig.config.referenceNoteIds || {}).roots || {}).classInput || ''
+        // Match routing's cached/configured priority without its cache-resetting initializer.
+        for (var source of [instance.classInputRootNote, configured]) {
+          if (!source) continue
+          try {
+            var resolved = typeof source === 'string' ? MNNote.new(source, false) : source
+            if (resolved && resolved.note && text(resolved.noteId)) { candidate = resolved; break }
+          } catch (_) {}
+        }
+        if (!candidate) return { noteId: '', notebookId: '', title: '', available: false, reason: configured || instance.classInputRootNote ? 'note-unavailable' : 'not-configured' }
+        var sameNotebook = text(candidate.notebookId) === currentNotebook
+        return { noteId: text(candidate.noteId), notebookId: text(candidate.notebookId), title: text(candidate.noteTitle || candidate.title), available: sameNotebook, reason: sameNotebook ? '' : 'different-notebook' }
       },
       getNote: function (id) { var n = MNNote.new(id); return n && n.note ? n : null },
       noteNotebookId: function (n) { return n.notebookId },

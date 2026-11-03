@@ -347,7 +347,7 @@ async function tests() {
     vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports, key = core.diagnosticsKey
     const logs = () => JSON.parse(records.get(key))
-    assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.8')
+    assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.9')
     assert.equal(logs()[0].stage, 'module.loaded'); assert.equal(logs()[0].hasMNUtil, false, 'Module load is visible before MNUtil exists')
     context.MNUtil = { currentWindow: win, currentNotebookId: 'study', log: line => lines.push(line), postNotification: (name, info) => { if (sendFails) throw Error('PRIVATE_BODY_SHOULD_NOT_BE_LOGGED'); responses.push({ name, info, data: JSON.parse(info.json) }) } }
     const dictionary = fields => ({ objectForKey(k) { return fields[k] } })
@@ -356,7 +356,7 @@ async function tests() {
     const envelope = (json, window = win) => ({ userInfo() { return dictionary({ window, json }) } })
     await core.handleNotification(instance, envelope(wrappedString(JSON.stringify(request('native-string')))))
     assert.equal(responses.at(-1).data.requestId, 'native-string'); assert.equal(responses.at(-1).data.ok, true)
-    assert.equal(responses.at(-1).data.coreRevision, '1.87.8'); assert.equal(responses.at(-1).data.build, '1.87.8')
+    assert.equal(responses.at(-1).data.coreRevision, '1.87.9'); assert.equal(responses.at(-1).data.build, '1.87.9')
     assert.equal(responses.at(-1).info.window, win)
     const nativeRequest = dictionary({ ...request('native-dictionary'), version: { integerValue() { return 1 } }, payload: dictionary({ title: 'PRIVATE_CARD_TITLE' }) })
     await core.handleNotification(instance, envelope(nativeRequest))
@@ -390,7 +390,7 @@ async function tests() {
     assert.deepEqual(dispatchStages, ['command.received', 'dispatch.started', 'dispatch.succeeded', 'result.sent'])
     for (let i = 0; i < 85; i++) core.trace('test.bound', { requestId: 'bound-' + i })
     assert.equal(logs().length, 80); assert.equal(logs()[0].requestId, 'bound-5')
-    assert.ok(logs().every(item => item.side === 'core' && item.version === '1.87.8' && item.build === '1.87.8' && item.coreRevision === '1.87.8'))
+    assert.ok(logs().every(item => item.side === 'core' && item.version === '1.87.9' && item.build === '1.87.9' && item.coreRevision === '1.87.9'))
     context.NSUserDefaults.standardUserDefaults = () => { throw Error('unavailable') }
     context.MNUtil.log = () => { throw Error('unavailable') }; context.console.log = () => { throw Error('unavailable') }
     assert.doesNotThrow(() => core.trace('test.no-sinks'))
