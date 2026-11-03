@@ -1,7 +1,7 @@
 {
   "name": "mnknowledgebase",
   "private": true,
-  "version": "1.87.9",
+  "version": "1.87.10",
   "description": "Standalone local tooling for the MN KnowledgeBase addon",
   "engines": {
     "node": "24.x"

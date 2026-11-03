@@ -4901,14 +4901,12 @@ class KnowledgeBaseTemplate {
           markdown: true,
           color: note.colorIndex,
         }
-        // Root excerpts need an explicit notebook and document identity.
-        if (!parentNote) {
-          config.notebookId = note.notebookId
-          if (requestedDocId && Number.isFinite(requestedPageNumber)) {
-            config.docId = requestedDocId
-            config.pageNumber = requestedPageNumber
-          }
+        // Child creation otherwise defaults to the current document, not the source excerpt.
+        if (requestedDocId && Number.isFinite(requestedPageNumber)) {
+          config.docId = requestedDocId
+          config.pageNumber = requestedPageNumber
         }
+        if (!parentNote) config.notebookId = note.notebookId
         let newNote = parentNote
           ? parentNote.createChildNote(config, createChildUndoGrouping)
           : MNNote.new(config)

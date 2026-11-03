@@ -72,14 +72,22 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
   const context = loadTemplate()
   const Template = context.KnowledgeBaseTemplate
   const registry = context.__registry
+  const currentDocument = { docId: 'GUIDE-DOC', pageNumber: 8 }
   const parent = {
     noteId: 'PARENT-1',
+    notebookId: 'BOOK-1',
+    docMd5: 'PARENT-DOC',
+    startPage: 12,
     childNotes: [],
     createChildNote(config) {
       this.lastCreateConfig = config
       const target = {
         noteId: 'TARGET-1',
         noteTitle: config.title,
+        notebookId: 'BOOK-1',
+        // MNUtils defaults creation to the current document unless docId is explicit.
+        docMd5: config.docId || currentDocument.docId,
+        startPage: config.pageNumber ?? currentDocument.pageNumber,
         parentNote: this,
         childNotes: [],
         comments: [],
@@ -94,6 +102,9 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
   }
   const sourceNote = {
     noteId: 'SOURCE-1',
+    notebookId: 'BOOK-1',
+    docMd5: 'SOURCE-DOC',
+    startPage: 3,
     noteTitle: 'Excerpt title',
     colorIndex: 2,
     excerptType: 'image',
@@ -127,6 +138,11 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
   try {
     const converted = Template.toNoExcerptVersion(sourceNote)
     assert.strictEqual(converted.noteId, 'TARGET-1')
+    assert.equal(parent.lastCreateConfig.docId, sourceNote.docMd5, 'Nested conversion must pass the source document to MNUtils')
+    assert.equal(parent.lastCreateConfig.pageNumber, sourceNote.startPage)
+    assert.equal(parent.lastCreateConfig.inheritDocMetaData, undefined, 'Parent metadata must not replace the source anchor')
+    assert.equal(converted.docMd5, 'SOURCE-DOC')
+    assert.equal(converted.startPage, 3)
     assert.strictEqual(converted.movedTo, 0)
     assert.strictEqual(sourceNote.removeFromParentCalls, 1)
     assert.deepStrictEqual(parent.childNotes.map(note => note.noteId), ['TARGET-1'])
@@ -168,6 +184,29 @@ function assertTopLevelExcerptConversion() {
   context.MNNote.new = () => null
   assert.throws(() => Template.toNoExcerptVersion(sourceNote, undefined, { allowTopLevel: true }), /non-excerpt-create-failed/)
   assert.equal(sourceNote.noteTitle, 'Title before failed creation')
+}
+
+function assertUnavailableSourceMetadataKeepsLegacyCreationFallback() {
+  for (const nested of [false, true]) {
+    for (const metadata of [{ docMd5: 'DOC', startPage: undefined }, { docMd5: 'DOC', startPage: NaN }, { docMd5: '', startPage: 3 }]) {
+      const context = loadTemplate(), T = context.KnowledgeBaseTemplate
+      T.collectClassificationNotesForContainSync = () => []
+      T.getFirstClassificationParentNote = () => null
+      T.cleanupConvertedExcerptSourceLinks = () => {}
+      let createdConfig
+      const target = { noteId: 'TARGET', comments: [], moveTo() {} }
+      const create = config => { createdConfig = config; return target }
+      const parent = nested ? { noteId: 'PARENT', createChildNote: create } : null
+      const source = Object.assign({ noteId: 'SOURCE', notebookId: 'BOOK', noteTitle: 'Excerpt',
+        excerptType: 'image', parentNote: parent, indexInBrotherNotes: 0,
+        mergeInto(result) { result.comments.push({ type: 'LinkNote', noteid: this.noteId }) }
+      }, metadata)
+      context.MNNote.new = create
+      T.toNoExcerptVersion(source, parent, { allowTopLevel: true })
+      assert.equal(createdConfig.docId, undefined, 'Unavailable source metadata retains the existing creation fallback')
+      assert.equal(createdConfig.pageNumber, undefined)
+    }
+  }
 }
 
 function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
@@ -227,6 +266,7 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
 
 assertExcerptConversionRemovesOnlyTheStaleStructuralParent()
 assertTopLevelExcerptConversion()
+assertUnavailableSourceMetadataKeepsLegacyCreationFallback()
 assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget()
 assert(!source.includes('makeCardConversionDiagnostic'))
 assert(!source.includes('_mnkbMakeCardDiagnostic'))

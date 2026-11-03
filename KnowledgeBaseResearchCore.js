@@ -4,7 +4,7 @@ var KnowledgeBaseResearchCore = (function () {
   var ADDON_ID = 'marginnote.extension.mnresearchscene'
   var COMMAND = 'MNKBResearchCommand', RESULT = 'MNKBResearchResult'
   var STORE_KEY = 'MNKB_ResearchCore_v1'
-  var REVISION = '1.87.9', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
+  var REVISION = '1.87.10', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
   var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
   function value(object, key) {
