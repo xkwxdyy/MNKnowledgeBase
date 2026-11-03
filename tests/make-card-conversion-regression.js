@@ -186,7 +186,7 @@ function assertTopLevelExcerptConversion() {
   assert.equal(sourceNote.noteTitle, 'Title before failed creation')
 }
 
-function assertUnavailableSourceMetadataKeepsLegacyCreationFallback() {
+function assertIncompleteSourceMetadataPreservesKnownDocument() {
   for (const nested of [false, true]) {
     for (const metadata of [{ docMd5: 'DOC', startPage: undefined }, { docMd5: 'DOC', startPage: NaN }, { docMd5: '', startPage: 3 }]) {
       const context = loadTemplate(), T = context.KnowledgeBaseTemplate
@@ -195,7 +195,11 @@ function assertUnavailableSourceMetadataKeepsLegacyCreationFallback() {
       T.cleanupConvertedExcerptSourceLinks = () => {}
       let createdConfig
       const target = { noteId: 'TARGET', comments: [], moveTo() {} }
-      const create = config => { createdConfig = config; return target }
+      const create = config => {
+        createdConfig = config
+        target.docMd5 = config.docId || 'CURRENT-GUIDE-DOC'
+        return target
+      }
       const parent = nested ? { noteId: 'PARENT', createChildNote: create } : null
       const source = Object.assign({ noteId: 'SOURCE', notebookId: 'BOOK', noteTitle: 'Excerpt',
         excerptType: 'image', parentNote: parent, indexInBrotherNotes: 0,
@@ -203,8 +207,9 @@ function assertUnavailableSourceMetadataKeepsLegacyCreationFallback() {
       }, metadata)
       context.MNNote.new = create
       T.toNoExcerptVersion(source, parent, { allowTopLevel: true })
-      assert.equal(createdConfig.docId, undefined, 'Unavailable source metadata retains the existing creation fallback')
-      assert.equal(createdConfig.pageNumber, undefined)
+      assert.equal(createdConfig.docId, metadata.docMd5 || undefined, 'A known source document must not depend on an available source page')
+      assert.equal(createdConfig.pageNumber, undefined, 'An unavailable source page remains unspecified')
+      assert.equal(target.docMd5, metadata.docMd5 || 'CURRENT-GUIDE-DOC')
     }
   }
 }
@@ -266,7 +271,7 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
 
 assertExcerptConversionRemovesOnlyTheStaleStructuralParent()
 assertTopLevelExcerptConversion()
-assertUnavailableSourceMetadataKeepsLegacyCreationFallback()
+assertIncompleteSourceMetadataPreservesKnownDocument()
 assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget()
 assert(!source.includes('makeCardConversionDiagnostic'))
 assert(!source.includes('_mnkbMakeCardDiagnostic'))

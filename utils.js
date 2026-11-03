@@ -4902,9 +4902,9 @@ class KnowledgeBaseTemplate {
           color: note.colorIndex,
         }
         // Child creation otherwise defaults to the current document, not the source excerpt.
-        if (requestedDocId && Number.isFinite(requestedPageNumber)) {
+        if (requestedDocId) {
           config.docId = requestedDocId
-          config.pageNumber = requestedPageNumber
+          if (Number.isFinite(requestedPageNumber)) config.pageNumber = requestedPageNumber
         }
         if (!parentNote) config.notebookId = note.notebookId
         let newNote = parentNote
