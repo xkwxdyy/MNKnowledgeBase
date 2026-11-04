@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "topic": "scene-template-lifecycle",
+  "changes": [
+    {
+      "id": "scene-template-lifecycle",
+      "type": "fixed",
+      "zh": "增加模板在写入前核对场景、学习集与窗口身份，取消失效输入及延迟定位，并保留正常创建与已有归类查看。",
+      "changelog": true,
+      "announce": false
+    }
+  ]
+}

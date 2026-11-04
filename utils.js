@@ -15199,11 +15199,15 @@ class KnowledgeBaseTemplate {
       .join("｜")
   }
 
-  static async confirmSingleDefinitionTemplateCreation(note, title, type, diagnosticSession) {
+  static async confirmSingleDefinitionTemplateCreation(note, title, type, diagnosticSession, valid = null) {
     const expectedTitle = this.normalizeTitleSpaces(`“${title}”相关${type}`)
     const notebookId = String(note.notebookId || "")
     const isCurrentDefinition = () => this.getNoteType(note) === "定义" &&
       (!notebookId || String(MNUtil.currentNotebookId || "") === notebookId)
+    const assertCurrent = () => {
+      if (valid && !valid()) throw new Error("context-changed")
+      if (!isCurrentDefinition()) throw new Error("学习集或定义卡已变化，请重新操作")
+    }
     const matches = () => Array.from(note.childNotes || []).filter(child =>
       child && this.getNoteType(child) === "归类" &&
       this.normalizeTitleSpaces(child.noteTitle || child.title || "") === expectedTitle &&
@@ -15211,11 +15215,11 @@ class KnowledgeBaseTemplate {
       (!notebookId || String(child.notebookId || "") === notebookId) &&
       child.parentNote && String(child.parentNote.noteId) === String(note.noteId)
     )
-    if (!isCurrentDefinition()) throw new Error("学习集或定义卡已变化，请重新操作")
+    assertCurrent()
     const candidates = matches()
     if (!candidates.length) return true
     const action = await MNUtil.userSelect("已存在相同归类", expectedTitle, ["查看已有归类", "仍然新建"])
-    if (!isCurrentDefinition()) throw new Error("学习集或定义卡已变化，请重新操作")
+    assertCurrent()
     if (action === 2) return true
     if (action === 1) {
       let selected = candidates[0]
@@ -15226,7 +15230,7 @@ class KnowledgeBaseTemplate {
           return `${index + 1} · ${children.length} 张子卡片 · ${firstTitle}`
         })
         const selectedIndex = await MNUtil.userSelect("选择已有归类", expectedTitle, labels)
-        if (!isCurrentDefinition()) throw new Error("学习集或定义卡已变化，请重新操作")
+        assertCurrent()
         selected = candidates[selectedIndex - 1]
         if (!selected) {
           KnowledgeBaseUtils.finishPersistentDiagnosticSession(diagnosticSession, "cancelled", { reason: "duplicate_candidate_cancelled" })
@@ -15235,6 +15239,7 @@ class KnowledgeBaseTemplate {
       }
       const current = matches().find(candidate => String(candidate.noteId) === String(selected.noteId))
       if (!current) throw new Error("原归类已变化，请重新操作")
+      assertCurrent()
       current.focusInMindMap(0.3)
     }
     // Viewing an existing card is not a creation result: callers must not bind or move into it.

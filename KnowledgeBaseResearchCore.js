@@ -249,11 +249,13 @@ var KnowledgeBaseResearchCore = (function () {
         processed = note(processed.noteId, s.notebookId)
         result = { noteId: text(processed.noteId) }
       } else if (command === 'addTemplate') {
-        original = note(payload.noteId, s.notebookId)
-        processed = await deps.addTemplate(original, payload)
+        var templateNotebookId = s.notebookId, templateWindow = s.window
+        var validTemplate = function () { return instance.window === templateWindow && guard(instance, templateNotebookId, lifecycle, explicitCardAction) }
+        original = note(payload.noteId, templateNotebookId)
+        processed = await deps.addTemplate(original, payload, validTemplate)
+        if (!validTemplate()) throw new Error('context-changed')
         if (!processed) return Object.assign({ cancelled: true }, state(instance))
-        if (!guard(instance, s.notebookId, lifecycle, explicitCardAction)) throw new Error('context-changed')
-        processed = note(processed.noteId, s.notebookId)
+        processed = note(processed.noteId, templateNotebookId)
         result = { noteId: text(processed.noteId) }
       } else { throw new Error('unknown-command') }
       return Object.assign(result, state(instance))
@@ -490,10 +492,25 @@ var KnowledgeBaseResearchCore = (function () {
       makeCard: makeSceneCard,
       assertCard: function (n, type) { cardFacade(n, type).assertMakeCardTemplateAvailable(n, { noteType: type || null, directMakeCard: true }) },
       createRequiredKnowledge: function (n) { return template().createRequiredKnowledgeClassification(n) },
-      addTemplate: async function (n, payload) {
+      addTemplate: async function (n, payload, valid) {
+        function assertCurrent() { if (valid && !valid()) throw new Error('context-changed') }
+        assertCurrent()
         // OCR-only cards have colors/types but no makeCard title prefix yet.
         // Adapt only this invocation; retain every parsed title field and any explicit type.
         var base = template(), creator = Object.create(base)
+        creator.focusCreatedTemplateNote = function (created, duration, diagnosticSession) {
+          assertCurrent()
+          // The existing helper focuses after a delay. Check the operation again
+          // at execution without mutating the shared note wrapper or helper.
+          var guardedNote = Object.create(created)
+          guardedNote.focusInMindMap = function () {
+            if (!valid || valid()) return created.focusInMindMap.apply(created, arguments)
+          }
+          return base.focusCreatedTemplateNote.call(creator, guardedNote, duration, diagnosticSession)
+        }
+        creator.confirmSingleDefinitionTemplateCreation = function (note, title, type, diagnosticSession) {
+          return base.confirmSingleDefinitionTemplateCreation.call(creator, note, title, type, diagnosticSession, valid)
+        }
         creator.parseNoteTitle = function (note) {
           var parsed = base.parseNoteTitle.apply(base, arguments) || {}
           if (text(parsed.type)) return parsed
@@ -503,9 +520,10 @@ var KnowledgeBaseResearchCore = (function () {
         if (payload.titleInput != null) {
           var allowedModes = ['sibling', 'down-sequential', 'down-reverse', 'up'], mode = payload.mode || 'sibling'
           if (allowedModes.indexOf(mode) < 0) throw new Error('invalid-template-mode')
+          assertCurrent()
           return creator.createTemplateChain(n, { mode: mode, titleInput: String(payload.titleInput), focusLastNote: true }).lastNote
         }
-        return creator.addTemplate(n, true)
+        return creator.addTemplate(n, true, { beforeCreate: assertCurrent, afterCreate: assertCurrent, throwOnFailure: true })
       },
       log: function (error, source) { KnowledgeBaseUtils.addErrorLog(error, source) },
     })

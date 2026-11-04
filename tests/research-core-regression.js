@@ -435,12 +435,20 @@ async function tests() {
     const addStart = source.indexOf('static async addTemplate(note,')
     assert(addStart >= 0, 'production AddTemplate must be extracted')
     const addBody = source.slice(addStart, source.indexOf('\n  static getTemplateChainBaseTitle(', addStart))
+    const confirmStart = source.indexOf('static async confirmSingleDefinitionTemplateCreation(')
+    const confirmBody = source.slice(confirmStart, addStart)
     const chainStart = source.indexOf('static createTemplateChain(note, options = {})')
     const chainBody = source.slice(chainStart, source.indexOf('\n  static focusCreatedTemplateNote(', chainStart))
+    const focusStart = source.indexOf('static focusCreatedTemplateNote(')
+    const focusBody = source.slice(focusStart, source.indexOf('\n\n\n  /**', focusStart))
+    assert.ok(focusStart >= 0 && focusBody.includes('MNUtil.delay(0.2)'), 'production delayed focus must be exercised')
     const notes = new Map(), created = [], win = {}, instance = { window: win }, saved = new Map()
-    let input = '紧空间的命题//及其性质', sequence = 0, cardType = '定义'
+    let input = '紧空间的命题//及其性质', sequence = 0, cardType = '定义', inputHook = null, creationHook = null, sceneAllowed = true, inputButton = 2, selectHook = null
+    const focused = [], delayedFocus = []
+    const flushFocus = async () => { delayedFocus.splice(0).forEach(resolve => resolve()); await Promise.resolve(); await Promise.resolve() }
     const makeNote = (id, colorIndex = 0) => {
       const n = { noteId: id, notebookId: 'study', colorIndex, childNotes: [], indexInBrotherNotes: 0, noteTitle: '', moveTo(index) { this.indexInBrotherNotes = index }, addChild(child) { child.parentNote = this; this.childNotes.push(child) } }
+      n.focusInMindMap = () => focused.push(id)
       n.note = n; notes.set(id, n); return n
     }
     const parent = makeNote('parent'), definition = makeNote('raw-definition', 2)
@@ -448,14 +456,14 @@ async function tests() {
     const originalParts = Object.freeze({ type: '', content: definition.noteTitle, titleLinkWordsArr: [definition.noteTitle], prefixContent: '', extraTitleData: 'preserve' })
     const diagnostics = new Proxy({}, { get: () => () => ({}) })
     const context = { module: { exports: {} }, console,
-      Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: 'study' } }) }), immersiveTemplateForAddon: () => ({ allowed: true, config: { scene: 'research' } }) },
-      MNUtil: { currentWindow: win, currentNotebookId: 'study', copy: () => {}, showHUD: message => { throw Error(String(message)) }, userInput: async () => ({ button: 2, input }) },
-      MNNote: { new: id => notes.get(id), clone: () => { const n = makeNote('created-' + ++sequence); created.push(n); return n } },
+      Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { get notebookId() { return context.MNUtil.currentNotebookId } } }) }), immersiveTemplateForAddon: () => ({ allowed: sceneAllowed, config: { scene: 'research' } }) },
+      MNUtil: { currentWindow: win, currentNotebookId: 'study', copy: () => {}, showHUD: message => { throw Error(String(message)) }, userInput: async () => { if (inputHook) await inputHook(); return { button: inputButton, input } }, userSelect: async () => { if (selectHook) await selectHook(); return 1 }, delay: () => new Promise(resolve => delayedFocus.push(resolve)) },
+      MNNote: { new: id => notes.get(id), clone: () => { const n = makeNote('created-' + ++sequence); created.push(n); if (creationHook) creationHook(); return n } },
       NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => saved.get(k), setObjectForKey: (v,k) => saved.set(k,v) }) },
       KnowledgeBaseConfig: { config: {}, getConfig: () => null }, KnowledgeBaseUtils: diagnostics, KnowledgeBaseIndexer: { addToIncrementalIndex: () => {} },
     }
     vm.createContext(context)
-    vm.runInContext('class Template {' + addBody + '\n' + chainBody + '}\nthis.KnowledgeBaseTemplate = Template', context)
+    vm.runInContext('class Template {' + confirmBody + '\n' + addBody + '\n' + chainBody + '\n' + focusBody + '}\nthis.KnowledgeBaseTemplate = Template', context)
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
       types: { 归类: { templateNoteId: 'fixture-classification' } },
@@ -464,7 +472,8 @@ async function tests() {
       getAddTemplateDefaultTitle: function (n) { const parsed = this.parseNoteTitle(n); assert.equal(parsed.content, originalParts.content); assert.equal(parsed.extraTitleData, 'preserve'); return parsed.content },
       getTypeFromInputText: title => /命题|性质/.test(title) ? '命题' : '', normalizeTitleSpaces: text => String(text || '').trim(),
       requireConfiguredReference: id => id, runUndoGroupingWithoutGlobalDBRefresh: block => block(), linkParentNote: () => {},
-      refreshTemplateCreationNotes: () => {}, refreshCreatedTemplateNotesForFocus: () => {}, scheduleTemplateCreationSearchRefresh: () => {}, focusCreatedTemplateNote: () => {},
+      refreshTemplateCreationNotes: () => {}, refreshCreatedTemplateNotesForFocus: () => {}, scheduleTemplateCreationSearchRefresh: () => {},
+      getDiagnosticNoteBrief: n => ({ noteId: n.noteId, noteTitle: n.noteTitle }),
       normalizeTemplateChainInputLines: value => String(value).split('\n').filter(Boolean), getTemplateChainBaseTitle: () => definition.noteTitle,
       buildTemplateChainTitles: line => line.split('//'),
       createClassificationNoteAsChildNote: (n, title, type) => { const child = context.MNNote.clone(); child.noteTitle = '“' + title + '”相关' + type; n.addChild(child); return child },
@@ -487,6 +496,72 @@ async function tests() {
     assert.equal(notes.get(byColor.noteId).noteTitle, '“紧空间的辅助知识”相关定义', 'Fall back to color when direct type is unavailable')
     assert.equal(T.parseNoteTitle(definition), originalParts); assert.equal(originalParts.type, '', 'Shared parser and raw source remain unchanged')
     assert.equal(definition.noteTitle, '紧空间; compact space'); assert.equal(definition.colorIndex, 2); assert.equal(definition.parentNote, parent)
+    await flushFocus()
+    assert.equal(focused.length, 3, 'normal interactive and direct paths retain their production delayed focus')
+    const restoreContext = () => {
+      inputHook = null; creationHook = null; selectHook = null; inputButton = 2; sceneAllowed = true
+      instance.window = win; context.MNUtil.currentWindow = win; context.MNUtil.currentNotebookId = 'study'
+      core.connect(instance); core.state(instance)
+    }
+    const promptFaults = {
+      close: () => core.close(instance, 'study'),
+      disconnect: () => core.disconnect(instance),
+      'switch-notebook': () => { context.MNUtil.currentNotebookId = 'another-study' },
+      'switch-notebook-and-return': () => { context.MNUtil.currentNotebookId = 'another-study'; core.state(instance); context.MNUtil.currentNotebookId = 'study'; core.state(instance) },
+      'switch-current-window': () => { context.MNUtil.currentWindow = {} },
+      'replace-owner-window': () => { instance.window = {}; context.MNUtil.currentWindow = instance.window },
+      'scene-change': () => { sceneAllowed = false },
+      'timeout-close-then-late-input': async () => { await Promise.resolve(); core.close(instance, 'study'); await Promise.resolve() },
+    }
+    for (const [fault, change] of Object.entries(promptFaults)) {
+      restoreContext(); const before = created.length, beforeFocus = focused.length
+      inputHook = change
+      await assert.rejects(command('late-' + fault, {}), /context-changed/, fault)
+      await flushFocus()
+      assert.equal(created.length, before, fault + ': stale prompt must not clone or reparent')
+      assert.equal(focused.length, beforeFocus, fault + ': stale prompt must not schedule focus')
+    }
+    restoreContext()
+    const beforeCreated = created.length, beforeFocused = focused.length
+    creationHook = () => core.close(instance, 'study')
+    await assert.rejects(command('closed-during-creation', {}), /context-changed/, 'afterCreate must not report success after a reentrant close')
+    await flushFocus()
+    assert.ok(created.length > beforeCreated, 'a close after creation starts must not pretend that no write occurred')
+    assert.equal(focused.length, beforeFocused, 'afterCreate rejection must prevent focus')
+    restoreContext()
+    const result = await command('close-before-deferred-focus', {})
+    assert.ok(result.noteId); const focusCount = focused.length
+    core.close(instance, 'study'); core.connect(instance)
+    await flushFocus()
+    assert.equal(focused.length, focusCount, 'a delayed focus must not run after close/reopen in the same notebook')
+    restoreContext()
+    const directResult = await command('direct-close-before-deferred-focus', { mode: 'sibling', titleInput: '紧空间的直接模板' })
+    assert.ok(directResult.noteId); const directFocusCount = focused.length
+    context.MNUtil.currentWindow = {}
+    await flushFocus()
+    assert.equal(focused.length, directFocusCount, 'direct synchronous creation also guards its deferred focus')
+    restoreContext(); inputButton = 1; cardType = '定义'; input = '紧空间的命题'
+    const existing = makeNote('duplicate-existing'); existing.noteTitle = '“紧空间的命题”相关命题'; definition.addChild(existing)
+    const duplicateWrites = created.length, duplicateFocus = focused.length
+    const viewed = await command('view-existing-template', {})
+    assert.equal(viewed.cancelled, true); assert.equal(created.length, duplicateWrites)
+    assert.equal(focused.length, duplicateFocus + 1); assert.equal(focused.at(-1), existing.noteId, 'normal duplicate browse keeps its existing-card focus')
+    for (const [fault, change] of Object.entries(promptFaults)) {
+      restoreContext(); inputButton = 1; const beforeFocus = focused.length
+      selectHook = change
+      await assert.rejects(command('late-duplicate-' + fault, {}), /context-changed/, fault)
+      assert.equal(created.length, duplicateWrites); assert.equal(focused.length, beforeFocus, fault + ': stale duplicate browse must not focus')
+    }
+    restoreContext(); inputButton = 1
+    const secondExisting = makeNote('duplicate-existing-2'); secondExisting.noteTitle = existing.noteTitle; definition.addChild(secondExisting)
+    let selectCount = 0; const beforeCandidateFocus = focused.length
+    selectHook = () => { if (++selectCount === 2) core.close(instance, 'study') }
+    await assert.rejects(command('late-duplicate-candidate-selection', {}), /context-changed/)
+    assert.equal(selectCount, 2); assert.equal(created.length, duplicateWrites); assert.equal(focused.length, beforeCandidateFocus)
+    restoreContext()
+    const resumed = await command('normal-after-cancelled-prompts', {})
+    await flushFocus()
+    assert.equal(focused.at(-1), resumed.noteId, 'a cancelled operation must not poison later template creation')
   }
   // Runtime wiring: the research route is earlier than definition capture and all legacy branches.
   {
