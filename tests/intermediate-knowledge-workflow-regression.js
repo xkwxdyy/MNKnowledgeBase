@@ -340,45 +340,24 @@ async function test(name, fn) {
     assert.equal(h.context.MNUtil.docMapSplitMode, 2);
   });
 
-  await test('quick grouping fills only a missing parent relation header and repairs a prior partial grouping', () => {
+  await test('unmade propositions keep their fields unchanged while new and partial groupings gain belonging', () => {
     for (const reuse of [false, true]) {
-      const h = harness(), parent = h.note('P'), originalContent = ['original excerpt'];
-      parent.content = originalContent.slice(); parent.hasRelated = false;
-      const group = h.grouping('TARGET', '所需知识'); if (reuse) parent.addChild(group);
-      let groups = 0, links = 0, copied = 0;
+      const h = harness(), parent = h.note('P'), group = h.grouping('TARGET', '所需知识');
+      parent.comments = [{type: 'LinkNote', noteid: 'SOURCE'}];
+      const before = JSON.stringify(parent.comments); if (reuse) parent.addChild(group);
+      let groups = 0, links = 0;
       h.context.MNUtil.undoGrouping = run => { groups++; run(); };
-      h.Template.findFieldObjectByNormalizedName = owner => owner === parent ? (owner.hasRelated ? {index: 1} : null) : {index: 0};
-      const rawTemplate = {noteId: 'CONFIGURED'};
-      h.Template.requireMakeCardTemplate = () => rawTemplate;
-      h.context.MNNote = {new(raw, resolve) { assert.equal(raw, rawTemplate); assert.equal(resolve, false); return template; }};
-      const template = {
-        noteId: 'CONFIGURED', clone(descendants) {
-          assert.equal(descendants, false); copied++;
-          return {noteId: 'HEADER_COPY', comments: ['related header', 'template sample'],
-            removeCommentsByIndexArr(indices) { assert.deepEqual(Array.from(indices), [1]); this.comments.splice(1, 1); },
-            mergeInto(owner) { assert.equal(groups, 1); assert.equal(owner, parent); owner.hasRelated = true; owner.content.push(...this.comments); }};
-        },
-      };
-      h.Template.getRawCommentIndicesForManagerIndices = () => [0];
-      h.Template.resolveClonedCommentIndicesBySourceIndices = () => [0];
+      h.Template.findFieldObjectByNormalizedName = () => null;
+      h.Template.hasNoteLinkInField = () => false;
+      h.Template.requireMakeCardTemplate = () => assert.fail('quick add must not start preparing the parent template');
       h.Template.createClassificationNoteAsChildNote = owner => { h.calls.create++; return owner.addChild(group); };
-      h.Template.linkParentNote = child => { assert.equal(parent.hasRelated, true); assert.equal(child, group); links++; };
+      h.Template.linkParentNote = () => assert.fail('an unmade parent has no relation field');
+      h.Template.upsertNoteNativeLinkInField = (child, owner, field) => { assert.equal(groups, 1); assert.equal(child, group); assert.equal(owner, parent); assert.equal(field, '所属'); links++; };
       h.Template.focusCreatedTemplateNote = child => assert.equal(child, group);
       assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
       assert.equal(h.calls.create, reuse ? 0 : 1); assert.equal(parent.childNotes.length, 1);
-      assert.equal(groups, 1); assert.equal(links, 1); assert.equal(copied, 1);
-      assert.deepEqual(parent.content, [...originalContent, 'related header']);
-      assert.equal(parent.content.includes('template sample'), false);
+      assert.equal(groups, 1); assert.equal(links, 1); assert.equal(JSON.stringify(parent.comments), before);
     }
-  });
-
-  await test('missing configured parent relation header fails before creating a grouping', () => {
-    const h = harness(); let groups = 0;
-    h.Template.findFieldObjectByNormalizedName = () => null;
-    h.Template.requireMakeCardTemplate = () => { throw Error('configured relation header missing'); };
-    h.context.MNUtil.undoGrouping = () => { groups++; };
-    assert.throws(() => h.Template.createRequiredKnowledgeClassification(h.note('P')), /configured relation header missing/);
-    assert.equal(groups, 0); assert.equal(h.calls.create, 0);
   });
 
   await test('required knowledge shortcut propagates swallowed link failures and rejects late callbacks', () => {
