@@ -296,6 +296,38 @@ async function test(name, fn) {
     }
   });
 
+  await test('quick grouping creation and reuse focus the actual grouping after refresh', async () => {
+    for (const method of ['createRequiredKnowledgeClassification', 'createRequiredPropositionsClassification']) {
+      for (const existingTitle of [null, '所需命题', '“所需知识”相关命题']) {
+        const h = harness(), parent = h.note('P'), events = [], scheduled = [];
+        h.context.RuntimeUtils.getActivePersistentDiagnosticSession = () => null;
+        h.context.MNUtil.delay = seconds => new Promise(resolve => scheduled.push({ seconds, resolve }));
+        let inGroup = false;
+        h.context.MNUtil.undoGrouping = run => {
+          inGroup = true; try { run(); } finally { inGroup = false; events.push('group-finished'); }
+        };
+        const group = h.grouping('TARGET', existingTitle || '所需知识');
+        group.focusInMindMap = duration => {
+          assert.equal(inGroup, false); assert.equal(duration, 0.3); events.push('focus:TARGET');
+        };
+        if (existingTitle) parent.addChild(group);
+        h.Template.createClassificationNoteAsChildNote = owner => owner.addChild(group);
+        h.Template.linkParentNote = () => {};
+        h.Template.refreshTemplateCreationNotes = () => events.push('refresh');
+        assert.equal(h.Template[method](parent), group);
+        assert.equal(events.includes('focus:TARGET'), false, 'focus must wait for native refresh');
+        assert.equal(scheduled.length, 1, 'new and reused groupings must both schedule focus');
+        assert.equal(scheduled[0].seconds, 0.2);
+        if (!existingTitle) assert.deepEqual(events, method === 'createRequiredKnowledgeClassification'
+          ? ['group-finished'] : ['group-finished', 'refresh']);
+        scheduled[0].resolve(); await Promise.resolve(); await Promise.resolve();
+        assert.equal(events.at(-1), 'focus:TARGET');
+        assert.deepEqual(h.calls.errors, []); assert.deepEqual(h.calls.hud, []);
+        assert.deepEqual(h.calls.writes, []); assert.deepEqual(h.calls.review, []);
+      }
+    }
+  });
+
   await test('required knowledge shortcut propagates swallowed link failures and rejects late callbacks', () => {
     const h = harness(), parent = h.note('P');
     h.Template.createClassificationNoteAsChildNote = owner => owner.addChild(h.grouping('NEW', '所需知识'));

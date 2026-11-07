@@ -3322,7 +3322,10 @@ class KnowledgeBaseTemplate {
   static createRequiredPropositionsClassification(note, options = {}) {
     if (!note || this.getNoteType(note, true) !== "命题") throw new Error("请先选中命题卡片");
     const existing = Array.from(note.childNotes || []).find(child => this.isRequiredPropositionsClassification(child));
-    if (existing) return existing;
+    if (existing) {
+      this.focusCreatedTemplateNote(existing);
+      return existing;
+    }
     this.requireConfiguredReference(this.types["归类"].templateNoteId);
     let created, callbackError, completed = false, active = true, started = false;
     try {
@@ -3345,6 +3348,7 @@ class KnowledgeBaseTemplate {
     // Native grouping refreshes the view. The direct scene shortcut must not add
     // empty-comment refresh writes after its undo group has closed.
     if (options.refresh !== false) this.refreshTemplateCreationNotes(note, created);
+    this.focusCreatedTemplateNote(created);
     return created;
   }
 
