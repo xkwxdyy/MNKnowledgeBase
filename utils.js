@@ -3322,18 +3322,38 @@ class KnowledgeBaseTemplate {
   static createRequiredPropositionsClassification(note, options = {}) {
     if (!note || this.getNoteType(note, true) !== "命题") throw new Error("请先选中命题卡片");
     const existing = Array.from(note.childNotes || []).find(child => this.isRequiredPropositionsClassification(child));
-    if (existing) {
+    let fieldSource = null, rawIndices;
+    if (!this.findFieldObjectByNormalizedName(note, "相关链接")) {
+      const configured = this.requireMakeCardTemplate(this.types["命题"].templateNoteId, "命题");
+      fieldSource = MNNote.new(configured, false);
+      const field = this.findFieldObjectByNormalizedName(fieldSource, "相关链接");
+      if (!field) throw new Error("命题模板缺少相关链接字段");
+      rawIndices = this.getRawCommentIndicesForManagerIndices(fieldSource, [field.index]);
+      if (rawIndices.length !== 1) throw new Error("命题模板的相关链接字段无效");
+    }
+    if (existing && !fieldSource && this.hasNoteLinkInField(existing, "所属", note.noteId)) {
       this.focusCreatedTemplateNote(existing);
       return existing;
     }
-    this.requireConfiguredReference(this.types["归类"].templateNoteId);
-    let created, callbackError, completed = false, active = true, started = false;
+    if (!existing) this.requireConfiguredReference(this.types["归类"].templateNoteId);
+    let created = existing, callbackError, completed = false, active = true, started = false;
     try {
       MNUtil.undoGrouping(() => {
         if (!active || started) return;
         started = true;
         try {
-          created = this.createClassificationNoteAsChildNote(note, options.title === "所需知识" ? "所需知识" : "所需命题", "命题", false);
+          // The parent is a proposition; the child classification keeps its own fields.
+          if (fieldSource) {
+            const copy = fieldSource.clone(false);
+            if (!copy || !copy.noteId || copy.noteId === fieldSource.noteId || copy.noteId === note.noteId) throw new Error("命题关系字段复制失败");
+            const retained = this.resolveClonedCommentIndicesBySourceIndices(fieldSource, rawIndices, copy);
+            if (retained.length !== 1 || retained[0] < 0) throw new Error("命题关系字段复制失败");
+            copy.removeCommentsByIndexArr(Array.from({ length: copy.comments.length }, (_, i) => i).filter(i => i !== retained[0]).reverse());
+            copy.title = "";
+            copy.mergeInto(note);
+            if (!this.findFieldObjectByNormalizedName(note, "相关链接")) throw new Error("命题关系字段复制失败");
+          }
+          if (!created) created = this.createClassificationNoteAsChildNote(note, options.title === "所需知识" ? "所需知识" : "所需命题", "命题", false);
           if (!this.isRequiredPropositionsClassification(created)) throw new Error("所需知识归类标识保存失败");
           this.linkParentNote(created);
           completed = true;
@@ -16031,9 +16051,12 @@ class KnowledgeBaseTemplate {
     }
     const noteBrief = this.getDiagnosticNoteBrief(note)
     const noteId = noteBrief.noteId
+    const focusWindow = typeof MNUtil === "undefined" ? undefined : MNUtil.currentWindow
+    const focusNotebook = typeof MNUtil === "undefined" ? undefined : MNUtil.currentNotebookId
     const focus = (stage = "post-refresh-0.2s") => {
       let stepStart = null
       try {
+        if (typeof MNUtil !== "undefined" && (MNUtil.currentWindow !== focusWindow || MNUtil.currentNotebookId !== focusNotebook)) return
         const hasFocusInMindMap = typeof note.focusInMindMap === "function"
         if (diagnosticSession) {
           stepStart = KnowledgeBaseUtils.persistentDiagnosticStepStart(diagnosticSession, `focusCreatedTemplateNote.${stage}`, {

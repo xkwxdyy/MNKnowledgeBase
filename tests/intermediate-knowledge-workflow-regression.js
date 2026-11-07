@@ -26,6 +26,7 @@ function harness() {
   Object.assign(Template, {
     _beginMakeCardPerf() { return null; }, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, _makeCardPerfNow() { return 0; },
     requireConfiguredReference() { return {}; },
+    findFieldObjectByNormalizedName() { return { index: 0 }; }, hasNoteLinkInField() { return true; },
     getKeywordsFromNote() { return ''; }, ifTemplateMerged(note) { return !!note.templated; },
     renewLinks() {}, getFirstClassificationParentNote() { return null; },
   });
@@ -326,6 +327,58 @@ async function test(name, fn) {
         assert.deepEqual(h.calls.writes, []); assert.deepEqual(h.calls.review, []);
       }
     }
+  });
+
+  await test('delayed quick grouping focus preserves a switched notebook and its document view', async () => {
+    const h = harness(), parent = h.note('P'), group = parent.addChild(h.grouping()); let finish;
+    h.context.RuntimeUtils.getActivePersistentDiagnosticSession = () => null;
+    h.context.MNUtil.currentNotebookId = 'original-study'; h.context.MNUtil.docMapSplitMode = 2;
+    h.context.MNUtil.delay = () => new Promise(resolve => { finish = resolve; });
+    group.focusInMindMap = () => assert.fail('stale focus must not run');
+    assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+    h.context.MNUtil.currentNotebookId = 'another-study'; finish(); await Promise.resolve(); await Promise.resolve();
+    assert.equal(h.context.MNUtil.docMapSplitMode, 2);
+  });
+
+  await test('quick grouping fills only a missing parent relation header and repairs a prior partial grouping', () => {
+    for (const reuse of [false, true]) {
+      const h = harness(), parent = h.note('P'), originalContent = ['original excerpt'];
+      parent.content = originalContent.slice(); parent.hasRelated = false;
+      const group = h.grouping('TARGET', '所需知识'); if (reuse) parent.addChild(group);
+      let groups = 0, links = 0, copied = 0;
+      h.context.MNUtil.undoGrouping = run => { groups++; run(); };
+      h.Template.findFieldObjectByNormalizedName = owner => owner === parent ? (owner.hasRelated ? {index: 1} : null) : {index: 0};
+      const rawTemplate = {noteId: 'CONFIGURED'};
+      h.Template.requireMakeCardTemplate = () => rawTemplate;
+      h.context.MNNote = {new(raw, resolve) { assert.equal(raw, rawTemplate); assert.equal(resolve, false); return template; }};
+      const template = {
+        noteId: 'CONFIGURED', clone(descendants) {
+          assert.equal(descendants, false); copied++;
+          return {noteId: 'HEADER_COPY', comments: ['related header', 'template sample'],
+            removeCommentsByIndexArr(indices) { assert.deepEqual(Array.from(indices), [1]); this.comments.splice(1, 1); },
+            mergeInto(owner) { assert.equal(groups, 1); assert.equal(owner, parent); owner.hasRelated = true; owner.content.push(...this.comments); }};
+        },
+      };
+      h.Template.getRawCommentIndicesForManagerIndices = () => [0];
+      h.Template.resolveClonedCommentIndicesBySourceIndices = () => [0];
+      h.Template.createClassificationNoteAsChildNote = owner => { h.calls.create++; return owner.addChild(group); };
+      h.Template.linkParentNote = child => { assert.equal(parent.hasRelated, true); assert.equal(child, group); links++; };
+      h.Template.focusCreatedTemplateNote = child => assert.equal(child, group);
+      assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+      assert.equal(h.calls.create, reuse ? 0 : 1); assert.equal(parent.childNotes.length, 1);
+      assert.equal(groups, 1); assert.equal(links, 1); assert.equal(copied, 1);
+      assert.deepEqual(parent.content, [...originalContent, 'related header']);
+      assert.equal(parent.content.includes('template sample'), false);
+    }
+  });
+
+  await test('missing configured parent relation header fails before creating a grouping', () => {
+    const h = harness(); let groups = 0;
+    h.Template.findFieldObjectByNormalizedName = () => null;
+    h.Template.requireMakeCardTemplate = () => { throw Error('configured relation header missing'); };
+    h.context.MNUtil.undoGrouping = () => { groups++; };
+    assert.throws(() => h.Template.createRequiredKnowledgeClassification(h.note('P')), /configured relation header missing/);
+    assert.equal(groups, 0); assert.equal(h.calls.create, 0);
   });
 
   await test('required knowledge shortcut propagates swallowed link failures and rejects late callbacks', () => {

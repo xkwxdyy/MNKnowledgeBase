@@ -239,6 +239,8 @@ JSB.newAddon = function(mainPath){
      * 注意：此时可能还没有笔记本或文档打开
      */
     controllerWillLayoutSubviews: function(controller) {
+      // Template changes also lay out disabled addons, which receive no toolbar query.
+      if (typeof KnowledgeBaseResearchCore !== 'undefined' && typeof MNUtil !== 'undefined') KnowledgeBaseResearchCore.getRuntime().state(self)
       KnowledgeBaseMergeHistory.schedule()
     },
     sceneWillConnect: function() {

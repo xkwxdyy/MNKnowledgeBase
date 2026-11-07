@@ -57,6 +57,27 @@ async function start(h, id = 'P', instance = h.main) {
   return anchor
 }
 async function tests() {
+  // Exercise the production layout callback: disabled scene addons may receive no toolbar query.
+  {
+    const h = harness(); await start(h)
+    const receiver = h.add('layout-receiver', '归类'); receiver.acceptType = '命题'
+    await h.command('setReceiver', {noteId: receiver.noteId})
+    let finish; h.ocr(() => new Promise(resolve => { finish = resolve }))
+    const pending = h.service.processExcerpt(h.main, h.add('layout-pending'))
+    await Promise.resolve(); await Promise.resolve()
+    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+    const body = main.match(/controllerWillLayoutSubviews: function\(controller\) \{([\s\S]*?)\n    \},/)
+    assert.ok(body, 'production layout callback must be extracted')
+    const layout = vm.runInNewContext('(function(controller){' + body[1] + '})', {
+      self: h.main, MNUtil: {}, KnowledgeBaseMergeHistory: {schedule() {}},
+      KnowledgeBaseResearchCore: {getRuntime: () => h.service},
+    })
+    h.windows.get(h.main.window).active = false; layout({})
+    h.windows.get(h.main.window).active = true; layout({})
+    assert.equal(h.service.state(h.main).receiver.active, false, 'scene exit must stop receiving even when no command queried the disabled addon')
+    finish(); assert.equal((await pending).skipped, 'context-changed')
+    assert.equal(h.calls.some(call => call[0] === 'convert' || call[0] === 'make'), false)
+  }
   {
     const h = harness(), entries = [], previous = global.MNUtil
     global.MNUtil = { log: entry => entries.push(entry) }
