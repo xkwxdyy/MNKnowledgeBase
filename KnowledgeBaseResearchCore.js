@@ -4,6 +4,7 @@ var KnowledgeBaseResearchCore = (function () {
   var ADDON_ID = 'marginnote.extension.mnresearchscene'
   var COMMAND = 'MNKBResearchCommand', RESULT = 'MNKBResearchResult'
   var STORE_KEY = 'MNKB_ResearchCore_v1'
+  var CORE_REVISION = '1.87.11.r2.20261107'
   var REVISION = '1.87.11', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
   var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
@@ -22,13 +23,13 @@ var KnowledgeBaseResearchCore = (function () {
   }
   function errorCode(error) {
     var code = text(value(error, 'code') || value(error, 'message'))
-    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
+    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
   }
   // A bounded metadata-only record also works before MNUtil and the window observers exist.
   function trace(stage, details) {
     try {
       details = details || {}
-      var entry = { at: new Date().toISOString(), side: 'core', version: REVISION, build: REVISION, coreRevision: REVISION, stage: token(stage, 'trace.invalid-stage') }
+      var entry = { at: new Date().toISOString(), side: 'core', version: REVISION, build: REVISION, coreRevision: CORE_REVISION, stage: token(stage, 'trace.invalid-stage') }
       if (details.requestId !== undefined) entry.requestId = token(details.requestId, 'invalid')
       if (details.command !== undefined) entry.command = commands.indexOf(details.command) >= 0 ? details.command : 'unknown-command'
       for (var key of ['reason', 'errorCode', 'errorName', 'notification', 'inputType', 'userInfoType', 'clientVersion', 'initStage']) {
@@ -57,7 +58,7 @@ var KnowledgeBaseResearchCore = (function () {
   // Pipeline timings go directly through MNUtils to MNLog, without synchronous diagnostic-file writes.
   function pipeline(stage, details) {
     try {
-      var entry = { coreRevision: REVISION, stage: token(stage, 'trace.invalid-stage') }
+      var entry = { coreRevision: CORE_REVISION, stage: token(stage, 'trace.invalid-stage') }
       for (var key of ['traceId', 'route', 'phase', 'reason']) if (details && details[key] !== undefined) entry[key] = token(details[key], 'invalid')
       for (var key of ['durationMs', 'queueWaitMs']) if (details && Number.isFinite(details[key])) entry[key] = Math.max(0, Math.round(details[key]))
       for (var key of ['ok', 'pending', 'indexed', 'skipped', 'hasTitle']) if (details && typeof details[key] === 'boolean') entry[key] = details[key]
@@ -235,7 +236,8 @@ var KnowledgeBaseResearchCore = (function () {
         original = note(payload.noteId, s.notebookId)
         type = deps.cardType(original)
         if (deps.assertCard) deps.assertCard(original, type)
-        processed = deps.convert(original) || original
+        processed = deps.convert(original)
+        if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
         deps.syncIndex(original, processed); retarget(original, processed)
         result = deps.makeCard(processed, type, function () { return guard(instance, s.notebookId, lifecycle, explicitCardAction) }, { present: true, addToReview: s.mode === 'intensive' }) || { note: processed }
         processed = result.note || processed
@@ -317,7 +319,8 @@ var KnowledgeBaseResearchCore = (function () {
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
           // No anchor is a supported state: OCR/conversion keeps the original parent.
           phase = 'convert'; phaseStartedAt = Date.now()
-          processed = deps.convert(original) || original
+          processed = deps.convert(original)
+          if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
           log('convert.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'index'; phaseStartedAt = Date.now()
           var indexed = deps.syncIndex(original, processed)
@@ -331,7 +334,7 @@ var KnowledgeBaseResearchCore = (function () {
           phase = 'refresh'; phaseStartedAt = Date.now()
           var presented = await deps.refresh(processed, { focus: !definitionJob, notebookId: job.notebookId, window: instance.window, valid: valid })
           log('refresh.finished', { ok: presented !== false, durationMs: Date.now() - phaseStartedAt })
-          log('excerpt.finished', { ok: true, pending: !!definitionJob || !!(made && made.pending), durationMs: Date.now() - startedAt }); completed = true
+          log('excerpt.finished', { ok: presented !== false, pending: !!definitionJob || !!(made && made.pending), durationMs: Date.now() - startedAt }); completed = true
           return { handled: true, noteId: text(processed.noteId), noteType: job.type, route: route, targetNoteId: target ? text(target.noteId) : '', madeCard: !!made && !made.pending, cardPending: !!(made && made.pending), addedToReview: false }
         } catch (error) {
           log('excerpt.failed', { ok: false, phase: phase, reason: errorCode(error), durationMs: Date.now() - phaseStartedAt })
@@ -503,8 +506,9 @@ var KnowledgeBaseResearchCore = (function () {
           : instance.applyQuickReadingOCRToTitle(n, settings)
       },
       convert: function (n) {
-        var processed = n
-        template().runUndoGroupingWithoutGlobalDBRefresh(function () { processed = template().toNoExcerptVersion(n, undefined, { allowTextExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false }) || n }, { feature: 'mnknowledgebase.research.convert' })
+        var processed
+        template().runUndoGroupingWithoutGlobalDBRefresh(function () { processed = template().toNoExcerptVersion(n, undefined, { allowTextExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false }) }, { feature: 'mnknowledgebase.research.convert' })
+        if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
         return processed
       },
       syncIndex: function (original, processed) {
@@ -577,11 +581,11 @@ var KnowledgeBaseResearchCore = (function () {
     try {
       if (decodeError) throw decodeError
       trace('dispatch.started', meta)
-      response = { version: 1, build: REVISION, coreRevision: REVISION, requestId: text(request && request.requestId), ok: true, result: await getRuntime().dispatch(instance, request) }
+      response = { version: 1, build: REVISION, coreRevision: CORE_REVISION, requestId: text(request && request.requestId), ok: true, result: await getRuntime().dispatch(instance, request) }
       trace('dispatch.succeeded', Object.assign({}, meta, { durationMs: Date.now() - startedAt }))
     } catch (error) {
       trace(decodeError ? 'command.rejected' : 'dispatch.failed', Object.assign({}, meta, { reason: decodeError ? 'request-decode-failed' : 'dispatch-error', errorCode: errorCode(error), errorName: text(error && error.name), durationMs: Date.now() - startedAt }))
-      response = { version: 1, build: REVISION, coreRevision: REVISION, requestId: text(request && request.requestId), ok: false, error: { code: text(error && (error.code || error.message)) || 'exception', message: text(error && error.message) || '科研操作失败' } }
+      response = { version: 1, build: REVISION, coreRevision: CORE_REVISION, requestId: text(request && request.requestId), ok: false, error: { code: text(error && (error.code || error.message)) || 'exception', message: text(error && error.message) || '科研操作失败' } }
     }
     try {
       MNUtil.postNotification(RESULT, { window: instance.window, json: JSON.stringify(response) })
@@ -591,6 +595,6 @@ var KnowledgeBaseResearchCore = (function () {
     }
   }
   trace('module.loaded', { hasMNUtil: typeof MNUtil !== 'undefined', hasDefaults: typeof NSUserDefaults !== 'undefined' })
-  return { create: create, getRuntime: getRuntime, handleNotification: handleNotification, sceneSnapshot: sceneSnapshot, trace: trace, pipeline: pipeline, diagnosticsKey: DIAGNOSTICS_KEY, coreRevision: REVISION, commandNotification: COMMAND, resultNotification: RESULT, addonId: ADDON_ID }
+  return { create: create, getRuntime: getRuntime, handleNotification: handleNotification, sceneSnapshot: sceneSnapshot, trace: trace, pipeline: pipeline, diagnosticsKey: DIAGNOSTICS_KEY, coreRevision: CORE_REVISION, commandNotification: COMMAND, resultNotification: RESULT, addonId: ADDON_ID }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseResearchCore

@@ -57,6 +57,21 @@ async function start(h, id = 'P', instance = h.main) {
   return anchor
 }
 async function tests() {
+  {
+    const h = harness(), entries = [], previous = global.MNUtil
+    global.MNUtil = { log: entry => entries.push(entry) }
+    try {
+      h.deps.refresh = () => false
+      await h.service.processExcerpt(h.main, h.add('presentation-not-confirmed'))
+      assert.equal(entries.filter(e => e.message === 'excerpt.finished').at(-1).detail.ok, false)
+    } finally { if (previous === undefined) delete global.MNUtil; else global.MNUtil = previous }
+  }
+  {
+    const h = harness(), original = h.add('no-conversion-result')
+    h.deps.convert = () => undefined
+    await assert.rejects(h.service.processExcerpt(h.main, original), /excerpt-conversion-failed/)
+    assert.equal(h.calls.some(c => ['index', 'make', 'refresh'].includes(c[0])), false, 'Failed conversion must not continue against the stale backing source')
+  }
   // Execute real parent-link maintenance for an unformatted project, including JSB swallowing errors.
   {
     const fixtureSource = fs.readFileSync(path.join(__dirname, 'definition-related-links-regression.js'), 'utf8')
@@ -128,6 +143,13 @@ async function tests() {
     const failed = add('失败课题', '命题'); await project(failed)
     await assert.rejects(core.processExcerpt(instance, add('失败摘录', '定义')), /fixture-copy-failed/)
     assert.equal(failed.childNotes.length, 0); cloneFailure = false
+    await command('stopProject', {})
+    const savedConverter = T.toNoExcerptVersion
+    T.toNoExcerptVersion = () => { throw Error('native-conversion-failed') }
+    const beforeFailure = calls.length
+    await assert.rejects(core.processExcerpt(instance, add('原生转换失败', '定义')), /excerpt-conversion-failed|native-conversion-failed/)
+    assert.equal(calls.slice(beforeFailure).some(c => c[0] === 'index'), false)
+    T.toNoExcerptVersion = savedConverter
     undoMode = 'defer'; const deferred = add('延后课题', '命题'); await project(deferred)
     await assert.rejects(core.processExcerpt(instance, add('延后摘录', '定义')), /classification-create-failed/)
     delayed(); assert.equal(deferred.childNotes.length, 0); assert.equal(deferred.comments.length, 0)
@@ -370,7 +392,7 @@ async function tests() {
     vm.runInContext('class Template {' + actualMake + '}\nthis.KnowledgeBaseTemplate = Template', context)
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
-      types: { 归类: { colorIndex: 0 } }, assertExcerptShellLocation() {},
+      types: { 归类: { colorIndex: 0 } }, checkExcerptShellLocation() {},
       getNoteType: () => '命题',
       assertMakeCardTemplateAvailable: () => {},
       getQuickReadingMakeCardPolicy: () => ({ mode: 'rough', noteType: '命题' }),
@@ -422,7 +444,7 @@ async function tests() {
     vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports, key = core.diagnosticsKey
     const logs = () => JSON.parse(records.get(key))
-    assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.11')
+    assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.11.r2.20261107')
     assert.equal(logs()[0].stage, 'module.loaded'); assert.equal(logs()[0].hasMNUtil, false, 'Module load is visible before MNUtil exists')
     context.MNUtil = { currentWindow: win, currentNotebookId: 'study', log: line => lines.push(line), postNotification: (name, info) => { if (sendFails) throw Error('PRIVATE_BODY_SHOULD_NOT_BE_LOGGED'); responses.push({ name, info, data: JSON.parse(info.json) }) } }
     const dictionary = fields => ({ objectForKey(k) { return fields[k] } })
@@ -431,7 +453,7 @@ async function tests() {
     const envelope = (json, window = win) => ({ userInfo() { return dictionary({ window, json }) } })
     await core.handleNotification(instance, envelope(wrappedString(JSON.stringify(request('native-string')))))
     assert.equal(responses.at(-1).data.requestId, 'native-string'); assert.equal(responses.at(-1).data.ok, true)
-    assert.equal(responses.at(-1).data.coreRevision, '1.87.11'); assert.equal(responses.at(-1).data.build, '1.87.11')
+    assert.equal(responses.at(-1).data.coreRevision, '1.87.11.r2.20261107'); assert.equal(responses.at(-1).data.build, '1.87.11')
     assert.equal(responses.at(-1).info.window, win)
     const nativeRequest = dictionary({ ...request('native-dictionary'), version: { integerValue() { return 1 } }, payload: dictionary({ title: 'PRIVATE_CARD_TITLE' }) })
     await core.handleNotification(instance, envelope(nativeRequest))
@@ -465,7 +487,7 @@ async function tests() {
     assert.deepEqual(dispatchStages, ['command.received', 'dispatch.started', 'dispatch.succeeded', 'result.sent'])
     for (let i = 0; i < 85; i++) core.trace('test.bound', { requestId: 'bound-' + i })
     assert.equal(logs().length, 80); assert.equal(logs()[0].requestId, 'bound-5')
-    assert.ok(logs().every(item => item.side === 'core' && item.version === '1.87.11' && item.build === '1.87.11' && item.coreRevision === '1.87.11'))
+    assert.ok(logs().every(item => item.side === 'core' && item.version === '1.87.11' && item.build === '1.87.11' && item.coreRevision === '1.87.11.r2.20261107'))
     context.NSUserDefaults.standardUserDefaults = () => { throw Error('unavailable') }
     context.MNUtil.log = () => { throw Error('unavailable') }; context.console.log = () => { throw Error('unavailable') }
     assert.doesNotThrow(() => core.trace('test.no-sinks'))

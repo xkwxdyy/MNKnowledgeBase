@@ -231,6 +231,8 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
         this.groupNoteId = target.noteId
         target.startPage = fault === 'missing-final-page' ? null : fault === 'wrong-final-page' ? 99 : this.startPage
         if (fault === 'wrong-final-doc') target.docMd5 = 'OTHER-DOC'
+        if (fault === 'lost-source-page') this.startPage = null
+        if (fault === 'changed-source-doc') this.docMd5 = 'OTHER-DOC'
         target.comments.push({ type: 'LinkNote', noteid: fault === 'wrong-source' ? 'OTHER' : this.noteId })
       },
       removeFromParent() { parent.childNotes = parent.childNotes.filter(n => n !== this); this.parentNote = null }
@@ -238,7 +240,7 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
     parent.childNotes.push(note); context.__registry.set(note.noteId, note)
     return { T, context, parent, note, targets, pins }
   }
-  for (const fault of ['noop', 'untitled', 'wrong-source', 'throw', 'wrong-created-doc', 'missing-final-page', 'wrong-final-page', 'wrong-final-doc']) {
+  for (const fault of ['noop', 'untitled', 'wrong-source', 'throw', 'wrong-created-doc', 'wrong-final-doc', 'lost-source-page', 'changed-source-doc']) {
     const f = fixture(fault), title = f.note.noteTitle
     assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), undefined, fault)
     assert.equal(f.note.noteTitle, title, `${fault}: preserve source title`)
@@ -253,11 +255,18 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
   assert.equal(f.targets.length, 1, 'repeated conversion must not allocate another empty card')
   assert.equal(f.pins.length, 1)
   assert.equal(converted.noteTitle, 'Original title')
-  const savedPage = converted.startPage
-  converted.startPage = null
-  assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /target-location-unverified/)
-  assert.equal(f.targets.length, 1, 'A broken previous conversion must not allocate a replacement on retry')
-  converted.startPage = savedPage
+  for (const page of [null, 99]) {
+    converted.startPage = page
+    assert.equal(f.T.toNoExcerptVersion(f.note, f.parent), converted)
+    assert.equal(f.targets.length, 1, 'The preserved source locator permits reuse without creating another shell')
+  }
+  for (const fault of ['missing-final-page', 'wrong-final-page']) {
+    const g = fixture(fault), target = g.T.toNoExcerptVersion(g.note, g.parent)
+    assert.equal(g.T.toNoExcerptVersion(g.note, g.parent), target)
+    assert.equal(g.targets.length, 1); assert.equal(g.pins.length, 1)
+    assert.equal(g.context.__registry.get('SOURCE').startPage, 1)
+    assert.equal(target.comments[0].noteid, 'SOURCE')
+  }
   converted.comments = [{ type: 'LinkNote', noteid: 'OTHER' }]
   assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /non-excerpt-merged-source-unverified/)
   assert.equal(f.targets.length, 1, 'unverified group must reject before creation')
@@ -274,23 +283,39 @@ function assertHistoricalShellPreflightAndDependencyGate() {
     childNotes: [{ noteId: 'CHILD' }], comments: [{ type: 'TextNote', text: 'Keep proof' }, { type: 'LinkNote', noteid: 'BACKING' }] }
   context.__registry.set('BACKING', backing); context.__registry.set('SHELL', shell)
   T.shouldAutoAddToReview = () => false
-  T.assertMakeCardTemplateAvailable = () => assert.fail('Historical location failure must stop before template mutations')
+  let preflight = 0
+  T.assertMakeCardTemplateAvailable = () => { preflight++; throw Error('reached-template-boundary') }
   const original = JSON.stringify(shell)
   assert.equal(T.inspectBrokenExcerptShell(shell).status, 'repairable')
-  for (const method of ['makeNote', 'makeCard']) assert.throws(() => T[method](shell), error => error.code === 'KB_EXCERPT_LOCATION_INVALID')
+  for (const method of ['makeNote', 'makeCard']) assert.throws(() => T[method](shell), /reached-template-boundary/)
   assert.equal(JSON.stringify(shell), original)
   shell.docMd5 = backing.docMd5; shell.startPage = null
-  assert.throws(() => T.assertExcerptShellLocation(shell), /定位/)
+  assert.equal(T.inspectBrokenExcerptShell(shell).status, 'source-backed', 'Unknown shell page is metadata uncertainty, not proof that the source locator is broken')
+  for (const method of ['makeNote', 'makeCard']) assert.throws(() => T[method](shell), /reached-template-boundary/)
+  assert.equal(preflight, 4, 'The real makeNote and makeCard entries reach normal template processing')
   shell.startPage = backing.startPage
-  assert.equal(T.assertExcerptShellLocation(shell).status, 'healthy')
+  assert.equal(T.checkExcerptShellLocation(shell).status, 'healthy')
   shell.docMd5 = 'OTHER-PDF'; backing.groupNoteId = 'UNRELATED'
-  assert.equal(T.assertExcerptShellLocation(shell).status, 'healthy', 'An ordinary reference is not a merged backing source')
+  assert.equal(T.checkExcerptShellLocation(shell).status, 'healthy', 'An ordinary reference is not a merged backing source')
   delete context.MNNote.excerptContainerCreationVersion
   const parent = { noteId: 'P', notebookId: 'BOOK', createChildNote: () => assert.fail('Old MNUtils must stop before creation') }
   const source = { noteId: 'NEW', notebookId: 'BOOK', docMd5: 'PDF', startPage: 37, excerptType: 'image', parentNote: parent }
   assert.throws(() => T.toNoExcerptVersion(source), /更新 MNUtils/)
 }
 
+function assertSwallowedUndoCallbackFailures() {
+  const c = loadTemplate(), T = c.KnowledgeBaseTemplate, util = c.MNUtil
+  util.currentNotebookId = 'BOOK'
+  const original = () => {}; util.refreshAfterDBChanged = original
+  util.undoGroupingNotRefresh = fn => { try { fn() } catch (_) {} }
+  for (const failure of [Error('callback failed'), null]) {
+    let caught = false
+    try { T.runUndoGroupingWithoutGlobalDBRefresh(() => { throw failure }) } catch (error) { caught = true; assert.equal(error, failure) }
+    assert.equal(caught, true, 'A swallowed Native callback exception must still reach the caller')
+    assert.equal(util.refreshAfterDBChanged, original); assert.equal(util._suppressRefreshAfterDBChangedDepth, 0)
+  }
+}
+assertSwallowedUndoCallbackFailures()
 assertHistoricalShellPreflightAndDependencyGate()
 function assertConversionPreservesDescendantTrees() {
   for (const silentMoveFailure of [false, true]) {

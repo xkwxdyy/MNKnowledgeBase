@@ -6,13 +6,6 @@ const path = require('node:path')
 const vm = require('node:vm')
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
 const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
-function method(start, end) {
-  const a = source.indexOf(start), b = source.indexOf(end, a + start.length)
-  assert(a >= 0 && b > a)
-  return source.slice(a, b)
-}
-const actualMake = method('  static makeCard(note,', '\n  /**')
-const actualUndo = method('  static runUndoGroupingWithoutGlobalDBRefresh(', '\n  static async runUndoGroupingWithoutGlobalDBRefreshAsync(')
 function fixture() {
   const calls = [], notes = new Map(), stored = new Map(), window = {}, instance = { window }
   let converted, made, deferred, applying = false, makeError, active = true
@@ -25,14 +18,14 @@ function fixture() {
     Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: util.currentNotebookId } }) }),
       immersiveTemplateForAddon: () => ({ allowed: active, config: { scene: 'research' } }) },
     NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: key => stored.get(key), setObjectForKey: (value, key) => stored.set(key, value) }) },
-    MNNote: { new: id => notes.get(id) },
+    MNNote: { new: id => id && typeof id === 'object' ? id : notes.get(id) },
     IntermediateKnowledgeIndexer: { upsertIncrementalIndexEntry: () => ({ success: true }) },
-    KnowledgeBaseUtils: { addErrorLog: error => { throw error } },
+    KnowledgeBaseUtils: { log() {}, addErrorLog: error => { throw error } },
   })
-  vm.runInContext('this.KnowledgeBaseTemplate = class {' + actualMake + '\n' + actualUndo + '}', context)
+  vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate', context)
   const T = context.KnowledgeBaseTemplate
   Object.assign(T, {
-    types: { 归类: { colorIndex: 0 } }, assertExcerptShellLocation() {}, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
+    types: { 归类: { colorIndex: 0 } }, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
     getNoteType: () => '命题', assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
     getQuickReadingMakeCardPolicy: () => ({ mode: 'rough' }),
     makeQuickReadingRoughCard: () => { throw Error('saved rough policy must not replace explicit full make') },
@@ -66,6 +59,19 @@ function fixture() {
 }
 const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].includes(row[0]))
 ;(async () => {
+  // Match the exported device log: shell page is null; the native backing excerpt has page 152.
+  {
+    const h = fixture(), parent = h.add('parent'), backing = h.add('backing'), shell = h.add('shell', parent)
+    Object.assign(backing, { docMd5: 'SOURCE-PDF', startPage: 152, groupNoteId: shell.noteId })
+    Object.assign(shell, { docMd5: 'SOURCE-PDF', startPage: null, comments: [{ type: 'LinkNote', noteid: backing.noteId }] })
+    assert.equal(h.T.inspectBrokenExcerptShell(shell).status, 'source-backed')
+    const result = await h.command(shell)
+    assert.equal(result.noteId, shell.noteId); assert.equal(result.cardPending, false)
+    assert.equal(h.calls.filter(c => c[0] === 'fields').length, 1)
+    assert.equal(h.calls.filter(c => c[0] === 'links').length, 1)
+    assert.ok(h.calls.some(c => c[0] === 'focus' && c[1] === shell.noteId))
+    assert.equal(shell.comments[0].noteid, backing.noteId); assert.equal(backing.startPage, 152)
+  }
   {
     const h = fixture(), parent = h.add('parent'), sourceNote = h.add('excerpt', parent), converted = h.add('converted', parent)
     h.convertTo(converted)

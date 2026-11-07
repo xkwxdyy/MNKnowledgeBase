@@ -385,7 +385,56 @@ async function assertAddTemplateFocusDoesNotSelect(KnowledgeBaseTemplate, contex
   assert.strictEqual(multiSelectCount, 0, 'focus retries must never enter multiple-selection mode');
 }
 
+async function assertLoggedNullPageShellThroughToolbar() {
+  const c = createUndoContext(), T = loadKnowledgeBaseTemplate(c), events = [], notes = new Map()
+  c.KnowledgeBaseConfig = { config: {} }
+  c.MNNote = { new: input => input && typeof input === 'object' ? input : notes.get(input) }
+  const backing = { noteId: 'BACKING', notebookId: 'NOTEBOOK-1', docMd5: 'PDF', startPage: 152, groupNoteId: 'SHELL' }
+  const shell = { noteId: 'SHELL', notebookId: 'NOTEBOOK-1', docMd5: 'PDF', startPage: null, colorIndex: 10,
+    comments: [{ type: 'LinkNote', noteid: backing.noteId }, { type: 'TextNote', text: 'Proof remains intact' }],
+    childNotes: [{ noteId: 'CHILD' }], focusInMindMap() { events.push('focus') } }
+  notes.set(backing.noteId, backing); notes.set(shell.noteId, shell)
+  Object.assign(T, {
+    shouldAutoAddToReview: () => false, assertMakeCardTemplateAvailable() {}, getQuickReadingMakeCardPolicy: () => ({ mode: 'normal' }),
+    isIntermediateKnowledge: () => false, isOldTemplateCard: () => false, getNoteType: () => '命题',
+    sanitizeNoteCommentsForMake() {}, processNote: n => n, renewNote: n => n,
+    mergeTemplateAndAutoMoveNoteContent() { events.push('fields') }, templateMergedCardMake() { events.push('links') },
+    queueIntermediateKnowledgeCompletion() {}, completeIntermediateKnowledge() {}, syncFinalMakeCardIndex: () => ({ success: true }),
+    _beginMakeCardPerf() {}, _finishMakeCardPerf() {}, _recordMakeCardPerf() {}, _makeCardPerfNow: () => 0,
+  })
+  const before = JSON.stringify([shell.comments, shell.childNotes, backing])
+  const helperStart = toolbarSource.indexOf('  function _xdyy_makeNoteWithPreProcessSafety(')
+  const helperEnd = toolbarSource.indexOf('\n  function _xdyy_getPreprocessFnSafe(', helperStart)
+  const actionStart = toolbarSource.indexOf('  global.registerCustomAction("makeNote",')
+  const actionEnd = toolbarSource.indexOf('\n  // doubleClickMakeNote', actionStart)
+  assert(helperStart >= 0 && helperEnd > helperStart && actionStart >= 0 && actionEnd > actionStart)
+  Object.assign(c, {
+    global: { registerCustomAction(name, fn) { c.toolbarMakeNote = fn } },
+    _xdyy_createMakeCardPerfTrace: () => ({ traceId: 'logged-null-page' }), _xdyy_makeCardPerfNow: () => 0,
+    _xdyy_recordMakeCardPerf() {}, _xdyy_finishMakeCardPerf: (_, detail) => events.push(detail.status),
+    _xdyy_logMakeCardPerf: (message, detail, level) => { if (level === 'error') throw Error(message + JSON.stringify(detail)) },
+    _xdyy_getNoteIdSafe: n => n.noteId, _xdyy_getSafeFocusNotesFromContext: context => context.focusNotes,
+    _xdyy_prepareNoteForSafeMakeNote() {}, _xdyy_invalidateKnowledgeBaseTemplateCaches() {}, _xdyy_hasUnsafeComments: () => false,
+    _xdyy_shouldUsePreProcessSafePath: () => false, _xdyy_syncBottomUpInlineLinksWithParent() {}, _xdyy_ensureProofApplicationLinksAfterMakeNote() {},
+    _xdyy_syncKnowledgeBaseIncrementalIndex: () => ({ success: true }), _xdyy_createMakeNoteLocateSnapshot: () => ({}),
+    _xdyy_isAuthorNoteLike: () => false, _xdyy_isJournalNoteLike: () => false,
+    _xdyy_resolvePostMakeLocateNote: (_, n) => n, _xdyy_refreshNotesAfterMakeCardDBRefresh() {},
+    _xdyy_ensureProofLinkedNotesInReview: async () => ({ status: 'skipped' }),
+  })
+  const undoStart = toolbarSource.indexOf('function _xdyy_runUndoGroupingWithoutGlobalDBRefresh(')
+  const undoEnd = toolbarSource.indexOf('\nfunction _xdyy_refreshNoteLocally', undoStart)
+  assert(undoStart >= 0 && undoEnd > undoStart)
+  vm.runInContext(toolbarSource.slice(undoStart, undoEnd) + '\n' + toolbarSource.slice(helperStart, helperEnd) + '\n' + toolbarSource.slice(actionStart, actionEnd), c)
+  await c.toolbarMakeNote({ focusNotes: [shell] })
+  assert.equal(events.filter(x => x === 'fields').length, 1)
+  assert.equal(events.filter(x => x === 'links').length, 1)
+  assert.equal(events.at(-1), 'success')
+  assert.ok(events.includes('focus'))
+  assert.equal(JSON.stringify([shell.comments, shell.childNotes, backing]), before, 'Toolbar keeps the original locator, proof and child identities')
+}
+
 async function run() {
+  await assertLoggedNullPageShellThroughToolbar();
   const knowledgeBaseContext = createUndoContext();
   const KnowledgeBaseTemplate = loadKnowledgeBaseTemplate(knowledgeBaseContext);
   assertUndoRefreshContract(

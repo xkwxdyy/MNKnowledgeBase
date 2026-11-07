@@ -1837,7 +1837,8 @@ class KnowledgeBaseTemplate {
     let didThrow = false;
 
     const executeBlock = () => {
-      blockResult = block();
+      try { blockResult = block(); }
+      catch (error) { blockError = error; didThrow = true; throw error; }
       return blockResult;
     };
 
@@ -1938,7 +1939,8 @@ class KnowledgeBaseTemplate {
     let didThrow = false
 
     const executeBlock = () => {
-      blockResult = block(operation)
+      try { blockResult = block(operation) }
+      catch (error) { blockError = error; didThrow = true; throw error }
       return blockResult
     }
 
@@ -2220,10 +2222,10 @@ class KnowledgeBaseTemplate {
       const sameStartPage = shellIdentity.startPage !== null &&
         shellIdentity.startPage === sourceIdentity.startPage;
       const missingStartPage = sameDocument && shellIdentity.startPage === null;
-      result.status = sameDocument && sameStartPage ? "healthy" : "repairable";
+      result.status = sameDocument && sameStartPage ? "healthy" : missingStartPage ? "source-backed" : "repairable";
       result.reason = sameDocument && sameStartPage
         ? "documentIdentityMatches"
-        : (missingStartPage ? "documentStartPageMissing" : "documentIdentityMismatch");
+        : (missingStartPage ? "shellPageNotMaterialized" : "documentIdentityMismatch");
       return result;
     }
 
@@ -2234,13 +2236,11 @@ class KnowledgeBaseTemplate {
     return result;
   }
 
-  static assertExcerptShellLocation(note, entrypoint = "makeCard") {
+  static checkExcerptShellLocation(note, entrypoint = "makeCard") {
     const inspection = this.inspectBrokenExcerptShell(note);
-    if (inspection.status !== "repairable") return inspection;
+    // Shell metadata alone cannot prove a broken locator; template operations keep the source intact.
     this.logBrokenExcerptShellInspection(inspection, { entrypoint, repairEnabled: false });
-    const error = new Error("卡片外壳的原文定位身份与摘录不一致，制卡已停止；原卡、摘录和链接保持，请先检查历史卡片");
-    error.code = "KB_EXCERPT_LOCATION_INVALID";
-    throw error;
+    return inspection;
   }
 
   static logBrokenExcerptShellInspection(inspection, options = {}) {
@@ -3362,7 +3362,7 @@ class KnowledgeBaseTemplate {
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeCard(current, addToReview, reviewEverytime, { ...options, silent: true }))) return note
-    this.assertExcerptShellLocation(note, "makeCard");
+    this.checkExcerptShellLocation(note, "makeCard");
     this.assertMakeCardTemplateAvailable(note, { ...options, directMakeCard: true })
     const perf = this._beginMakeCardPerf("makeCard", note, { addToReview, reviewEverytime });
     try {
@@ -3683,7 +3683,7 @@ class KnowledgeBaseTemplate {
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeNote(current, addToReview, reviewEverytime, false, { ...options, silent: true }))) return note
-    this.assertExcerptShellLocation(note, "makeNote");
+    this.checkExcerptShellLocation(note, "makeNote");
     this.assertMakeCardTemplateAvailable(note, options)
     const perf = this._beginMakeCardPerf("makeNote", note, { addToReview, reviewEverytime, focus });
     try {
@@ -4869,7 +4869,7 @@ class KnowledgeBaseTemplate {
       }
       const sourceIdentity = this.getNoteDocumentIdentity(note), targetIdentity = this.getNoteDocumentIdentity(existingTarget)
       if (!sourceIdentity.docMd5 || sourceIdentity.startPage === null ||
-        sourceIdentity.docMd5.toLowerCase() !== targetIdentity.docMd5.toLowerCase() || sourceIdentity.startPage !== targetIdentity.startPage) {
+        sourceIdentity.docMd5.toLowerCase() !== targetIdentity.docMd5.toLowerCase()) {
         throw new Error("non-excerpt-target-location-unverified；已停止重复制卡，请检查原文定位")
       }
       return existingTarget
@@ -4966,8 +4966,10 @@ class KnowledgeBaseTemplate {
         }
         const assertLocation = () => {
           const current = MNNote.new(newNote.noteId, false), identity = this.getNoteDocumentIdentity(current)
-          if (!current || current.notebookId !== note.notebookId || identity.docMd5.toLowerCase() !== requestedDocId.toLowerCase() || identity.startPage !== requestedPageNumber) {
-            throw new Error("non-excerpt-target-location-unverified；外壳未取得真实原文定位，请撤销本次制卡")
+          const backing = MNNote.new(oldNoteId, false), backingIdentity = this.getNoteDocumentIdentity(backing)
+          if (!current || current.notebookId !== note.notebookId || identity.docMd5.toLowerCase() !== requestedDocId.toLowerCase() ||
+            !backing || backing.notebookId !== note.notebookId || backingIdentity.docMd5.toLowerCase() !== requestedDocId.toLowerCase() || backingIdentity.startPage !== requestedPageNumber) {
+            throw new Error("non-excerpt-target-location-unverified；源摘录定位未通过核验，请撤销本次制卡")
           }
         }
         const sourceTitle = note.noteTitle
@@ -5012,6 +5014,7 @@ class KnowledgeBaseTemplate {
             newNoteId: String(newNote.noteId || ""),
             parentNoteId,
             sourceTitleRestored: note.noteTitle === sourceTitle,
+            reason: /^[a-z][a-z0-9-]{1,80}$/.test(String(error && error.message || "").split("；")[0]) ? String(error.message).split("；")[0] : "exception",
             targetPreserved: true
           })
           // Native may have partially committed. Keep both objects for user undo;
