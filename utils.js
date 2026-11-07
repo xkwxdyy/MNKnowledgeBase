@@ -2234,6 +2234,15 @@ class KnowledgeBaseTemplate {
     return result;
   }
 
+  static assertExcerptShellLocation(note, entrypoint = "makeCard") {
+    const inspection = this.inspectBrokenExcerptShell(note);
+    if (inspection.status !== "repairable") return inspection;
+    this.logBrokenExcerptShellInspection(inspection, { entrypoint, repairEnabled: false });
+    const error = new Error("卡片外壳的原文定位身份与摘录不一致，制卡已停止；原卡、摘录和链接保持，请先检查历史卡片");
+    error.code = "KB_EXCERPT_LOCATION_INVALID";
+    throw error;
+  }
+
   static logBrokenExcerptShellInspection(inspection, options = {}) {
     if (!inspection || inspection.status !== "repairable") return false;
     const shellNoteId = String(inspection.shellNote && inspection.shellNote.noteId || "").trim();
@@ -3353,6 +3362,7 @@ class KnowledgeBaseTemplate {
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeCard(current, addToReview, reviewEverytime, { ...options, silent: true }))) return note
+    this.assertExcerptShellLocation(note, "makeCard");
     this.assertMakeCardTemplateAvailable(note, { ...options, directMakeCard: true })
     const perf = this._beginMakeCardPerf("makeCard", note, { addToReview, reviewEverytime });
     try {
@@ -3673,6 +3683,7 @@ class KnowledgeBaseTemplate {
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeNote(current, addToReview, reviewEverytime, false, { ...options, silent: true }))) return note
+    this.assertExcerptShellLocation(note, "makeNote");
     this.assertMakeCardTemplateAvailable(note, options)
     const perf = this._beginMakeCardPerf("makeNote", note, { addToReview, reviewEverytime, focus });
     try {
@@ -4856,6 +4867,11 @@ class KnowledgeBaseTemplate {
         !this.hasConvertedExcerptSource(existingTarget, sourceId)) {
         throw new Error("non-excerpt-merged-source-unverified")
       }
+      const sourceIdentity = this.getNoteDocumentIdentity(note), targetIdentity = this.getNoteDocumentIdentity(existingTarget)
+      if (!sourceIdentity.docMd5 || sourceIdentity.startPage === null ||
+        sourceIdentity.docMd5.toLowerCase() !== targetIdentity.docMd5.toLowerCase() || sourceIdentity.startPage !== targetIdentity.startPage) {
+        throw new Error("non-excerpt-target-location-unverified；已停止重复制卡，请检查原文定位")
+      }
       return existingTarget
     }
     let parentNote = inputParentNote || note.parentNote
@@ -4885,8 +4901,15 @@ class KnowledgeBaseTemplate {
         const sourceExcerptSnapshot = excerptSafety && typeof excerptSafety.captureNativeExcerptSnapshot === "function"
           ? excerptSafety.captureNativeExcerptSnapshot(note.note || note) : null
         const parentNoteId = String(parentNote && parentNote.noteId || "")
-        const requestedDocId = String(note.docMd5 || note.docId || "").trim()
-        const requestedPageNumber = Number(note.startPage)
+        const sourceIdentity = this.getNoteDocumentIdentity(note)
+        const requestedDocId = sourceIdentity.docMd5, requestedPageNumber = sourceIdentity.startPage
+        if (!requestedDocId || requestedPageNumber === null || !Number.isInteger(requestedPageNumber) || requestedPageNumber < 0) {
+          throw new Error("non-excerpt-source-location-unavailable；原摘录缺少有效文档或页码，未创建替代卡")
+        }
+        if (MNNote.excerptContainerCreationVersion !== 1) {
+          throw new Error("请配套更新 MNUtils 并重启 MarginNote；当前运行版本不支持保留摘录定位的建卡方式")
+        }
+        if (parentNote && parentNote.notebookId !== note.notebookId) throw new Error("different-notebook")
         const conversionTraceId = `kb_no_excerpt_${String(oldNoteId || "unknown")}_${Date.now()}`
         const logConversionDiagnostic = (message, level, detail) => {
           try {
@@ -4915,12 +4938,10 @@ class KnowledgeBaseTemplate {
           markdown: true,
           color: note.colorIndex,
         }
-        // Child creation otherwise defaults to the current document, not the source excerpt.
-        if (requestedDocId) {
-          config.docId = requestedDocId
-          if (Number.isFinite(requestedPageNumber)) config.pageNumber = requestedPageNumber
-        }
-        if (!parentNote) config.notebookId = note.notebookId
+        // Select the source document without forcing the page-only DB creation API (#468).
+        config.excerptContainer = true
+        config.docId = requestedDocId
+        config.notebookId = note.notebookId
         let newNote = parentNote
           ? parentNote.createChildNote(config, createChildUndoGrouping)
           : MNNote.new(config)
@@ -4937,6 +4958,18 @@ class KnowledgeBaseTemplate {
           throw new Error("non-excerpt-create-failed")
         }
         
+        if (newNote.noteId === oldNoteId || newNote.noteId === parentNoteId) throw new Error("non-excerpt-create-identity-unverified")
+        newNote = MNNote.new(newNote.noteId, false)
+        const createdIdentity = this.getNoteDocumentIdentity(newNote)
+        if (!newNote || newNote.notebookId !== note.notebookId || createdIdentity.docMd5.toLowerCase() !== requestedDocId.toLowerCase()) {
+          throw new Error("non-excerpt-create-location-unverified；未合并原摘录，请撤销本次建卡")
+        }
+        const assertLocation = () => {
+          const current = MNNote.new(newNote.noteId, false), identity = this.getNoteDocumentIdentity(current)
+          if (!current || current.notebookId !== note.notebookId || identity.docMd5.toLowerCase() !== requestedDocId.toLowerCase() || identity.startPage !== requestedPageNumber) {
+            throw new Error("non-excerpt-target-location-unverified；外壳未取得真实原文定位，请撤销本次制卡")
+          }
+        }
         const sourceTitle = note.noteTitle
         const sourceChildren = Array.from(note.childNotes || [])
         const sourceChildIds = sourceChildren.map(child => String(child.noteId || ""))
@@ -4968,6 +5001,7 @@ class KnowledgeBaseTemplate {
           if (!this.hasConvertedExcerptSource(newNote, oldNoteId)) {
             throw new Error("non-excerpt-merge-unverified")
           }
+          assertLocation()
           if (excerptSafety && sourceExcerptSnapshot !== null) excerptSafety.assertNativeExcerptSnapshot(oldNoteId, sourceExcerptSnapshot)
           if (sourceChildren.length) assertConvertedChildren()
         } catch (error) {

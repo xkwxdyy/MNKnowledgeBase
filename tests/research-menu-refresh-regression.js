@@ -32,7 +32,7 @@ function fixture() {
   vm.runInContext('this.KnowledgeBaseTemplate = class {' + actualMake + '\n' + actualUndo + '}', context)
   const T = context.KnowledgeBaseTemplate
   Object.assign(T, {
-    types: { 归类: { colorIndex: 0 } }, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
+    types: { 归类: { colorIndex: 0 } }, assertExcerptShellLocation() {}, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
     getNoteType: () => '命题', assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
     getQuickReadingMakeCardPolicy: () => ({ mode: 'rough' }),
     makeQuickReadingRoughCard: () => { throw Error('saved rough policy must not replace explicit full make') },

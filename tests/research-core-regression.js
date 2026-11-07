@@ -57,6 +57,81 @@ async function start(h, id = 'P', instance = h.main) {
   return anchor
 }
 async function tests() {
+  // Execute real parent-link maintenance for an unformatted project, including JSB swallowing errors.
+  {
+    const fixtureSource = fs.readFileSync(path.join(__dirname, 'definition-related-links-regression.js'), 'utf8')
+    const fixtureContext = { require, module: { exports: {} }, __dirname, console }
+    vm.createContext(fixtureContext)
+    vm.runInContext(fixtureSource.replace(/\nrun\(\);\nconsole\.log\('definition related links regression ok'\);\s*$/, '') + '\nthis.Support = { KBT, FakeNote, addField, notesById }', fixtureContext)
+    const { KBT: T, FakeNote: BaseNote, addField, notesById } = fixtureContext.Support
+    const calls = [], saved = new Map(), win = {}, instance = { window: win, getReadingAutoTypeFromNote: () => '定义', applyQuickReadingOCRToTitle: async () => true }
+    let sequence = 0, undoMode = 'normal', delayed, cloneFailure = false
+    function add(title, type) {
+      const n = new BaseNote(title, type)
+      Object.defineProperty(n, 'title', { get: () => n.noteTitle, set: value => { n.noteTitle = value }, configurable: true })
+      n.note = n; n.notebookId = 'study'
+      n.addChild = child => { if (child.parentNote) child.parentNote.childNotes = child.parentNote.childNotes.filter(x => x !== child); child.parentNote = n; n.childNotes.push(child) }
+      n.clone = () => { if (cloneFailure) throw Error('fixture-copy-failed'); const copy = add(n.noteTitle, n._type); copy.comments = n.comments.map(c => ({ ...c })); calls.push(['clone', n.noteId]); return copy }
+      n.mergeInto = target => { target.comments.push(...n.comments); n.groupNoteId = target.noteId }
+      return n
+    }
+    const categoryTemplate = add('归类模板', '归类'), relationTemplate = add('关系字段模板', '')
+    for (const f of ['所属', '相关思考', '包含']) addField(categoryTemplate, f)
+    addField(relationTemplate, '相关链接')
+    relationTemplate.appendMarkdownComment('Template example must not enter a project')
+    const context = { module: { exports: {} }, console, KnowledgeBaseUtils: { addErrorLog() {} }, KnowledgeBaseTemplate: T, KnowledgeBaseConfig: { config: {} },
+      MNUtil: { currentWindow: win, currentNotebookId: 'study', log() {} },
+      Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: 'study' } }) }) },
+      NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => saved.get(k), setObjectForKey: (v, k) => saved.set(k, v) }) },
+      MNNote: { new: n => typeof n === 'object' ? n : notesById.get(String(n).toUpperCase()), clone: id => context.MNNote.new(id).clone(false) },
+      KnowledgeBaseIndexer: { addToIncrementalIndex: n => calls.push(['index', n.noteId]) },
+    }
+    vm.createContext(context)
+    const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+    const a = utils.indexOf('  static createClassificationNoteAsChildNote('), b = utils.indexOf('\n  static getDefaultClassificationTitleContent(', a)
+    vm.runInContext('this.Creator = class {' + utils.slice(a, b) + '}', context)
+    Object.assign(T, {
+      types: { 归类: { templateNoteId: categoryTemplate.noteId } }, getReadingScene: () => 'research',
+      requireConfiguredReference: id => id, getConfiguredReference: () => relationTemplate.noteId,
+      requireMakeCardTemplate: id => { const n = context.MNNote.new(id); if (!n) throw Error('KB_TEMPLATE_MISSING'); return n },
+      createClassificationNoteAsChildNote: context.Creator.createClassificationNoteAsChildNote,
+      parseNoteTitle: n => ({ type: n && n._type === '归类' ? (n.noteTitle.match(/相关(.+)$/) || [])[1] || '归类' : n && n._type, content: n && n.noteTitle }),
+      toNoExcerptVersion: n => n, presentOCRResult: async () => true, refreshNoteLocally: n => calls.push(['refresh', n.noteId]),
+      runUndoGroupingWithoutGlobalDBRefresh: fn => { if (undoMode === 'defer') { delayed = fn; return } try { fn(); if (undoMode === 'duplicate') fn() } catch (_) {} },
+    })
+    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    const core = context.module.exports.getRuntime()
+    const command = (command, payload) => core.dispatch(instance, { version: 1, requestId: 'c-' + ++sequence, command, notebookId: 'study', payload })
+    async function project(anchor) { await command('registerProject', { anchorNoteId: anchor.noteId }); await command('startProject', { projectId: anchor.noteId }) }
+    const anchor = add('普通课题入口', '命题'); anchor.appendMarkdownComment('Keep original project content')
+    const broken = add('“普通课题入口”相关定义', '归类'); anchor.addChild(broken)
+    for (const f of ['所属', '相关思考', '包含']) addField(broken, f)
+    assert.throws(() => T.linkParentNote(broken), /相关链接/, 'The real shared linker reproduces the missing-field failure')
+    await project(anchor)
+    const excerpt = add('定义摘录', '定义'), result = await core.processExcerpt(instance, excerpt)
+    assert.equal(result.targetNoteId, broken.noteId, 'Reuse the category left by a failed Native callback')
+    assert.equal(excerpt.parentNote, broken); assert.equal(anchor.childNotes.length, 1)
+    assert.equal(T.hasNoteLinkInField(broken, '所属', anchor.noteId), true)
+    assert.equal(T.hasNoteLinkInField(anchor, '相关链接', broken.noteId), true)
+    assert.equal(anchor.comments[0].text, 'Keep original project content')
+    assert.equal(anchor.comments.some(c => String(c.text).includes('Template example')), false)
+    const cloneCount = calls.filter(c => c[0] === 'clone').length
+    await core.processExcerpt(instance, add('后续定义', '定义'))
+    assert.equal(calls.filter(c => c[0] === 'clone').length, cloneCount, 'Healthy routing must not clone another header or category')
+    for (const kind of ['命题', '归类']) {
+      const n = add('新课题' + kind, kind); await project(n); undoMode = 'duplicate'
+      const x = await core.processExcerpt(instance, add('新摘录' + kind, '定义'))
+      assert.ok(x.targetNoteId); assert.equal(n.childNotes.length, 1)
+      assert.ok(T.findFieldObjectByNormalizedName(n, kind === '归类' ? '包含' : '相关链接'))
+    }
+    undoMode = 'normal'; cloneFailure = true
+    const failed = add('失败课题', '命题'); await project(failed)
+    await assert.rejects(core.processExcerpt(instance, add('失败摘录', '定义')), /fixture-copy-failed/)
+    assert.equal(failed.childNotes.length, 0); cloneFailure = false
+    undoMode = 'defer'; const deferred = add('延后课题', '命题'); await project(deferred)
+    await assert.rejects(core.processExcerpt(instance, add('延后摘录', '定义')), /classification-create-failed/)
+    delayed(); assert.equal(deferred.childNotes.length, 0); assert.equal(deferred.comments.length, 0)
+  }
   for (const mode of ['research', 'intensive']) {
     const h = harness(), parent = h.add('parent'), receiver = h.add('receiver', '归类');
     receiver.acceptType = '命题'; h.deps.collectionMode = () => mode;
@@ -295,7 +370,7 @@ async function tests() {
     vm.runInContext('class Template {' + actualMake + '}\nthis.KnowledgeBaseTemplate = Template', context)
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
-      types: { 归类: { colorIndex: 0 } },
+      types: { 归类: { colorIndex: 0 } }, assertExcerptShellLocation() {},
       getNoteType: () => '命题',
       assertMakeCardTemplateAvailable: () => {},
       getQuickReadingMakeCardPolicy: () => ({ mode: 'rough', noteType: '命题' }),

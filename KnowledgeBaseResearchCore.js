@@ -448,15 +448,48 @@ var KnowledgeBaseResearchCore = (function () {
       cardType: function (n) { return template().getNoteType(n, true) },
       excerptType: function (instance, n) { return instance.getReadingAutoTypeFromNote(n) },
       classification: function (anchor, type) {
-        var target = (anchor.childNotes || []).find(function (n) { return template().isClassificationNote(n) && (template().parseNoteTitle(n) || {}).type === type })
-        if (target) return target
-        var parsed = template().parseNoteTitle(anchor) || {}
-        var title = text(parsed.content || anchor.noteTitle || anchor.title)
+        var maker = template(), target = (anchor.childNotes || []).find(function (n) { return maker.isClassificationNote(n) && (maker.parseNoteTitle(n) || {}).type === type })
+        var fieldName = maker.getNoteType(anchor) === '归类' ? '包含' : '相关链接', fieldSource = null, rawIndices
+        // A registered project may be an ordinary card; copy only its missing relation header.
+        if (!maker.findFieldObjectByNormalizedName(anchor, fieldName)) {
+          var fieldTemplateId = fieldName === '包含' ? maker.types['归类'].templateNoteId : maker.getConfiguredReference('relatedLinksTemplateNoteId')
+          fieldSource = MNNote.new(maker.requireMakeCardTemplate(fieldTemplateId, fieldName), false)
+          var field = maker.findFieldObjectByNormalizedName(fieldSource, fieldName)
+          if (!field) { var missing = new Error('KB_TEMPLATE_MISSING'); missing.code = 'KB_TEMPLATE_MISSING'; throw missing }
+          rawIndices = maker.getRawCommentIndicesForManagerIndices(fieldSource, [field.index])
+          if (rawIndices.length !== 1) throw new Error('classification-create-failed')
+        }
+        if (target && !fieldSource && maker.hasNoteLinkInField(target, '所属', anchor.noteId)) return target
+        var parsed = maker.parseNoteTitle(anchor) || {}, title = text(parsed.content || anchor.noteTitle || anchor.title)
         if (!title) throw new Error('project-title-missing')
-        template().runUndoGroupingWithoutGlobalDBRefresh(function () { target = template().createClassificationNoteAsChildNote(anchor, title, type, true, false) }, { feature: 'mnknowledgebase.research.createClassification' })
-        if (!target) throw new Error('classification-create-failed')
+        var callbackError, callbackRan = false, completed = false, open = true
+        try {
+          maker.runUndoGroupingWithoutGlobalDBRefresh(function () {
+            if (!open || callbackRan) return
+            callbackRan = true
+            // JSB can swallow exceptions thrown across the Native undo callback boundary.
+            try {
+              if (fieldSource) {
+                var copy = fieldSource.clone(false)
+                if (!copy || !copy.noteId || copy.noteId === fieldSource.noteId || copy.noteId === anchor.noteId) throw new Error('classification-create-failed')
+                var retained = maker.resolveClonedCommentIndicesBySourceIndices(fieldSource, rawIndices, copy)
+                if (retained.length !== 1 || retained[0] < 0) throw new Error('classification-create-failed')
+                copy.removeCommentsByIndexArr(Array.from({ length: copy.comments.length }, function (_, i) { return i }).filter(function (i) { return i !== retained[0] }).reverse())
+                copy.title = ''
+                copy.mergeInto(anchor)
+                if (!maker.findFieldObjectByNormalizedName(anchor, fieldName)) throw new Error('classification-create-failed')
+              }
+              if (target) maker.linkParentNote(target)
+              else target = maker.createClassificationNoteAsChildNote(anchor, title, type, true, false)
+              completed = !!target
+            } catch (error) { callbackError = error }
+          }, { feature: 'mnknowledgebase.research.createClassification' })
+        } finally { open = false }
+        if (callbackError) throw callbackError
+        if (!completed) throw new Error('classification-create-failed')
         if (typeof KnowledgeBaseIndexer !== 'undefined') KnowledgeBaseIndexer.addToIncrementalIndex(target)
-        template().refreshNoteLocally(target, false, { stage: 'research.classification' })
+        maker.refreshNoteLocally(anchor, false, { stage: 'research.classification.anchor' })
+        maker.refreshNoteLocally(target, false, { stage: 'research.classification' })
         return target
       },
       move: function (n, parent) {

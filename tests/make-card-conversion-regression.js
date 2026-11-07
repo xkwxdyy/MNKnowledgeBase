@@ -32,7 +32,9 @@ function loadTemplate() {
       showHUD() {},
     },
     MNNote: {
+      excerptContainerCreationVersion: 1,
       new(noteId) {
+        if (noteId && typeof noteId === 'object') return noteId
         return registry.get(String(noteId))
       },
       detachMergedSourceFromParent(sourceNote, targetNote, expectedParent) {
@@ -43,6 +45,7 @@ function loadTemplate() {
       },
     },
     KnowledgeBaseUtils: {
+      log() {},
       addErrorLog(error) {
         throw error
       },
@@ -87,7 +90,7 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
         notebookId: 'BOOK-1',
         // MNUtils defaults creation to the current document unless docId is explicit.
         docMd5: config.docId || currentDocument.docId,
-        startPage: config.pageNumber ?? currentDocument.pageNumber,
+        startPage: config.excerptContainer ? null : (config.pageNumber ?? currentDocument.pageNumber),
         parentNote: this,
         childNotes: [],
         comments: [],
@@ -114,6 +117,7 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
     indexInBrotherNotes: 0,
     mergeInto(target) {
       this.groupNoteId = target.noteId
+      target.startPage = this.startPage
       target.comments.push({ type: 'LinkNote', noteid: this.noteId })
     },
     removeFromParent() {
@@ -139,7 +143,8 @@ function assertExcerptConversionRemovesOnlyTheStaleStructuralParent() {
     const converted = Template.toNoExcerptVersion(sourceNote)
     assert.strictEqual(converted.noteId, 'TARGET-1')
     assert.equal(parent.lastCreateConfig.docId, sourceNote.docMd5, 'Nested conversion must pass the source document to MNUtils')
-    assert.equal(parent.lastCreateConfig.pageNumber, sourceNote.startPage)
+    assert.equal(parent.lastCreateConfig.pageNumber, undefined)
+    assert.equal(parent.lastCreateConfig.excerptContainer, true)
     assert.equal(parent.lastCreateConfig.inheritDocMetaData, undefined, 'Parent metadata must not replace the source anchor')
     assert.equal(converted.docMd5, 'SOURCE-DOC')
     assert.equal(converted.startPage, 3)
@@ -165,18 +170,19 @@ function assertTopLevelExcerptConversion() {
     noteId: 'ROOT-SOURCE', noteTitle: 'Root excerpt', notebookId: 'BOOK-1',
     docMd5: 'DOC-1', startPage: 3, colorIndex: 2,
     excerptType: 'image', parentNote: null, indexInBrotherNotes: -1,
-    mergeInto(target) { target.comments.push({ type: 'LinkNote', noteid: this.noteId }) },
+    mergeInto(target) { target.startPage = this.startPage; target.comments.push({ type: 'LinkNote', noteid: this.noteId }) },
   }
-  const target = { noteId: 'ROOT-TARGET', parentNote: null, comments: [],
+  const target = { noteId: 'ROOT-TARGET', notebookId: 'BOOK-1', docMd5: 'DOC-1', parentNote: null, comments: [],
     moveTo() { assert.fail('A root note cannot move through a parent') } }
   let createdConfig
-  context.MNNote.new = config => { createdConfig = config; return target }
+  context.MNNote.new = config => { if (typeof config === 'object') createdConfig = config; return target }
   assert.strictEqual(Template.toNoExcerptVersion(sourceNote), sourceNote, 'Legacy callers retain the root guard')
   const result = Template.toNoExcerptVersion(sourceNote, undefined, { allowTopLevel: true })
   assert.strictEqual(result, target)
   assert.equal(createdConfig.notebookId, 'BOOK-1')
   assert.equal(createdConfig.docId, 'DOC-1')
-  assert.equal(createdConfig.pageNumber, 3)
+  assert.equal(createdConfig.pageNumber, undefined)
+  assert.equal(createdConfig.excerptContainer, true)
   assert.equal(result.parentNote, null)
   assert.equal(result.comments[0].noteid, 'ROOT-SOURCE')
   assert.equal(result.kbSourceExcerptNoteId, 'ROOT-SOURCE')
@@ -188,28 +194,13 @@ function assertTopLevelExcerptConversion() {
 
 function assertIncompleteSourceMetadataPreservesKnownDocument() {
   for (const nested of [false, true]) {
-    for (const metadata of [{ docMd5: 'DOC', startPage: undefined }, { docMd5: 'DOC', startPage: NaN }, { docMd5: '', startPage: 3 }]) {
+    for (const metadata of [{ docMd5: 'DOC', startPage: undefined }, { docMd5: 'DOC', startPage: null }, { docMd5: 'DOC', startPage: '' }, { docMd5: 'DOC', startPage: NaN }, { docMd5: '', startPage: 3 }]) {
       const context = loadTemplate(), T = context.KnowledgeBaseTemplate
-      T.collectClassificationNotesForContainSync = () => []
-      T.getFirstClassificationParentNote = () => null
-      T.cleanupConvertedExcerptSourceLinks = () => {}
-      let createdConfig
-      const target = { noteId: 'TARGET', comments: [], moveTo() {} }
-      const create = config => {
-        createdConfig = config
-        target.docMd5 = config.docId || 'CURRENT-GUIDE-DOC'
-        return target
-      }
-      const parent = nested ? { noteId: 'PARENT', createChildNote: create } : null
-      const source = Object.assign({ noteId: 'SOURCE', notebookId: 'BOOK', noteTitle: 'Excerpt',
-        excerptType: 'image', parentNote: parent, indexInBrotherNotes: 0,
-        mergeInto(result) { result.comments.push({ type: 'LinkNote', noteid: this.noteId }) }
-      }, metadata)
-      context.MNNote.new = create
-      T.toNoExcerptVersion(source, parent, { allowTopLevel: true })
-      assert.equal(createdConfig.docId, metadata.docMd5 || undefined, 'A known source document must not depend on an available source page')
-      assert.equal(createdConfig.pageNumber, undefined, 'An unavailable source page remains unspecified')
-      assert.equal(target.docMd5, metadata.docMd5 || 'CURRENT-GUIDE-DOC')
+      const create = () => assert.fail('Unknown source location must stop before allocating another shell')
+      const parent = nested ? { noteId: 'PARENT', notebookId: 'BOOK', createChildNote: create } : null
+      const original = Object.assign({ noteId: 'SOURCE', notebookId: 'BOOK', noteTitle: 'Excerpt', excerptType: 'image', parentNote: parent }, metadata)
+      assert.throws(() => T.toNoExcerptVersion(original, parent, { allowTopLevel: true }), /source-location-unavailable/)
+      assert.equal(original.noteTitle, 'Excerpt')
     }
   }
 }
@@ -224,7 +215,7 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
     context.pinnerUtils = { updateCardPinsNoteId(...ids) { pins.push(ids) } }
     const parent = { noteId: 'PARENT', notebookId: 'BOOK', childNotes: [], createChildNote(config) {
       const target = { noteId: `TARGET-${targets.length}`, notebookId: 'BOOK', noteTitle: config.title,
-        colorIndex: config.color, comments: [], childNotes: [], parentNote: this,
+        colorIndex: config.color, docMd5: fault === 'wrong-created-doc' ? 'OTHER-DOC' : config.docId, startPage: null, comments: [], childNotes: [], parentNote: this,
         moveTo(index) { this.movedTo = index } }
       targets.push(target); this.childNotes.push(target); context.__registry.set(target.noteId, target)
       return target
@@ -238,6 +229,8 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
         if (fault === 'noop' || fault === 'untitled') return
         if (this.groupNoteId) return
         this.groupNoteId = target.noteId
+        target.startPage = fault === 'missing-final-page' ? null : fault === 'wrong-final-page' ? 99 : this.startPage
+        if (fault === 'wrong-final-doc') target.docMd5 = 'OTHER-DOC'
         target.comments.push({ type: 'LinkNote', noteid: fault === 'wrong-source' ? 'OTHER' : this.noteId })
       },
       removeFromParent() { parent.childNotes = parent.childNotes.filter(n => n !== this); this.parentNote = null }
@@ -245,7 +238,7 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
     parent.childNotes.push(note); context.__registry.set(note.noteId, note)
     return { T, context, parent, note, targets, pins }
   }
-  for (const fault of ['noop', 'untitled', 'wrong-source', 'throw']) {
+  for (const fault of ['noop', 'untitled', 'wrong-source', 'throw', 'wrong-created-doc', 'missing-final-page', 'wrong-final-page', 'wrong-final-doc']) {
     const f = fixture(fault), title = f.note.noteTitle
     assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), undefined, fault)
     assert.equal(f.note.noteTitle, title, `${fault}: preserve source title`)
@@ -260,6 +253,11 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
   assert.equal(f.targets.length, 1, 'repeated conversion must not allocate another empty card')
   assert.equal(f.pins.length, 1)
   assert.equal(converted.noteTitle, 'Original title')
+  const savedPage = converted.startPage
+  converted.startPage = null
+  assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /target-location-unverified/)
+  assert.equal(f.targets.length, 1, 'A broken previous conversion must not allocate a replacement on retry')
+  converted.startPage = savedPage
   converted.comments = [{ type: 'LinkNote', noteid: 'OTHER' }]
   assert.throws(() => f.T.toNoExcerptVersion(f.note, f.parent), /non-excerpt-merged-source-unverified/)
   assert.equal(f.targets.length, 1, 'unverified group must reject before creation')
@@ -269,6 +267,31 @@ function assertConversionRejectsIncompleteMergeAndReusesVerifiedTarget() {
   assert.equal(f.targets.length, 1, 'foreign group must reject before creation')
 }
 
+function assertHistoricalShellPreflightAndDependencyGate() {
+  const context = loadTemplate(), T = context.KnowledgeBaseTemplate
+  const backing = { noteId: 'BACKING', notebookId: 'BOOK', docMd5: 'PDF', startPage: 37, groupNoteId: 'SHELL', comments: [] }
+  const shell = { noteId: 'SHELL', notebookId: 'BOOK', docMd5: 'OTHER-PDF', startPage: 1, noteTitle: 'Keep title',
+    childNotes: [{ noteId: 'CHILD' }], comments: [{ type: 'TextNote', text: 'Keep proof' }, { type: 'LinkNote', noteid: 'BACKING' }] }
+  context.__registry.set('BACKING', backing); context.__registry.set('SHELL', shell)
+  T.shouldAutoAddToReview = () => false
+  T.assertMakeCardTemplateAvailable = () => assert.fail('Historical location failure must stop before template mutations')
+  const original = JSON.stringify(shell)
+  assert.equal(T.inspectBrokenExcerptShell(shell).status, 'repairable')
+  for (const method of ['makeNote', 'makeCard']) assert.throws(() => T[method](shell), error => error.code === 'KB_EXCERPT_LOCATION_INVALID')
+  assert.equal(JSON.stringify(shell), original)
+  shell.docMd5 = backing.docMd5; shell.startPage = null
+  assert.throws(() => T.assertExcerptShellLocation(shell), /定位/)
+  shell.startPage = backing.startPage
+  assert.equal(T.assertExcerptShellLocation(shell).status, 'healthy')
+  shell.docMd5 = 'OTHER-PDF'; backing.groupNoteId = 'UNRELATED'
+  assert.equal(T.assertExcerptShellLocation(shell).status, 'healthy', 'An ordinary reference is not a merged backing source')
+  delete context.MNNote.excerptContainerCreationVersion
+  const parent = { noteId: 'P', notebookId: 'BOOK', createChildNote: () => assert.fail('Old MNUtils must stop before creation') }
+  const source = { noteId: 'NEW', notebookId: 'BOOK', docMd5: 'PDF', startPage: 37, excerptType: 'image', parentNote: parent }
+  assert.throws(() => T.toNoExcerptVersion(source), /更新 MNUtils/)
+}
+
+assertHistoricalShellPreflightAndDependencyGate()
 function assertConversionPreservesDescendantTrees() {
   for (const silentMoveFailure of [false, true]) {
     const context = loadTemplate(), T = context.KnowledgeBaseTemplate
@@ -280,13 +303,13 @@ function assertConversionPreservesDescendantTrees() {
     const sourceNote = { noteId: 'S', noteTitle: 'Source', notebookId: 'BOOK', parentNote: parent,
       excerptType: 'image', excerptPic: { paint: 'IMAGE' }, docMd5: 'DOC', startPage: 1,
       childNotes: [], comments: [], indexInBrotherNotes: 0,
-      mergeInto(target) { merges++; this.groupNoteId = target.noteId; target.comments.push({ type: 'LinkNote', noteid: 'S' }) },
+      mergeInto(target) { merges++; target.startPage = this.startPage; this.groupNoteId = target.noteId; target.comments.push({ type: 'LinkNote', noteid: 'S' }) },
       removeFromParent() { parent.childNotes = parent.childNotes.filter(n => n !== this); this.parentNote = null },
     }
     const child = { noteId: 'C', notebookId: 'BOOK', parentNote: sourceNote, childNotes: [], comments: [{ text: 'Child proof' }] }
     const leaf = { noteId: 'L', parentNote: child, childNotes: [], comments: [{ text: 'Nested proof' }] }
     sourceNote.childNotes = [child]; child.childNotes = [leaf]; parent.childNotes = [sourceNote]
-    const target = { noteId: 'T', notebookId: 'BOOK', parentNote: parent, childNotes: [], comments: [], moveTo() {},
+    const target = { noteId: 'T', notebookId: 'BOOK', docMd5: 'DOC', startPage: null, parentNote: parent, childNotes: [], comments: [], moveTo() {},
       addChild(note) {
         if (silentMoveFailure) return this
         note.parentNote.childNotes = note.parentNote.childNotes.filter(n => n !== note)
