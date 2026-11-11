@@ -149,7 +149,7 @@ KBT.removeLinkToNote = function(note, targetNoteId) {
 function assertFieldTexts(note, fieldName, expected) {
   const field = KBT.findFieldObjectByNormalizedName(note, fieldName);
   assert(field, `missing field ${fieldName}`);
-  const actual = field.excludingFieldBlockIndexArr.map(index => note.comments[index].text);
+  const actual = field.excludingFieldBlockIndexArr.map(index => KBT.stripClassificationBelongingMarker(note.comments[index].text));
   assert.deepStrictEqual(actual, expected);
 }
 
@@ -304,7 +304,11 @@ function run() {
   classification.parentNote = upwardParent;
 
   KBT.cleanupOldParentLinks(classification, upwardParent);
-  assertFieldTexts(classification, '所属', []);
+  assertFieldTexts(classification, '所属', [
+    oldDefinitionParent.noteURL,
+    `- [旧归类父卡](${oldClassificationParent.noteURL})`,
+    'marginnote4app://note/MISSING-OLD-PARENT',
+  ]);
   assertFieldTexts(classification, '相关链接', [
     `- [保留的普通关联](${oldDefinitionParent.noteURL})`,
   ]);
@@ -596,5 +600,8 @@ function run() {
   ]);
 }
 
-run();
-console.log('definition related links regression ok');
+if (require.main === module) {
+  run();
+  console.log('definition related links regression ok');
+}
+module.exports = { KBT, FakeNote, addField, linkNative, linkMarkdown, assertFieldTexts, notesById };

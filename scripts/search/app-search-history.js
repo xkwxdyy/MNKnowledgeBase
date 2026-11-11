@@ -104,12 +104,54 @@ function getRelativeTimeText(timestamp) {
   return month + '-' + day;
 }
 
+function createHistoryIconSvg(kind) {
+  if (typeof document.createElementNS !== 'function') {
+    var fallback = document.createElement('span');
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = kind === 'close' ? '×' : '';
+    return fallback;
+  }
+  var ns = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'ui-icon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+
+  function addPath(d) {
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  function addCircle(cx, cy, r) {
+    var circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', cx);
+    circle.setAttribute('cy', cy);
+    circle.setAttribute('r', r);
+    svg.appendChild(circle);
+  }
+
+  if (kind === 'ai') {
+    addPath('M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9Z');
+    addPath('M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z');
+  } else if (kind === 'local') {
+    addCircle('12', '10', '3');
+    addPath('M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z');
+  } else if (kind === 'close') {
+    addPath('m7 7 10 10M17 7 7 17');
+  } else {
+    addCircle('11', '11', '7');
+    addPath('m20 20-4.2-4.2');
+  }
+  return svg;
+}
+
 function buildHistoryDropdownItem(type, entry, index) {
   var isLocal = !!(entry.localSearchRoot && entry.localSearchRoot.rootId);
 
   var item = document.createElement('div');
   item.className = 'search-history-item';
   item.setAttribute('data-type', type);
+  if (isLocal) item.setAttribute('data-local', 'true');
   item.setAttribute('data-index', String(index));
 
   var selectBtn = document.createElement('button');
@@ -118,12 +160,13 @@ function buildHistoryDropdownItem(type, entry, index) {
 
   var icon = document.createElement('span');
   icon.className = 'search-history-item__icon';
+  icon.setAttribute('aria-hidden', 'true');
   if (type === 'ai') {
-    icon.textContent = '\uD83E\uDD16';
+    icon.appendChild(createHistoryIconSvg('ai'));
   } else if (isLocal) {
-    icon.textContent = '\uD83D\uDCCD';
+    icon.appendChild(createHistoryIconSvg('local'));
   } else {
-    icon.textContent = '\uD83D\uDD0D';
+    icon.appendChild(createHistoryIconSvg('search'));
   }
 
   var content = document.createElement('span');
@@ -157,7 +200,7 @@ function buildHistoryDropdownItem(type, entry, index) {
   deleteBtn.className = 'search-history-item__delete';
   deleteBtn.type = 'button';
   deleteBtn.setAttribute('aria-label', '\u5220\u9664\u8FD9\u6761\u5386\u53F2');
-  deleteBtn.textContent = '\u2715';
+  deleteBtn.appendChild(createHistoryIconSvg('close'));
   deleteBtn.addEventListener('click', function(event) {
     event.stopPropagation();
     var restoreFocus = item.contains(document.activeElement);
@@ -199,7 +242,8 @@ function renderSearchHistoryDropdown() {
   if (hasNormal) {
     var normalHeader = document.createElement('div');
     normalHeader.className = 'search-history-section-header';
-    normalHeader.textContent = '\uD83D\uDD0D \u6700\u8FD1\u641C\u7D22';
+    normalHeader.appendChild(createHistoryIconSvg('search'));
+    normalHeader.appendChild(document.createTextNode('\u6700\u8FD1\u641C\u7D22'));
     fragment.appendChild(normalHeader);
 
     history.normal.forEach(function(entry, index) {
@@ -216,7 +260,8 @@ function renderSearchHistoryDropdown() {
 
     var aiHeader = document.createElement('div');
     aiHeader.className = 'search-history-section-header';
-    aiHeader.textContent = '\uD83E\uDD16 AI \u627E\u5361\u7247';
+    aiHeader.appendChild(createHistoryIconSvg('ai'));
+    aiHeader.appendChild(document.createTextNode('AI \u627E\u5361\u7247'));
     fragment.appendChild(aiHeader);
 
     history.ai.forEach(function(entry, index) {

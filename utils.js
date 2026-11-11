@@ -4491,11 +4491,45 @@ class KnowledgeBaseTemplate {
     }) || null;
   }
 
-  static extractNoteLinkUrlsFromField(note, fieldName) {
-    const fieldObj = this.getHtmlFieldObjectByName(note, fieldName);
+  static extractNoteLinkUrlsFromField(note, fieldName, options = {}) {
+    if (!note || !fieldName) return [];
+    let fieldObj;
+    let safeComments;
+    if (options.rawComments === true) {
+      // Read-only traversal avoids MNComment.new's reverse-link and comment-state lookups.
+      safeComments = [];
+      const normalizeField = text => this.normalizeFieldName(String(text || "")
+        .replace(/\s+/g, " ").trim().replace(/[：:；;，,。.!！?？]/g, ""));
+      const target = this.normalizeFieldName(fieldName);
+      let inField = false;
+      for (const comment of this.getSafeComments(note, false)) {
+        const rawType = this.getSafeCommentType(comment);
+        if (rawType === "HtmlNote" || rawType === "HtmlComment") {
+          const fieldText = normalizeField(this.getSafeCommentText(comment));
+          if (!fieldText) continue;
+          if (inField) break;
+          inField = fieldText === target;
+          continue;
+        }
+        if (!inField) continue;
+        if (!["TextNote", "LinkNote", "linkComment", "markdownComment", "mergedMarkdownComment"].includes(rawType)) continue;
+        if (rawType === "LinkNote" && (!comment.markdown || comment.q_hblank || comment.draft || comment.q_hpic)) continue;
+        const type = typeof MNComment !== "undefined" && typeof MNComment.getCommentType === "function"
+          ? (MNComment.getCommentType(comment) || rawType) : rawType;
+        if (!["linkComment", "markdownComment", "mergedMarkdownComment"].includes(type)) continue;
+        let text = this.getSafeCommentText(comment);
+        if (!text && type === "mergedMarkdownComment" && !this.isNSNullLike(comment.q_htext)) {
+          text = String(comment.q_htext);
+        }
+        safeComments.push({ type, text });
+      }
+      fieldObj = { excludingFieldBlockIndexArr: safeComments.map((_, index) => index) };
+    } else {
+      fieldObj = this.getHtmlFieldObjectByName(note, fieldName);
+      if (fieldObj) safeComments = this.getSafeComments(note, true);
+    }
     if (!fieldObj || !Array.isArray(fieldObj.excludingFieldBlockIndexArr)) return [];
 
-    const safeComments = this.getSafeComments(note, true);
     const seenNoteIds = new Set();
     const linkUrls = [];
 
@@ -4516,7 +4550,7 @@ class KnowledgeBaseTemplate {
         return;
       }
 
-      if (commentType !== "markdownComment") return;
+      if (!["markdownComment", "mergedMarkdownComment"].includes(commentType)) return;
 
       this.extractMarginNoteLinkUrlsFromText(commentText).forEach(linkUrl => {
         const noteId = this.extractNoteIdFromLinkUrl(linkUrl);
@@ -4567,7 +4601,7 @@ class KnowledgeBaseTemplate {
       const linkText = this.getSafeCommentText(comment).trim();
       if (!linkText) return false;
 
-      if (commentType === "markdownComment") {
+      if (["markdownComment", "mergedMarkdownComment"].includes(commentType)) {
         return this.extractMarginNoteLinkUrlsFromText(linkText).some(url => {
           const linkedNoteId = this.extractNoteIdFromLinkUrl(url);
           return this.normalizeNoteIdForCompare(linkedNoteId) === this.normalizeNoteIdForCompare(sourceNoteId);
@@ -5850,7 +5884,7 @@ class KnowledgeBaseTemplate {
 
   static getClassificationContainListInlineLinkInfo(comment) {
     if (this.getSafeCommentType(comment) !== "markdownComment") return null;
-    const commentText = this.getSafeCommentText(comment).trim();
+    const commentText = this.stripClassificationBelongingMarker(this.getSafeCommentText(comment));
     if (!commentText) return null;
 
     const links = this.parseMarkdownMarginNoteLinksFromText(commentText);
@@ -6109,6 +6143,16 @@ class KnowledgeBaseTemplate {
   static isClassificationNoteOwnedByNote(classificationNote, ownerNote) {
     if (!classificationNote || !ownerNote || !ownerNote.noteId) return false;
     if (this.getNoteType(classificationNote) !== "归类") return false;
+    const ownerId = this.normalizeNoteIdForCompare(ownerNote.noteId);
+    const seen = new Set();
+    let ancestor = classificationNote.parentNote;
+    while (ancestor) {
+      const id = this.normalizeNoteIdForCompare(ancestor.noteId);
+      if (id === ownerId) return true;
+      if (!id || seen.has(id)) break;
+      seen.add(id);
+      ancestor = ancestor.parentNote;
+    }
     return this.hasNoteLinkInField(classificationNote, "所属", ownerNote.noteId);
   }
 
@@ -6287,10 +6331,13 @@ class KnowledgeBaseTemplate {
         : this.getFirstClassificationParentNote(note)
     );
     const primaryNoteId = this.normalizeNoteIdForCompare(primaryNote && primaryNote.noteId);
+    const ownedClassificationNotes = [];
     const relatedClassificationNotes = this.collectClassificationNotesFromField(note, "相关链接", {
       skipNoteIds: primaryNoteId ? [primaryNoteId] : [],
     }).filter(classificationNote => {
-      return noteType !== "定义" || !this.isDefinitionOwnedClassificationNote(note, classificationNote);
+      if (!this.isClassificationNoteOwnedByNote(classificationNote, note)) return true;
+      ownedClassificationNotes.push(classificationNote);
+      return false;
     });
     const existenceCache = new Map();
     let updated = 0;
@@ -6319,6 +6366,11 @@ class KnowledgeBaseTemplate {
     let cleaned = 0;
     if (noteType === "定义") {
       cleaned = this.cleanupDefinitionOwnedClassificationContainLinks(note).updated || 0;
+    } else {
+      // An owned classification cannot contain its owner; preserve prose references.
+      ownedClassificationNotes.forEach(classificationNote => {
+        if (this.removeStandaloneBelongingLink(classificationNote, "包含", note.noteId) > 0) cleaned++;
+      });
     }
     return {
       checked: (primaryNote ? 1 : 0) + relatedClassificationNotes.length,
@@ -6438,6 +6490,7 @@ class KnowledgeBaseTemplate {
 
       const targetNote = linkedId === currentParentId ? currentParentNote : MNNote.new(linkedId, false);
       if (!targetNote || this.getNoteType(targetNote) !== "归类") continue;
+      if (this.isClassificationNoteOwnedByNote(targetNote, note)) continue;
 
       checked++;
       if (linkedId === currentParentId) {
@@ -6473,6 +6526,165 @@ class KnowledgeBaseTemplate {
     });
 
     return { checked, removed: indicesToRemove.length };
+  }
+
+  static stripClassificationBelongingMarker(text) {
+    return String(text || '').replace(/\s*<!--mnkb-belonging:(\{[^\r\n]*?\})-->/g, (match, json) => {
+      try { const r = JSON.parse(json); return r.version === 1 && typeof r.noteId === 'string' && typeof r.parentId === 'string' ? '' : match; }
+      catch (_) { return match; }
+    }).trim();
+  }
+
+  static readClassificationBelongingRecord(parent, note) {
+    const noteId = this.normalizeNoteIdForCompare(note.noteId), parentId = this.normalizeNoteIdForCompare(parent.noteId);
+    for (const fieldName of ['包含', '相关链接']) {
+      const field = this.findFieldObjectByNormalizedName(parent, fieldName);
+      if (!field) continue;
+      const comments = this.getSafeComments(parent, true);
+      for (const index of field.excludingFieldBlockIndexArr || []) {
+        const text = this.getSafeCommentText(comments[index]);
+        const info = this.getStandaloneNoteLinkInfoFromComment(comments[index]);
+        if (!info || this.normalizeNoteIdForCompare(info.noteId) !== noteId) continue;
+        const match = text.match(/<!--mnkb-belonging:(\{[^\r\n]*?\})-->/);
+        if (!match) continue;
+        try {
+          const r = JSON.parse(match[1]);
+          if (r.version !== 1 || r.noteId !== noteId || r.parentId !== parentId ||
+              typeof r.auto !== 'boolean' || typeof r.manual !== 'boolean' || !Array.isArray(r.parents) ||
+              r.parents.some(id => typeof id !== 'string' || !/^[A-Z0-9-]+$/.test(id))) continue;
+          return { ...r, index, fieldName };
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  static writeClassificationBelongingRecord(parent, note, fieldName, roles, parents) {
+    const record = { version: 1, noteId: this.normalizeNoteIdForCompare(note.noteId),
+      parentId: this.normalizeNoteIdForCompare(parent.noteId), auto: roles.auto === true,
+      manual: roles.manual === true, parents: Array.from(new Set(parents)).sort() };
+    const field = this.findFieldObjectByNormalizedName(parent, fieldName);
+    if (!field) throw new Error(`归属同步缺少“${fieldName}”字段，操作未完成`);
+    const comments = this.getSafeComments(parent, true);
+    const index = (field.excludingFieldBlockIndexArr || []).find(index => {
+      const info = this.getStandaloneNoteLinkInfoFromComment(comments[index]);
+      return info && !info.native && this.normalizeNoteIdForCompare(info.noteId) === record.noteId;
+    });
+    const marker = `<!--mnkb-belonging:${JSON.stringify(record)}-->`;
+    if (index !== undefined) {
+      const original = this.getSafeCommentText(comments[index]);
+      const next = `${this.stripClassificationBelongingMarker(original)} ${marker}`;
+      if (next !== original) parent.replaceWithMarkdownComment(next, index);
+    } else {
+      // Keep prose containing links intact; the owned standalone entry carries undoable provenance.
+      const display = this.getInlineLinkDisplayTextForField(parent, note, fieldName);
+      parent.appendMarkdownComment(`${this.makeMarkdownInlineNoteLink(display, note.noteURL, { listItem: true })} ${marker}`);
+      this.moveCommentsArrToField(parent, 'Z', fieldName, true);
+    }
+    const saved = this.readClassificationBelongingRecord(parent, note);
+    if (!saved || saved.auto !== record.auto || saved.manual !== record.manual ||
+        JSON.stringify(saved.parents) !== JSON.stringify(record.parents)) {
+      throw new Error('归属来源记录未通过保存核验，请撤销本次操作');
+    }
+  }
+
+  static markManualClassificationBelonging(note, noteIds) {
+    if (!note || this.getNoteType(note) !== '归类') return;
+    for (const id of new Set(noteIds || [])) {
+      const parent = MNNote.new(id, false);
+      const r = parent && this.readClassificationBelongingRecord(parent, note);
+      // This only records intent on an existing relation; reverse entries are synchronized by make-card.
+      if (r && !r.manual) this.writeClassificationBelongingRecord(parent, note, r.fieldName,
+        { auto: r.auto, manual: true }, r.parents);
+    }
+  }
+
+  static removeStandaloneBelongingLink(owner, fieldName, targetId) {
+    const field = this.findFieldObjectByNormalizedName(owner, fieldName);
+    if (!field) return 0;
+    const comments = this.getSafeComments(owner, true), normalized = this.normalizeNoteIdForCompare(targetId);
+    const indices = (field.excludingFieldBlockIndexArr || []).filter(index => {
+      const info = this.getStandaloneNoteLinkInfoFromComment(comments[index]);
+      return info && this.normalizeNoteIdForCompare(info.noteId) === normalized;
+    });
+    if (indices.length) owner.removeCommentsByIndexArr(indices.sort((a, b) => b - a));
+    return indices.length;
+  }
+
+  static syncClassificationBelongingLinks(note, currentParent = note.parentNote, options = {}) {
+    const field = this.findFieldObjectByNormalizedName(note, '所属');
+    if (!field) return { checked: 0, removed: 0, reason: 'missingBelongingField' };
+    const selfId = this.normalizeNoteIdForCompare(note.noteId);
+    const currentId = this.normalizeNoteIdForCompare(currentParent && currentParent.noteId);
+    const comments = this.getSafeComments(note, true), belonging = new Map(), candidates = new Map();
+    for (const index of field.excludingFieldBlockIndexArr || []) {
+      const comment = comments[index], type = this.getSafeCommentType(comment);
+      const urls = type === 'linkComment' ? [this.getSafeCommentText(comment)]
+        : type === 'markdownComment' ? this.extractMarginNoteLinkUrlsFromText(this.getSafeCommentText(comment)) : [];
+      for (const url of urls) {
+        const id = this.normalizeNoteIdForCompare(this.extractNoteIdFromLinkUrl(url));
+        if (id && id !== selfId) belonging.set(id, (belonging.get(id) || 0) + 1);
+      }
+    }
+    const add = value => {
+      const id = this.normalizeNoteIdForCompare(typeof value === 'string' ? value : value && value.noteId);
+      if (!id || id === selfId || candidates.has(id)) return;
+      const parent = typeof value === 'string' ? MNNote.new(id, false) : value;
+      if (parent) candidates.set(id, { parent, record: null });
+    };
+    add(currentParent);
+    belonging.forEach((_, id) => add(id));
+    this.collectClassificationNotesFromField(note, '相关链接').forEach(add);
+    // Snapshots on existing reverse links also find a manually removed belonging for cleanup.
+    for (const candidate of candidates.values()) {
+      candidate.record = this.readClassificationBelongingRecord(candidate.parent, note);
+      if (candidate.record) candidate.record.parents.forEach(add);
+    }
+    const hasPreviousAuto = Array.from(candidates.entries()).some(([id, c]) => id !== currentId && c.record && c.record.auto);
+    const plans = [], removals = [];
+    for (const [id, { parent, record }] of candidates) {
+      const present = belonging.has(id), isCurrent = id === currentId;
+      let manual = !!(record && record.manual) || (belonging.get(id) || 0) > 1;
+      if (!isCurrent && present && (!record || !record.auto)) manual = true;
+      if (isCurrent && present && !record && hasPreviousAuto) manual = true;
+      if (!isCurrent && record && record.auto && options.accumulate && present) manual = true;
+      if (!isCurrent && record && (!present || !manual)) {
+        removals.push({ id, parent, record, removeForward: present && record.auto && !manual });
+        continue;
+      }
+      if (!isCurrent && !present) continue;
+      // Existing invalid links are preserved, but never made into a self/descendant ownership cycle.
+      let ancestor = parent, seen = new Set(), invalid = false;
+      while (ancestor) {
+        const ancestorId = this.normalizeNoteIdForCompare(ancestor.noteId);
+        if (ancestorId === selfId || seen.has(ancestorId)) { invalid = true; break; }
+        seen.add(ancestorId); ancestor = ancestor.parentNote;
+      }
+      if (invalid) {
+        if (isCurrent) throw new Error('归类父级存在循环，所属同步未执行');
+        continue;
+      }
+      const targetField = this.getNoteType(parent) === '归类' ? '包含' : '相关链接';
+      if (!options.cleanupOnly && !this.findFieldObjectByNormalizedName(parent, targetField)) {
+        throw new Error(`归属卡片缺少“${targetField}”字段，请补齐模板后再制卡`);
+      }
+      plans.push({ id, parent, targetField, auto: isCurrent, manual: isCurrent ? manual : true });
+    }
+    let removed = 0;
+    for (const item of removals) {
+      if (item.removeForward) removed += this.removeStandaloneBelongingLink(note, '所属', item.id);
+      removed += this.removeStandaloneBelongingLink(item.parent, item.record.fieldName, selfId);
+    }
+    if (options.cleanupOnly) return { checked: candidates.size, removed };
+    if (currentParent && currentId !== selfId) this.upsertNoteNativeLinkInField(note, currentParent, '所属');
+    this.removeDuplicateLinksInField(note, '所属', { includeMarkdown: true });
+    const parentIds = Array.from(new Set(this.extractNoteLinkUrlsFromField(note, '所属')
+      .map(url => this.normalizeNoteIdForCompare(this.extractNoteIdFromLinkUrl(url))).filter(Boolean))).sort();
+    for (const plan of plans) {
+      this.upsertParentChildInlineLink(plan.parent, note, plan.targetField);
+      this.writeClassificationBelongingRecord(plan.parent, note, plan.targetField, plan, parentIds);
+    }
+    return { checked: candidates.size, removed, synchronized: plans.length };
   }
 
   static shouldCleanupOldClassificationParentLink(note, targetNote, currentParentNote, noteType = null) {
@@ -6616,6 +6828,12 @@ class KnowledgeBaseTemplate {
     //   force: force,
     //   accumulate: accumulate
     // })
+
+    if (noteType === '归类' && this.findFieldObjectByNormalizedName(note, '所属')) {
+      const result = this.syncClassificationBelongingLinks(note, note.parentNote, { accumulate });
+      this._finishMakeCardPerf(perf, { status: 'success', mode: 'classificationBelonging', ...result });
+      return result;
+    }
 
     /**
      * 不处理的类型
@@ -6915,12 +7133,10 @@ class KnowledgeBaseTemplate {
       this.getCachedNoteType(note, cache) :
       this.getNoteType(note, true);
 
-    // 2. 根据卡片类型动态决定要清理的字段
-    // 归类卡片："所属"是排他的父关系；"相关链接"是普通关联，不能当旧父关系清理。
-    // 其他卡片：只有"相关链接"字段可能有父归类链接
-    const targetFields = noteType === "归类"
-      ? ["所属"]                  // 归类卡片：仅清理排他的"所属"字段
-      : ["相关链接"];             // 其他卡片：只清理"相关链接"
+    if (noteType === '归类') return this.syncClassificationBelongingLinks(note, currentParentNote, { cleanupOnly: true });
+
+    // Ordinary knowledge notes keep their existing related-link cleanup policy.
+    const targetFields = ["相关链接"];
 
     // KnowledgeBaseUtils.log("确定要清理的字段", "cleanupOldParentLinks", {
     //   noteId: note.noteId,
@@ -6970,19 +7186,15 @@ class KnowledgeBaseTemplate {
 
         // 获取目标卡片
         const targetNote = MNNote.new(targetNoteId, false);
-        const shouldReplaceExclusiveBelongingLink = noteType === "归类";
-        if (!targetNote && !shouldReplaceExclusiveBelongingLink) continue;
+        if (!targetNote) continue;
 
         // 使用缓存版本获取目标卡片类型
         const targetType = targetNote
           ? (cache ? this.getCachedNoteType(targetNote, cache) : this.getNoteType(targetNote, true))
           : "";
 
-        // “所属”是排他的父关系，当前父卡以外的链接都应替换；其他字段仍只清理
-        // 有明确旧归类父关系语义的链接，避免误删普通“相关链接”。
-        if (shouldReplaceExclusiveBelongingLink ||
-          (targetType === "归类" &&
-            this.shouldCleanupOldClassificationParentLink(note, targetNote, currentParentNote, noteType))) {
+        if (targetType === "归类" &&
+            this.shouldCleanupOldClassificationParentLink(note, targetNote, currentParentNote, noteType)) {
           linksToRemove.push({
             targetNote: targetNote,
             targetNoteId: targetNoteId,
@@ -7013,11 +7225,7 @@ class KnowledgeBaseTemplate {
       for (let removal of linksToRemove) {
         try {
           // 删除当前卡片中指向旧父卡片的链接
-          if (noteType === "归类") {
-            this.removeLinksToNoteInField(note, "所属", removal.targetNoteId);
-          } else {
-            this.removeLinkToNote(note, removal.targetNoteId);
-          }
+          this.removeLinkToNote(note, removal.targetNoteId);
 
           // 删除旧父卡片中指向当前卡片的链接
           if (removal.targetNote) {
@@ -10188,7 +10396,7 @@ class KnowledgeBaseTemplate {
   }
 
   static isStandaloneMarkdownMarginNoteLinkText(text) {
-    const trimmed = String(text || "").trim();
+    const trimmed = this.stripClassificationBelongingMarker(text);
     if (!trimmed) return false;
     const links = this.parseMarkdownMarginNoteLinksFromText(trimmed);
     if (links.length !== 1) return false;
@@ -16474,7 +16682,7 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} note - 要生成链接的卡片
    * @param {string|null} prefilledText - 预填充的文本
    */
-  static copyMarkdownLinkWithQuickPhrases(note, prefilledText = null) {
+  static copyMarkdownLinkWithQuickPhrases(note, prefilledText = null, options = {}) {
     if (!note) {
       MNUtil.showHUD("❌ 请先选中一张卡片");
       return;
@@ -16500,51 +16708,36 @@ class KnowledgeBaseTemplate {
       menuOptions.push(`📝 ${phrase}`);
     });
 
-    // 显示带输入框的对话框
+    let completed = false;
+    const complete = success => {
+      completed = true;
+      if (typeof options.onComplete === "function") options.onComplete(success);
+    };
     UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-      "复制 Markdown 链接",
-      "输入链接词或选择快捷短语",
-      2, // 输入框模式
-      "取消",
-      menuOptions,
+      "复制 Markdown 链接", "输入链接词或选择快捷短语", 2, "取消", menuOptions,
       (alert, buttonIndex) => {
-        if (buttonIndex === 0) return; // 取消
-
-        const selectedIndex = buttonIndex - 1;
-        const inputText = alert.textFieldAtIndex(0).text;
-
-        if (selectedIndex === 0) {
-          // 点击"确定"按钮
-          const linkWord = inputText && inputText.trim() ? inputText : defaultLinkWord;
-          if (linkWord) {
-            const mdLink = `[${linkWord}](${note.noteURL})`;
-            MNUtil.copy(mdLink);
-            MNUtil.showHUD(`✅ 已复制: ${mdLink}`);
-          } else {
-            MNUtil.showHUD("❌ 请输入链接词");
-          }
-
-        } else if (selectedIndex === 1) {
-          // 使用第一个标题链接词
-          const firstLinkWord = this.getFirstTitleLinkWord(note);
-          if (firstLinkWord) {
-            const mdLink = `[${firstLinkWord}](${note.noteURL})`;
-            MNUtil.copy(mdLink);
-            MNUtil.showHUD(`✅ 已复制: ${mdLink}`);
-          } else {
-            MNUtil.showHUD("❌ 该卡片没有标题链接词");
-          }
-
-        } else if (selectedIndex <= phrases.length + 1) {
-          // 选择了快捷短语
-          const selectedPhrase = phrases[selectedIndex - 2];
-
-          // 处理占位符（新增）
-          const processedPhrase = this.processPhrasePlaceholder(selectedPhrase, inputText);
-
-          const mdLink = `[${processedPhrase}](${note.noteURL})`;
+        if (completed) return;
+        if (buttonIndex === 0) { complete(false); return; }
+        try {
+          const selectedIndex = buttonIndex - 1;
+          const inputText = alert.textFieldAtIndex(0).text;
+          let linkWord;
+          if (selectedIndex === 0) {
+            linkWord = inputText && inputText.trim() ? inputText : defaultLinkWord;
+            if (!linkWord) { MNUtil.showHUD("❌ 请输入链接词"); complete(false); return; }
+          } else if (selectedIndex === 1) {
+            linkWord = this.getFirstTitleLinkWord(note);
+            if (!linkWord) { MNUtil.showHUD("❌ 该卡片没有标题链接词"); complete(false); return; }
+          } else if (selectedIndex >= 2 && selectedIndex <= phrases.length + 1) {
+            linkWord = this.processPhrasePlaceholder(phrases[selectedIndex - 2], inputText);
+          } else { complete(false); return; }
+          const mdLink = `[${linkWord}](${note.noteURL})`;
           MNUtil.copy(mdLink);
-          MNUtil.showHUD(`✅ 已复制: ${mdLink}`);
+          if (options.showSuccessHUD !== false) MNUtil.showHUD(`✅ 已复制: ${mdLink}`);
+          complete(true);
+        } catch (error) {
+          MNUtil.showHUD("复制失败：" + (error.message || error));
+          complete(false);
         }
       }
     );

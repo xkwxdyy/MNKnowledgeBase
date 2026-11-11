@@ -289,6 +289,9 @@ function init() {
   setupResponsive();
   setupScrollBehavior();
   syncSidebarWorkflowState();
+  if (dom.searchCount && !state.isFilteringResults && !state.isRenderingResults && typeof updateSearchCount === 'function') {
+    updateSearchCount(Array.isArray(state.displayedCards) ? state.displayedCards.length : 0);
+  }
 
   if (typeof window.mnkbStartupPerfMark === 'function') {
     window.mnkbStartupPerfMark('init(done)');

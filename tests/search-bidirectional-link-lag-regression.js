@@ -1,155 +1,97 @@
-const fs = require('fs');
-const path = require('path');
-const assert = require('assert');
-const vm = require('vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname, '../knowledgebaseWebController.js'), 'utf8');
+const helperStart = source.indexOf('function runUndoGroupingWithoutGlobalDBRefresh');
+const refreshStart = source.indexOf('async function refreshSearchMutationNotes');
+const helperEnd = source.indexOf('\nfunction extractKnowledgeBaseNoteIdFromUrl', refreshStart);
+const linkStart = source.indexOf("      case 'linkSearchCardToCurrentMNSelection':");
+const linkEnd = source.indexOf("      case 'moveFocusNoteToTargetNoteAsChild':", linkStart);
+assert(helperStart >= 0 && refreshStart > helperStart && helperEnd > refreshStart && linkStart >= 0 && linkEnd > linkStart);
 
-const rootDir = path.join(__dirname, '..');
-const controllerSource = fs.readFileSync(path.join(rootDir, 'knowledgebaseWebController.js'), 'utf8');
-
-const helperStart = controllerSource.indexOf('function runUndoGroupingWithoutGlobalDBRefresh');
-const helperEnd = controllerSource.indexOf('\nasync function refreshSearchMutationNotes', helperStart);
-assert.notStrictEqual(helperStart, -1, 'no-global-refresh undo helper must exist');
-assert.notStrictEqual(helperEnd, -1, 'no-global-refresh undo helper boundary must exist');
-
-let undoCount = 0;
-let globalRefreshCount = 0;
-let mutationCount = 0;
-const context = {
-  Date,
-  MNUtil: {
-    currentNotebookId: 'NOTEBOOK-1',
-    undoGroupingNotRefresh(block, notebookId) {
-      assert.strictEqual(notebookId, 'NOTEBOOK-1');
-      undoCount += 1;
-      block();
-    },
-    app: {
-      refreshAfterDBChanged() {
-        globalRefreshCount += 1;
-      },
-    },
-  },
-};
-vm.createContext(context);
-vm.runInContext(
-  `${controllerSource.slice(helperStart, helperEnd)}\nthis.runWithoutGlobalRefresh = runUndoGroupingWithoutGlobalDBRefresh;`,
-  context,
-);
-context.runWithoutGlobalRefresh(() => {
-  mutationCount += 1;
-});
-
-assert.strictEqual(undoCount, 1, 'bidirectional link must remain one undoable mutation');
-assert.strictEqual(mutationCount, 1, 'the mutation must execute exactly once');
-assert.strictEqual(globalRefreshCount, 0, 'the no-refresh undo helper must not rebuild the global database view');
-assert.doesNotMatch(
-  controllerSource,
-  /runUndoGroupingWithGlobalDBRefresh/,
-  'the blocking global-refresh helper must not remain available to this controller',
-);
-
-const actionStart = controllerSource.indexOf("case 'bidirectionalLinkFromeFocusNoteToTargetNote':");
-const actionEnd = controllerSource.indexOf("case 'moveFocusNoteToTargetNoteAsChild':", actionStart);
-assert.notStrictEqual(actionStart, -1, 'bidirectional-link action must exist');
-assert.notStrictEqual(actionEnd, -1, 'bidirectional-link action boundary must exist');
-const actionSource = controllerSource.slice(actionStart, actionEnd);
-
-assert.match(
-  actionSource,
-  /runUndoGroupingWithoutGlobalDBRefresh\(\(\)=>\{[\s\S]*?focusNote\.appendNoteLink\(targetNote, "Both"\)[\s\S]*?success = true[\s\S]*?\}\)/,
-  'the link mutation must use the no-global-refresh undo group',
-);
-const refreshHelperStart = controllerSource.indexOf('async function refreshSearchMutationNotes');
-const refreshHelperEnd = controllerSource.indexOf('\nfunction extractKnowledgeBaseNoteIdFromUrl', refreshHelperStart);
-assert.notStrictEqual(refreshHelperStart, -1, 'post-transaction local refresh helper must exist');
-assert.notStrictEqual(refreshHelperEnd, -1, 'post-transaction local refresh helper boundary must exist');
-
-const refreshCalls = [];
-const refreshLogs = [];
-const refreshContext = {
-  MNNote: {
-    new(noteId) {
-      refreshCalls.push(`load:${noteId}`);
-      return {
-        async refresh() {
-          refreshCalls.push(`refresh:${noteId}`);
-        },
-      };
-    },
-  },
-  MNUtil: {
-    currentNotebookId: 'NOTEBOOK-1',
-  },
-  KnowledgeBaseUtils: {
-    log(message, source, detail, level) {
-      refreshLogs.push({ message, source, detail, level });
-    },
-  },
-};
-vm.createContext(refreshContext);
-vm.runInContext(
-  `${controllerSource.slice(refreshHelperStart, refreshHelperEnd)}\nthis.refreshSearchMutationNotes = refreshSearchMutationNotes;`,
-  refreshContext,
-);
+// DB writes and visible map contents are separate: touching a note alone does not redraw the map.
+function harness(mode = 'native') {
+  const events = [], links = [], visible = [], undoGroups = [], localPokes = [];
+  let inUndo = false;
+  const notes = ['HTML', 'MN'].map(noteId => ({ noteId, notebookId: 'BOOK',
+    appendNoteLink(note, type) { events.push('link'); if (mode !== 'silent') links.push([noteId, note.noteId, mode === 'partial' ? 'To' : type]); },
+    async refresh() { localPokes.push(noteId); },
+  }));
+  const redraw = notebookId => {
+    assert.equal(inUndo, false, 'host redraw must run after the native undo transaction commits');
+    events.push(`redraw:${notebookId}`);
+    if (mode === 'throws') throw Error('native redraw failed');
+    visible.splice(0, visible.length, ...links.map(link => [...link]));
+  };
+  const util = { currentNotebookId: 'BOOK', getNoteById: id => notes.find(note => note.noteId === id), undoGroupingNotRefresh(block, notebookId) {
+    assert.equal(notebookId, 'BOOK'); undoGroups.push(notebookId); inUndo = true;
+    try { block(); } finally { inUndo = false; events.push('commit'); }
+  } };
+  if (mode !== 'unavailable') util.app = { refreshAfterDBChanged: redraw };
+  if (mode === 'immediate') util.xdyyRefreshAfterDBChangedNow = id => { events.push('immediate'); redraw(id); };
+  util.refreshAfterDBChanged = () => { throw Error('must not rely on a delayed refresh'); };
+  const context = vm.createContext({ Date, Set, Map, MNUtil: util,
+    MNNote: { new: value => notes.find(note => note.noteId === (value?.noteId || value)) },
+    KnowledgeBaseUtils: { log() {} }, KnowledgeBaseConfig: { config: { autoCloseMode: false } },
+    KnowledgeBaseTemplate: { removeDuplicateLinksInLastField() {}, getNoteIndexInAnotherNote(to, from) {
+      return links.findIndex(([receiver, argument, type]) =>
+        (receiver === from.noteId && argument === to.noteId && type !== 'From')
+        || (receiver === to.noteId && argument === from.noteId && ['From', 'Both'].includes(type)));
+    } },
+    focusInMindMapSafely(note) { events.push(`focus:${note.noteId}`); },
+  });
+  vm.runInContext(source.slice(helperStart, helperEnd) + `
+    this.runLink = async function(action) {
+      let success = false;
+      const targetNote = testNotes[0], focusNote = testNotes[1];
+      switch (action) { ${source.slice(linkStart, linkEnd)} }
+      return success;
+    };
+  `, context);
+  context.testNotes = notes;
+  return { context, util, notes, events, links, visible, undoGroups, localPokes };
+}
 
 (async () => {
-  await refreshContext.refreshSearchMutationNotes([
-    { noteId: 'FOCUS', notebookId: 'NOTEBOOK-1' },
-    { noteId: 'TARGET', notebookId: 'NOTEBOOK-1' },
-    { noteId: 'FOCUS' },
-  ]);
-  assert.deepStrictEqual(
-    refreshCalls,
-    ['load:FOCUS', 'refresh:FOCUS', 'load:TARGET', 'refresh:TARGET'],
-    'the post-transaction path must refresh each affected card exactly once',
-  );
-  assert.deepStrictEqual(
-    refreshLogs.map((entry) => entry.message),
-    ['双向链接局部刷新开始', '双向链接局部刷新完成'],
-    'the local refresh must expose start and completion timing logs',
-  );
-  assert.strictEqual(
-    JSON.stringify(refreshLogs[1].detail.noteIds),
-    JSON.stringify(['FOCUS', 'TARGET']),
-    'refresh diagnostics must deduplicate and preserve both affected note IDs',
-  );
-  assert.strictEqual(refreshLogs[1].source, 'searchPerf.bidirectionalLink');
-  assert.strictEqual(refreshLogs[1].detail.strategy, 'local-note-refresh');
-  assert.strictEqual(typeof refreshLogs[1].detail.durationMs, 'number');
-  assert.deepStrictEqual(
-    JSON.parse(JSON.stringify(refreshLogs[1].detail.refreshedNoteIds)),
-    ['FOCUS', 'TARGET'],
-    'both affected cards must complete their local refresh',
-  );
-  assert.match(
-    controllerSource.slice(refreshHelperStart, refreshHelperEnd),
-    /MNNote\.new[\s\S]*?await note\.refresh\(\)/,
-    'the refresh path must reacquire each card before its local refresh',
-  );
-  assert.doesNotMatch(
-    controllerSource.slice(refreshHelperStart, refreshHelperEnd),
-    /xdyyRefreshAfterDBChangedNow|app\.refreshAfterDBChanged|MNUtil\.refreshAfterDBChanged|MNUtil\.delay/,
-    'the card action must not trigger a global DB refresh or a delayed second pass',
-  );
-
-  assert.match(
-    actionSource,
-    /\}\)\s*if \(success\) \{[\s\S]*?await refreshSearchMutationNotes\(\[focusNote, targetNote\]\)/,
-    'both affected notes must refresh after the undo group commits',
-  );
-  assert.match(
-    actionSource,
-    /await refreshSearchMutationNotes\(\[focusNote, targetNote\]\)[\s\S]*?const refocusDelay = autoCloseMode \? 0\.4 : 0\.1[\s\S]*?focusInMindMapSafely\(focusNote, refocusDelay\)/,
-    'the current card must be reselected after local refresh in both auto-close modes',
-  );
-  assert.match(
-    actionSource,
-    /双向链接动作开始[\s\S]*?双向链接写入完成[\s\S]*?双向链接动作完成/,
-    'the action must log enough boundaries to isolate mutation and refresh stalls',
-  );
-
-  console.log('search bidirectional-link lag regression ok');
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+  for (const mode of ['silent', 'partial']) {
+    const h = harness(mode);
+    await assert.rejects(h.context.runLink('bidirectionalLinkFromeFocusNoteToTargetNote'), error => error.searchMutationUncertain === true);
+    assert.equal(h.events.some(event => event.startsWith('redraw:')), false, 'incomplete writes cannot report success or refocus');
+  }
+  for (const mode of ['native', 'immediate']) {
+    for (const action of ['linkSearchCardToCurrentMNSelection', 'bidirectionalLinkFromeFocusNoteToTargetNote']) {
+      const h = harness(mode);
+      assert.equal(await h.context.runLink(action), true);
+      assert.deepEqual(h.links, [action.startsWith('linkSearch') ? ['HTML', 'MN', 'From'] : ['MN', 'HTML', 'Both']]);
+      assert.deepEqual(h.visible, h.links, `${action}: links must be visible without resizing a card`);
+      assert.deepEqual(h.undoGroups, ['BOOK'], 'linking and redraw must not add empty-comment undo groups');
+      assert.deepEqual(h.localPokes, [], 'UI refresh must not append/remove empty comments');
+      assert.deepEqual(h.events, ['link', 'commit', ...(mode === 'immediate' ? ['immediate'] : []), 'redraw:BOOK', 'focus:MN']);
+    }
+  }
+  {
+    const h = harness();
+    const result = await h.context.refreshSearchMutationNotes([h.notes[0], h.notes[1], h.notes[0]]);
+    assert.deepEqual(h.events, ['redraw:BOOK'], 'refresh each affected notebook once, rather than once per card');
+    assert.equal(result.strategy, 'native-db-refresh');
+    assert.deepEqual(Array.from(result.noteIds), ['HTML', 'MN']);
+    assert.deepEqual(Array.from(result.refreshedNotebookIds), ['BOOK']);
+  }
+  {
+    const h = harness(); h.notes[0].notebookId = 'OTHER-BOOK';
+    await h.context.refreshSearchMutationNotes(h.notes);
+    assert.deepEqual(h.events, ['redraw:BOOK', 'redraw:OTHER-BOOK']);
+  }
+  for (const mode of ['throws', 'unavailable']) {
+    const h = harness(mode);
+    await assert.rejects(h.context.runLink('linkSearchCardToCurrentMNSelection'), error => {
+      assert.equal(error.searchMutationUncertain, true, 'a completed link with failed redraw must not invite another write');
+      assert.match(error.message, /链接已写入.*刷新失败/);
+      return true;
+    });
+    assert.equal(h.links.length, 1);
+    assert.equal(h.events.some(event => event.startsWith('focus:')), false);
+  }
+  console.log('search link refresh: native redraw after commit, both gestures, direction, one undo group and failure propagation passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });

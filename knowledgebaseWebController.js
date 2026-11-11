@@ -60,69 +60,75 @@ function runUndoGroupingWithoutGlobalDBRefresh(block, notebookId) {
     else if (typeof UndoManager !== "undefined" && UndoManager && typeof UndoManager.sharedInstance === "function") {
       UndoManager.sharedInstance().undoGrouping(String(Date.now()), finalNotebookId, execute)
     } else execute()
+  } catch (error) {
+    if (entered) error.searchMutationUncertain = true
+    throw error
   } finally { accepting = false }
-  if (failure) throw failure
+  if (failure) { failure.searchMutationUncertain = true; throw failure }
   if (!completed) throw new Error("原生链接回调未完成，请核验卡片后重试")
   return result
 }
 
+function assertSearchLinkWritten(fromId, toId) {
+  try {
+    const nativeFrom = MNUtil.getNoteById(fromId, false), nativeTo = MNUtil.getNoteById(toId, false)
+    const from = nativeFrom && MNNote.new(nativeFrom, false), to = nativeTo && MNNote.new(nativeTo, false)
+    if (from && to) {
+      from.note = nativeFrom; to.note = nativeTo
+      if (KnowledgeBaseTemplate.getNoteIndexInAnotherNote(to, from) >= 0) return
+    }
+  } catch (_) {}
+  const error = new Error('链接写入未通过核验，请执行原生撤销并检查卡片')
+  error.searchMutationUncertain = true
+  throw error
+}
+
 async function refreshSearchMutationNotes(notes) {
-  const noteById = new Map()
-  const normalizedNotes = Array.isArray(notes) ? notes : []
-  normalizedNotes.forEach((note) => {
-    const noteId = note && note.noteId ? String(note.noteId) : ''
-    if (noteId && !noteById.has(noteId)) {
-      noteById.set(noteId, note)
-    }
-  })
-
-  const noteIds = Array.from(noteById.keys())
+  const util = typeof MNUtil !== 'undefined' ? MNUtil : null
+  const noteIds = new Set()
+  const notebookIds = new Set()
+  if (util && util.currentNotebookId) notebookIds.add(String(util.currentNotebookId))
+  for (const note of Array.isArray(notes) ? notes : []) {
+    if (note && note.noteId) noteIds.add(String(note.noteId))
+    if (note && note.notebookId) notebookIds.add(String(note.notebookId))
+  }
   const startedAt = Date.now()
-  const refreshedNoteIds = []
-  const failedNoteIds = []
-
-  if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-    typeof KnowledgeBaseUtils.log === 'function') {
-    KnowledgeBaseUtils.log('双向链接局部刷新开始', 'searchPerf.bidirectionalLink', {
-      noteIds,
-    })
+  const result = {
+    strategy: 'native-db-refresh',
+    noteIds: Array.from(noteIds),
+    notebookIds: Array.from(notebookIds),
+    refreshedNotebookIds: [],
+    durationMs: 0,
   }
-
-  for (const [noteId, originalNote] of noteById) {
-    try {
-      let note = originalNote
-      if (typeof MNNote !== 'undefined' && MNNote && typeof MNNote.new === 'function') {
-        note = MNNote.new(noteId) || originalNote
-      }
-      if (!note || typeof note.refresh !== 'function') {
-        throw new Error('MNNote.refresh unavailable')
-      }
-      await note.refresh()
-      refreshedNoteIds.push(noteId)
-    } catch (error) {
-      failedNoteIds.push(noteId)
-      if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-        typeof KnowledgeBaseUtils.log === 'function') {
-        KnowledgeBaseUtils.log('双向链接局部刷新失败', 'searchPerf.bidirectionalLink', {
-          noteId,
-          durationMs: Date.now() - startedAt,
-          error: error && error.message ? error.message : String(error),
-        }, 'ERROR')
-      }
+  const log = (message, detail, level) => {
+    if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
+      typeof KnowledgeBaseUtils.log === 'function') {
+      KnowledgeBaseUtils.log(message, 'searchPerf.linkRefresh', detail, level)
     }
   }
-
-  const result = {
-    strategy: 'local-note-refresh',
-    noteIds,
-    refreshedNoteIds,
-    failedNoteIds,
-    durationMs: Date.now() - startedAt,
+  log('链接脑图刷新开始', result)
+  try {
+    if (!notebookIds.size) throw new Error('学习集不存在')
+    for (const notebookId of notebookIds) {
+      // Refresh after the link transaction commits; note.refresh() only pokes comments and adds an undo group.
+      if (util && typeof util.xdyyRefreshAfterDBChangedNow === 'function') {
+        await util.xdyyRefreshAfterDBChangedNow(notebookId)
+      } else if (util && util.app && typeof util.app.refreshAfterDBChanged === 'function') {
+        await util.app.refreshAfterDBChanged(notebookId)
+      } else {
+        throw new Error('宿主脑图刷新接口不可用')
+      }
+      result.refreshedNotebookIds.push(notebookId)
+    }
+  } catch (cause) {
+    result.durationMs = Date.now() - startedAt
+    const error = new Error(`链接已写入，但脑图刷新失败，请刷新脑图后核对链接：${cause.message || cause}`)
+    error.searchMutationUncertain = true
+    log('链接脑图刷新失败', { ...result, error: error.message }, 'ERROR')
+    throw error
   }
-  if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-    typeof KnowledgeBaseUtils.log === 'function') {
-    KnowledgeBaseUtils.log('双向链接局部刷新完成', 'searchPerf.bidirectionalLink', result)
-  }
+  result.durationMs = Date.now() - startedAt
+  log('链接脑图刷新完成', result)
   return result
 }
 
@@ -1547,6 +1553,41 @@ knowledgebaseWebController.prototype.createExcerptNoteFromSearchSelection = func
  * @param {string} config.host - 动作名称
  * @param {Object} config.params - 参数对象
  */
+// Pin through the stable public API; broadcasting only confirms transport, not storage.
+knowledgebaseWebController.prototype.pinSearchCardToPinner = async function(noteId, options = {}) {
+  const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
+    (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
+  if (!api || api.cardPinResultProtocol !== 1 || typeof api.call !== 'function') {
+    return { success: false, message: 'MNPinner 未提供可确认保存结果的接口，请启用并更新 MNPinner 后重试' }
+  }
+  const page = this.webView, view = this.view, htmlType = this.currentHTMLType
+  const owner = typeof MNKnowledgeBaseInstance !== 'undefined' ? MNKnowledgeBaseInstance : null
+  const window = typeof MNUtil !== 'undefined' ? MNUtil.currentWindow : null
+  const isCurrent = () => {
+    try {
+      return this.webView === page && this.currentHTMLType === htmlType && (!view || view.hidden !== true) &&
+        (!owner || (typeof MNKnowledgeBaseInstance !== 'undefined' && MNKnowledgeBaseInstance === owner)) &&
+        (!window || MNUtil.currentWindow === window)
+    } catch (_) { return false }
+  }
+  try {
+    if (!isCurrent()) return { success: false, cancelled: true, message: '页面状态已变化，请重新操作' }
+    const params = { id: String(noteId || ''), targetScope: 'workspaceCurrent' }
+    if (options.nodeId) params.nodeId = String(options.nodeId)
+    // Omit position: MNPinner resolves its live New Pin Position setting.
+    const result = await api.call('pinToCurrentNode', params, { sourceAddon: 'mnknowledgebase', isCurrent })
+    if (!isCurrent()) return { success: false, cancelled: true, message: '页面状态已变化，请检查 Pin 结果' }
+    if (!result || result.ok !== true || String(result.noteId || '') !== params.id || !result.nodeId ||
+        !(result.pinAdded === true || result.alreadyExists === true)) {
+      return { success: false, message: result && result.message ? String(result.message) : 'MNPinner 未确认保存成功，请检查插件状态后重试' }
+    }
+    return { success: true, result }
+  } catch (error) {
+    KnowledgeBaseUtils.addErrorLog(error, 'pinSearchCardToPinner')
+    return { success: false, message: 'Pin 未完成，请检查 MNPinner 状态后重试' }
+  }
+}
+
 knowledgebaseWebController.prototype.executeAction = async function(config, closedWebView = false) {
   let searchMutationToken = null
   let trackedCommentMutation = null
@@ -1587,6 +1628,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate: 'template',
       addTemplate: 'template',
       bidirectionalLinkFromeFocusNoteToTargetNote: 'merge',
+      linkSearchCardToCurrentMNSelection: 'merge',
       mergeFocusNoteToTargetNoteExcerptPart: 'merge',
       mergeFocusNoteToTargetNoteExcerptPartAbove: 'merge',
       clearTitleAndMergeFocusNoteToTargetNoteExcerptPart: 'merge',
@@ -1729,6 +1771,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       "keeponlyexcerptandmergetotargetnote",
       "keeponlyexcerptandmergetotargetnoteabove",
       "bidirectionallinkfromefocusnotetotargetnote",
+      "linksearchcardtocurrentmnselection",
       "movefocusnotetotargetnoteaschild",
       "movefocusnotetotargetnoteaschildandlocate",
       "movefocusnotetotargetnoteaschildandmakenote",
@@ -1955,6 +1998,15 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       throw markSearchMoveUncertain(new Error("最终卡片的复习状态未通过核验，请检查卡片或执行原生撤销"))
     }
     const resolveFocusNoteForAction = () => {
+      if (actionLower === 'linksearchcardtocurrentmnselection') {
+        const currentId = normalizeNoteIdValue(focusNote && focusNote.noteId)
+        const currentNote = freshNoteById(currentId)
+        if (!currentNote) return { blocked: true, message: '请先在脑图中选中一张卡片，单向链接未执行' }
+        if (currentId === targetNoteId) return { blocked: true, message: 'HTML 卡片与脑图选中卡片相同，单向链接未执行' }
+        const groupId = normalizeNoteIdValue(currentNote.groupNoteId)
+        if (groupId && groupId !== currentId) return { blocked: true, message: '脑图选中卡片已经合并，请重新选择卡片' }
+        return { note: currentNote, source: 'current', noteId: currentId }
+      }
       const params = config.params || {}
       const seen = new Set()
       const candidates = []
@@ -2762,8 +2814,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
 	      case "copyNoteURL":  // 复制卡片 URL
 	      case "copynoteurl":
-	        await this.copyNoteURL(targetNoteId)
-	        success = true
+	        success = await this.copyNoteURL(targetNoteId)
 	        break;
 
 				      case "pinCard":
@@ -2773,10 +2824,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 				          break
 				        }
 	
-			        MNUtil.postNotification("AddonBroadcast", {
-			          message: `mnpinner?action=pin&id=${encodeURIComponent(targetNoteId)}&section=focus&position=top`,
-			        })
-				        success = true
+			        const pinResult = await this.pinSearchCardToPinner(targetNoteId, { nodeId: 'focus' })
+                  success = pinResult.success === true
+                  if (!success) { sidebarFailure = pinResult.message; if (!sidebarReceipt && !pinResult.cancelled) MNUtil.showHUD(sidebarFailure) }
 				        break;
 
 				      case "pinToCurrentNode":
@@ -2786,10 +2836,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 				          break
 				        }
 	
-			        MNUtil.postNotification("AddonBroadcast", {
-			          message: `mnpinner?action=pinToCurrentNode&id=${encodeURIComponent(targetNoteId)}&position=top&targetScope=workspaceCurrent`,
-			        })
-				        success = true
+			        const currentPinResult = await this.pinSearchCardToPinner(targetNoteId)
+                  success = currentPinResult.success === true
+                  if (!success) { sidebarFailure = currentPinResult.message; if (!sidebarReceipt && !currentPinResult.cancelled) MNUtil.showHUD(sidebarFailure) }
 				        break;
 
 				      case "pinTextCommentToPinner":
@@ -2970,6 +3019,20 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         })
         break;
 
+      case 'linkSearchCardToCurrentMNSelection':
+        runUndoGroupingWithoutGlobalDBRefresh(() => {
+          // Match Pin → selected semantics: From writes the HTML card link into the selected card.
+          targetNote.appendNoteLink(focusNote, "From")
+          KnowledgeBaseTemplate.removeDuplicateLinksInLastField(focusNote)
+          success = true
+        })
+        if (success) {
+          assertSearchLinkWritten(focusNote.noteId, targetNote.noteId)
+          await refreshSearchMutationNotes([targetNote, focusNote])
+          focusInMindMapSafely(focusNote, KnowledgeBaseConfig.config.autoCloseMode === true ? 0.4 : 0.1)
+        }
+        break;
+
       case 'bidirectionalLinkFromeFocusNoteToTargetNote':
         {
           const linkStartedAt = Date.now()
@@ -2989,6 +3052,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             success = true
           })
           if (success) {
+            assertSearchLinkWritten(focusNote.noteId, targetNote.noteId)
+            assertSearchLinkWritten(targetNote.noteId, focusNote.noteId)
             const mutationDurationMs = Date.now() - linkStartedAt
             KnowledgeBaseUtils.log('双向链接写入完成', 'searchPerf.bidirectionalLink', {
               focusNoteId,
@@ -5078,7 +5143,6 @@ knowledgebaseWebController.prototype.focusCardInMindMap = async function(noteId)
     // 聚焦到卡片
     note.focusInMindMap()
 
-    MNUtil.showHUD("已定位到主脑图")
     return true
   } catch (error) {
     MNUtil.showHUD("定位失败：" + error)
@@ -5108,7 +5172,6 @@ knowledgebaseWebController.prototype.focusCardInFloatMindMap = async function(no
     // 聚焦到卡片
     note.focusInFloatMindMap()
 
-    MNUtil.showHUD("已定位到浮窗")
     return true
 
   } catch (error) {
@@ -5260,8 +5323,9 @@ knowledgebaseWebController.prototype.copyMarkdownLink = async function(noteId) {
       return false
     }
 
-    KnowledgeBaseTemplate.copyMarkdownLinkWithQuickPhrases(note)
-    return true
+    return await new Promise(resolve => KnowledgeBaseTemplate.copyMarkdownLinkWithQuickPhrases(note, null, {
+      showSuccessHUD: false, onComplete: resolve,
+    }))
   } catch (error) {
     KnowledgeBaseUtils.addErrorLog(error, 'copyMarkdownLink')
     return false
@@ -5276,21 +5340,22 @@ knowledgebaseWebController.prototype.copyNoteURL = async function(noteId) {
   try {
     if (!noteId) {
       MNUtil.showHUD("缺少卡片 ID")
-      return
+      return false
     }
 
     let note = MNNote.new(noteId)
     if (!note) {
       await this.removeMissingSearchCardIndex(noteId, "copyNoteURL.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
     MNUtil.copy(note.noteURL)
-    MNUtil.showHUD("已复制卡片 URL", 0.5)
+    return true
   } catch (error) {
     MNUtil.showHUD("复制失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "copyNoteURL")
+    return false
   }
 }
 
@@ -6410,9 +6475,21 @@ knowledgebaseWebController.prototype.moveComments = async function(noteId, index
   const before = Array.from(note.comments || [])
   const plan = KnowledgeBaseCommentMove.plan(before.length, indexArr, targetIndex)
   const expected = plan.order.map(index => KnowledgeBaseCommentMove.signature(before[index]))
-  if (plan.changed) {
-    const fields = (KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr || []).slice().sort((a,b) => a.index-b.index)
-    const targetField = fields.filter(f => f.index < targetIndex).pop()
+  const fieldsBefore = (KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr || []).slice().sort((a,b) => a.index-b.index)
+  const destinationField = fieldsBefore.filter(f => f.index < targetIndex).pop()
+  const manualBelongingIds = []
+  if (KnowledgeBaseTemplate.getNoteType(note) === '归类' && destinationField &&
+      KnowledgeBaseTemplate.normalizeFieldName(destinationField.text || '') === '所属') {
+    const comments = KnowledgeBaseTemplate.getSafeComments(note, true)
+    for (const index of plan.selected) {
+      const info = KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(comments[index])
+      const parent = info && MNNote.new(info.noteId, false)
+      const record = parent && KnowledgeBaseTemplate.readClassificationBelongingRecord(parent, note)
+      if (record && record.auto && !record.manual) manualBelongingIds.push(info.noteId)
+    }
+  }
+  if (plan.changed || manualBelongingIds.length) {
+    const targetField = fieldsBefore.filter(f => f.index < targetIndex).pop()
     const isProof = targetField && ['证明', '反例', '原理'].includes(KnowledgeBaseTemplate.normalizeFieldName(targetField.text || ''))
     const links = isProof ? (KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, plan.selected) || []) : []
     let completed = false, mutationError = null
@@ -6422,6 +6499,7 @@ knowledgebaseWebController.prototype.moveComments = async function(noteId, index
         const actual = Array.from(note.comments || []).map(KnowledgeBaseCommentMove.signature)
         if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('未能确认评论移动结果，请刷新后检查')
         if (links.length) KnowledgeBaseTemplate.processExtractedMarginNoteLinks(note, links, {strict: true})
+        if (manualBelongingIds.length) KnowledgeBaseTemplate.markManualClassificationBelonging(note, manualBelongingIds)
         note.refresh()
         completed = true
       } catch (error) { mutationError = error }

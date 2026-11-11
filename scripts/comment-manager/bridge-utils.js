@@ -334,7 +334,15 @@
      * @param {string} text - 包含 Markdown 链接的文本
      * @returns {string} 转换后的 HTML
      */
+    function stripClassificationBelongingMarkerForPreview(text) {
+      return String(text || '').replace(/\s*<!--mnkb-belonging:(\{[^\r\n]*?\})-->/g, (match, json) => {
+        try { const r = JSON.parse(json); return r.version === 1 && typeof r.noteId === 'string' && typeof r.parentId === 'string' ? '' : match; }
+        catch (_) { return match; }
+      });
+    }
+
     function parseMarkdownLinks(text) {
+      text = stripClassificationBelongingMarkerForPreview(text);
       if (!text) return '';
 
       const tokens = extractMarkdownLinkTokens(text);
@@ -517,7 +525,7 @@
     }
 
     function renderMarkdownPreview(text) {
-      return renderMarkdownBlocks(text);
+      return renderMarkdownBlocks(stripClassificationBelongingMarkerForPreview(text));
     }
 
     function stripHtml(html) {

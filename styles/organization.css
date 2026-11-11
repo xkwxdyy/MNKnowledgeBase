@@ -237,13 +237,22 @@
 }
 
 #organizationStatus .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   min-height: 28px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   font-size: 12px;
   font-weight: 600;
   border-color: var(--color-blue);
   background: var(--color-blue-soft);
   color: var(--color-blue);
+}
+
+#organizationStatus .btn .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 
 #organizationCandidates {
@@ -412,7 +421,7 @@
   font-size: 11px;
   font-weight: 400;
   color: var(--search-muted, var(--color-muted));
-  line-height: 1.35;
+  line-height: 1.5;
 }
 
 #organizationCustom > .sidebar-btn-group {
@@ -427,17 +436,20 @@
 #organizationDialog {
   width: min(680px, 92vw);
   max-height: 86vh;
-  padding: 20px;
+  padding: 20px 20px 16px;
   border: 1px solid var(--search-rule, var(--color-rule-strong));
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   background: var(--card-bg, var(--color-paper));
   color: var(--search-ink, var(--color-ink));
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-float);
+  overscroll-behavior: contain;
 }
 
 #organizationDialog::backdrop {
   background: var(--color-backdrop);
   backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 #organizationDialogBody {
@@ -515,6 +527,7 @@
 }
 
 .organization-review-row select {
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   min-height: 36px;
@@ -525,6 +538,81 @@
   color: var(--search-ink, var(--color-ink));
   font-family: var(--font-body);
   font-size: 13px;
+}
+
+.organization-review-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.organization-ai-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-color: var(--color-blue);
+  background: var(--color-blue-soft);
+  color: var(--color-blue);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.organization-ai-check-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.organization-ai-check-btn:hover:not(:disabled) {
+  background: var(--color-blue);
+  border-color: var(--color-blue);
+  color: var(--color-accent-ink);
+}
+
+.organization-dialog-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-rule);
+  background: var(--card-bg, var(--color-paper));
+}
+
+.organization-dialog-footer .btn {
+  min-height: 38px;
+  padding: 8px 16px;
+  font-weight: 600;
+}
+
+.organization-dialog-footer .btn:not(.primary) {
+  border-color: var(--color-rule-strong);
+  background: var(--color-paper-2);
+  color: var(--search-ink, var(--color-ink));
+}
+
+.organization-dialog-footer .btn:not(.primary):hover:not(:disabled) {
+  background: var(--color-paper);
+  border-color: var(--color-blue);
+  color: var(--color-blue);
+}
+
+.organization-dialog-footer .btn.primary:hover:not(:disabled) {
+  background: var(--color-accent-strong);
+}
+
+@media (max-width: 480px) {
+  .organization-review-controls {
+    grid-template-columns: 1fr;
+  }
 }
 
 .organization-removal {

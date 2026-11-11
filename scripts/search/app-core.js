@@ -1436,12 +1436,29 @@ function updateAutoCloseModeButton() {
   const btn = document.getElementById('autoCloseModeBtn');
   if (!btn) return;
 
+  const query = typeof btn.querySelector === 'function' ? btn.querySelector.bind(btn) : null;
+  const labelNode = query ? query('.auto-close-btn__label') : null;
+  const closeIcon = query ? query('[data-mode-icon="close"]') : null;
+  const keepIcon = query ? query('[data-mode-icon="keep"]') : null;
+
   if (state.autoCloseMode) {
-    btn.textContent = '↘ 操作后关闭';
+    if (labelNode) {
+      labelNode.textContent = '操作后关闭';
+      if (closeIcon) closeIcon.hidden = false;
+      if (keepIcon) keepIcon.hidden = true;
+    } else {
+      btn.textContent = '操作后关闭';
+    }
     btn.title = '当前：操作后关闭窗口\n点击切换为：保持窗口打开';
     btn.setAttribute('aria-pressed', 'true');
   } else {
-    btn.textContent = '📌 保持窗口';
+    if (labelNode) {
+      labelNode.textContent = '保持窗口';
+      if (closeIcon) closeIcon.hidden = true;
+      if (keepIcon) keepIcon.hidden = false;
+    } else {
+      btn.textContent = '保持窗口';
+    }
     btn.title = '当前：保持窗口打开\n点击切换为：操作后关闭窗口';
     btn.setAttribute('aria-pressed', 'false');
   }
@@ -1944,12 +1961,8 @@ function handleSetDescendantCardIds(payload) {
     return false;
   }
   const ids = Array.isArray(payload && payload.descendantIds) ? payload.descendantIds : [];
+  bumpSearchExecutionRevision('localSearchScope');
   state.localSearchDescendantIds = new Set(ids.filter(Boolean).map(String));
-  if (state.localSearchDescendantIds.size === 0) {
-    showToast('该卡片下没有子孙卡片');
-  } else {
-    showMinorSuccessToast(`已限定到 ${state.localSearchDescendantIds.size} 张子孙卡片`, 1000);
-  }
   saveLocalSearchRoot();
   scheduleSearch({ triggerNative: false });
   renderLocalSearchBanner();
@@ -1966,7 +1979,6 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
   state.localSearchLoading = true;
   state.localSearchDescendantIds = new Set();
   state.localSearchRequestId = requestId;
-  showToast('正在收集子孙卡片...');
   if (window.Bridge && typeof window.Bridge.requestDescendantCardIds === 'function') {
     const dispatched = window.Bridge.requestDescendantCardIds(id, {
       requestId,
@@ -2005,8 +2017,11 @@ function renderLocalSearchBanner() {
   if (!banner) return;
   if (state.localSearchRootId) {
     const title = escapeHtml(state.localSearchRootTitle);
-    const loadingDot = state.localSearchLoading ? ' <span class="local-search-loading">⏳</span>' : '';
-    banner.innerHTML = `🔍 局部搜索：<strong>${title}</strong> 的子孙卡片${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索">✕ 退出局部搜索</button>`;
+    const scopeIcon = '<svg class="ui-icon local-search-banner__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg>';
+    const loadingDot = state.localSearchLoading
+      ? ' <span class="local-search-loading" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg></span>'
+      : '';
+    banner.innerHTML = `${scopeIcon}<span class="local-search-banner__text">局部搜索：<strong>${title}</strong> 的子孙卡片</span>${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg><span>退出局部搜索</span></button>`;
     banner.hidden = false;
     const exitBtn = document.getElementById('exitLocalSearchBtn');
     if (exitBtn) {
@@ -2016,6 +2031,7 @@ function renderLocalSearchBanner() {
     banner.innerHTML = '';
     banner.hidden = true;
   }
+  if (typeof updateLocalSearchSidebarState === 'function') updateLocalSearchSidebarState();
 }
 
 function finishSidebarResize(save = true) {

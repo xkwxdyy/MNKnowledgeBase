@@ -438,7 +438,6 @@ function handleCopyMarkdownSidebarAction(id) {
   )) {
     return;
   }
-  showMinorSuccessToast('已复制行内链接', 650);
 }
 
 // Native receipts own completion; scheme dispatch only starts a pending request.

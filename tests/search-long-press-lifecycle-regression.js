@@ -12,7 +12,9 @@ function harness() {
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); },
     postBridge(action, params) { requests.push({ action, params }); return true; },
     withSearchUsageParams: (params, id, tier) => ({ ...params, usageTier: tier }),
-    SEARCH_USAGE_TIER_POINTS: { locate: 2, auxiliary: 1 }, showToast() {}, showMinorSuccessToast() {},
+    isSearchMutationPending: () => false,
+    postTrackedSidebarAction(section, action, params) { requests.push({ action, params }); return true; },
+    SEARCH_USAGE_TIER_POINTS: { locate: 2, auxiliary: 1, link: 1 }, showToast() {}, showMinorSuccessToast() {},
   });
   vm.runInContext(source, context); context.setupDelegation();
   function icon(action) {
@@ -33,8 +35,21 @@ function harness() {
 }
 const failures = [];
 function check(name, fn) { try { fn(); console.log(`ok: ${name}`); } catch(e) { failures.push(`${name}: ${e.message}`); } }
-for (const action of ['focus-mindmap', 'pin-card']) {
-  const expected = action === 'pin-card' ? 'pinCard' : 'focusCardInFloatMindMap';
+for (const action of ['focus-mindmap', 'pin-card', 'bi-link']) {
+  for (const event of ['scroll','touchstart']) check(`${action}: document ${event} cancels a pending hold`, () => {
+    const h = harness(), target = h.icon(action);
+    h.emit('results','mousedown',{target});
+    h.emit('document',event,{target,touches:[{},{}]}); h.flush();
+    assert.strictEqual(h.requests.length,0);
+  });
+  for (const stage of ['touchstart','touchmove']) check(`${action}: a second contact cancels the hold during ${stage}`, () => {
+    const h = harness(), target = h.icon(action);
+    h.emit('results','touchstart',{target,touches:[{clientX:10,clientY:10}]});
+    h.emit('results',stage,{target,touches:[{clientX:10,clientY:10},{clientX:30,clientY:30}]});
+    h.flush(); assert.strictEqual(h.requests.length,0);
+    assert.strictEqual(target.classList.contains('long-press-pending'),false);
+  });
+  const expected = action === 'bi-link' ? 'linkSearchCardToCurrentMNSelection' : action === 'pin-card' ? 'pinCard' : 'focusCardInFloatMindMap';
   check(`${action}: normal hold dispatches once and suppresses follow-up click`, () => {
     const h = harness(); const target = h.icon(action);
     h.emit('results', 'mousedown', { target }); h.flush(); h.emit('results', 'mouseup', { target });
@@ -80,6 +95,27 @@ for (const action of ['focus-mindmap', 'pin-card']) {
     h.flush(); assert.strictEqual(h.requests.length,0);
   });
 }
+check('link hold clears prior confirmation and suppresses click without arming bidirectional link', () => {
+  const h = harness(), target = h.icon('bi-link');
+  h.context.armCardActionIcon(target);
+  h.emit('results', 'mousedown', { target });
+  assert.equal(target.classList.contains('confirm-pending'), true, 'second mousedown must preserve double-click confirmation');
+  h.flush(); h.emit('results', 'mouseup', { target });
+  h.context.handleResultActionIconInteraction({ type: 'click', target, stopPropagation() {} });
+  h.context.handleResultActionIconInteraction({ type: 'dblclick', target, stopPropagation() {} });
+  assert.equal(h.requests.length, 1);
+  assert.equal(target.classList.contains('confirm-pending'), false);
+});
+check('link hold blocks concurrent mutations and multitouch', () => {
+  const h = harness(), target = h.icon('bi-link');
+  h.context.isSearchMutationPending = () => true;
+  h.emit('results', 'mousedown', { target }); h.flush();
+  assert.equal(h.requests.length, 0);
+  h.context.isSearchMutationPending = () => false;
+  h.emit('results', 'touchstart', { target, touches: [{ clientX: 10, clientY: 10 }] });
+  h.emit('results', 'touchstart', { target, touches: [{}, {}] }); h.flush();
+  assert.equal(h.requests.length, 0);
+});
 check('window blur disarms double-click confirmation', () => {
   const h = harness(); const target = h.icon('bi-link');
   h.context.armCardActionIcon(target); h.emit('window','blur');

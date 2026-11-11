@@ -100,6 +100,8 @@
     --color-shadow: oklch(5% 0.01 165 / 0.36);
     --color-backdrop: oklch(5% 0.01 165 / 0.62);
     --color-backdrop-soft: oklch(5% 0.01 165 / 0.48);
+    --color-toast: oklch(31% 0.028 165);
+    --color-toast-ink: oklch(96% 0.008 150);
     --color-focus: oklch(78% 0.1 230);
     --color-focus-ring: oklch(78% 0.1 230 / 0.24);
     --color-accent-wash: oklch(67% 0.11 170 / 0.08);

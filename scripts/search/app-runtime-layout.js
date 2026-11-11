@@ -49,31 +49,34 @@ function scrollSidebarToOperation(operation, options = {}) {
 
   requestAnimationFrame(() => {
     const customDisclosure = typeof target.closest === 'function' ? target.closest('details#organizationCustom') : null;
-    const activeTarget = (customDisclosure && !customDisclosure.open)
-      ? (document.getElementById('organizationPanel') || target)
-      : target;
-    const sidebarRect = sidebar.getBoundingClientRect();
-    const targetRect = activeTarget.getBoundingClientRect();
+    if (customDisclosure && !customDisclosure.open) return;
+    const opsCol = typeof target.closest === 'function' ? target.closest('.sidebar-operations-col') : null;
+    const scroller = (opsCol && opsCol.scrollHeight > opsCol.clientHeight + 2) ? opsCol : sidebar;
+    if (scroller === sidebar && options.explicit !== true && (window.innerWidth || 0) <= 840) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
     if (!targetRect || (targetRect.height === 0 && targetRect.width === 0)) return;
-    const stickyHeaderHeight = sidebar.querySelector('.sidebar-header')?.getBoundingClientRect().height || 0;
-    const comfortableTop = sidebarRect.top + Math.max(stickyHeaderHeight + 12, Math.min(96, sidebar.clientHeight * 0.16));
-    const comfortableBottom = sidebarRect.bottom - 48;
+    const stickyHeaderHeight = scroller === sidebar
+      ? (sidebar.querySelector('.sidebar-header')?.getBoundingClientRect().height || 0)
+      : 0;
+    const comfortableTop = scrollerRect.top + Math.max(stickyHeaderHeight + 12, Math.min(80, scroller.clientHeight * 0.14));
+    const comfortableBottom = scrollerRect.bottom - 36;
     const alreadyComfortable = targetRect.top >= comfortableTop
       && targetRect.bottom <= comfortableBottom;
     if (alreadyComfortable) return;
 
-    const currentTop = Number(sidebar.scrollTop) || 0;
+    const currentTop = Number(scroller.scrollTop) || 0;
     const desiredTop = currentTop + targetRect.top - comfortableTop;
-    const maxTop = Math.max(0, (sidebar.scrollHeight || 0) - (sidebar.clientHeight || 0));
+    const maxTop = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
     const nextTop = Math.max(0, Math.min(maxTop, desiredTop));
 
-    if (typeof sidebar.scrollTo === 'function') {
-      sidebar.scrollTo({
+    if (typeof scroller.scrollTo === 'function') {
+      scroller.scrollTo({
         top: nextTop,
         behavior: options.behavior || 'smooth',
       });
     } else {
-      sidebar.scrollTop = nextTop;
+      scroller.scrollTop = nextTop;
     }
   });
   return true;
@@ -100,17 +103,18 @@ function setSidebarOperation(operation, options = {}) {
     openSidebar();
   }
   if (shouldExpand && options.scroll === true) {
-    scrollSidebarToOperation(normalized);
+    scrollSidebarToOperation(normalized, { explicit: options.explicit === true });
   }
 }
 
-function toggleSidebarOperation(operation) {
+function toggleSidebarOperation(operation, options = {}) {
   const normalized = normalizeSidebarOperation(operation);
   const group = document.querySelector(`[data-operation-group="${normalized}"]`);
   const isOpen = !!group?.classList.contains('is-open');
   setSidebarOperation(normalized, {
     expanded: !isOpen,
     scroll: !isOpen,
+    explicit: options.explicit === true,
   });
 }
 
@@ -122,7 +126,7 @@ function syncSidebarWorkflowState() {
   if (dom.sidebarWorkflowHint) {
     dom.sidebarWorkflowHint.textContent = hasSelection
       ? '已选定目标 A。左侧可检视完整卡片脉络与摘录，右侧可与脑图选卡 B 进行语义整理或直达操作。'
-      : '先从结果中选择一张目标卡片 A，再次点击或双击卡片即可打开悬浮窗。';
+      : '先在搜索结果中单击选定目标卡片 A，即可检视脉络并与脑图选卡 B 协同整理。';
   }
 
   if (hasSelection && !hadSelection) {
@@ -141,7 +145,7 @@ function syncSidebarWorkflowState() {
 function setupSidebarOperationInteractions() {
   document.querySelectorAll('[data-operation-toggle]').forEach((toggle) => {
     toggle.addEventListener('click', () => {
-      toggleSidebarOperation(toggle.dataset.operationToggle);
+      toggleSidebarOperation(toggle.dataset.operationToggle, { explicit: true });
     });
   });
 }
@@ -459,11 +463,13 @@ function applyToolbarSectionState(sectionName, collapsed) {
   if (collapsed && content.contains(document.activeElement)) {
     btn.focus({ preventScroll: true });
   }
+  const section = btn.closest?.('.pill-section');
+  section?.classList?.toggle('is-collapsed', collapsed);
   content.classList.toggle('collapsed', collapsed);
   content.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
   btn.classList.toggle('collapsed', collapsed);
   btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  const label = btn.closest('.pill-section')?.querySelector('.pill-section__label')?.textContent.trim() || '筛选分组';
+  const label = section?.querySelector?.('.pill-section__label')?.textContent.trim() || '筛选分组';
   btn.setAttribute('aria-label', `${collapsed ? '展开' : '收起'}${label}`);
 }
 

@@ -53,9 +53,6 @@ function armCardActionIcon(target) {
   target.setAttribute('data-confirm-pending', 'true');
   target.setAttribute('title', '再点一次确认建立双向链接（Esc 取消）');
   target.setAttribute('aria-label', '再点一次确认建立双向链接');
-  if (typeof showMinorSuccessToast === 'function') {
-    showMinorSuccessToast('再点一次 🔗 确认建立双向链接', 1100);
-  }
 }
 
 // ==================== 📍 长按浮窗定位 ====================
@@ -98,6 +95,7 @@ function getLongPressPoint(event) {
 }
 
 function handleLocateLongPressStart(e) {
+  if (e.touches && e.touches.length !== 1) { clearLocateLongPress(); return; }
   const icon = e.target.closest('.card-action-icon[data-action="focus-mindmap"]');
   if (!icon || icon.disabled) return;
 
@@ -128,13 +126,12 @@ function handleLocateLongPressStart(e) {
       SEARCH_USAGE_TIER_POINTS.locate,
     ))) {
       showToast('操作未完成：在浮窗中定位');
-    } else {
-      showToast('正在浮窗中定位...');
     }
   }, getLongPressDelay(e, LOCATE_LONG_PRESS_MS));
 }
 
 function handleLocateLongPressMove(e) {
+  if (e.touches && e.touches.length !== 1) { clearLocateLongPress(); return; }
   if (!_locateLongPressTimer || !_locateLongPressStartPoint) return;
   const point = getLongPressPoint(e);
   if (!point) return;
@@ -168,6 +165,7 @@ function handleLocateLongPressMove(e) {
         }
   
         function handlePinLongPressStart(e) {
+          if (e.touches && e.touches.length !== 1) { clearPinLongPress(); return; }
           const icon = e.target.closest('.card-action-icon[data-action="pin-card"]');
           if (!icon || icon.disabled) return;
   
@@ -198,13 +196,12 @@ function handleLocateLongPressMove(e) {
               SEARCH_USAGE_TIER_POINTS.auxiliary,
             ))) {
               showToast('操作失败');
-            } else {
-              showMinorSuccessToast('已发送浮窗 Pin 请求', 700);
             }
           }, PIN_LONG_PRESS_MS);
         }
   
         function handlePinLongPressMove(e) {
+          if (e.touches && e.touches.length !== 1) { clearPinLongPress(); return; }
           if (!_pinLongPressTimer || !_pinLongPressStartPoint) return;
           const point = getLongPressPoint(e);
           if (!point) return;
@@ -219,6 +216,52 @@ function handleLocateLongPressMove(e) {
         function handlePinLongPressEnd() {
           clearPinLongPress();
         }
+
+// 🔗 长按：HTML 卡片 → 脑图当前选中卡片，方向与 Pin 一致。
+let linkLongPressTimer = null;
+let linkLongPressIcon = null;
+let linkLongPressStartPoint = null;
+
+function clearLinkLongPress() {
+  if (linkLongPressTimer) clearTimeout(linkLongPressTimer);
+  clearCardActionLongPressState(linkLongPressIcon);
+  linkLongPressTimer = null;
+  linkLongPressIcon = null;
+  linkLongPressStartPoint = null;
+}
+
+function handleLinkLongPressStart(event) {
+  const icon = event.target.closest('.card-action-icon[data-action="bi-link"]');
+  const id = icon?.closest('.card')?.dataset?.id;
+  clearLinkLongPress();
+  if (!id || icon.disabled || (event.touches && event.touches.length !== 1)) return;
+  if (isSearchMutationPending()) return;
+  linkLongPressIcon = icon;
+  linkLongPressStartPoint = getLongPressPoint(event);
+  armCardActionLongPressState(icon);
+  linkLongPressTimer = setTimeout(() => {
+    if (!icon.isConnected || icon.disabled) {
+      clearLinkLongPress();
+      return;
+    }
+    icon.dataset.longPressFired = '1';
+    clearPendingCardActionIcon();
+    clearLinkLongPress();
+    if (!postTrackedSidebarAction('merge', 'linkSearchCardToCurrentMNSelection', withSearchUsageParams(
+      { id }, id, SEARCH_USAGE_TIER_POINTS.link,
+    ), '单向链接：HTML 卡片 → 脑图选中卡片')) {
+      showToast('操作失败');
+    }
+  }, getLongPressDelay(event, LOCATE_LONG_PRESS_MS));
+}
+
+function handleLinkLongPressMove(event) {
+  if (!linkLongPressTimer || !linkLongPressStartPoint) return;
+  const point = getLongPressPoint(event);
+  if ((event.touches && event.touches.length !== 1) || (point && Math.hypot(
+    point.x - linkLongPressStartPoint.x, point.y - linkLongPressStartPoint.y,
+  ) > LOCATE_LONG_PRESS_MOVE_TOLERANCE_PX)) clearLinkLongPress();
+}
 
 function shouldSuppressLongPressClick(actionIcon) {
   if (!actionIcon) return false;
@@ -288,26 +331,157 @@ function handleResultCardInteraction(event) {
   }
 }
 
+// ==================== 悬浮窗内切换目标卡片 ====================
+// 钻取（上级 / 子卡）记入返回栈；结果间上一张 / 下一张与外部重新选卡会清空返回栈。
+const WORKBENCH_HISTORY_LIMIT = 20;
+const workbenchHistory = [];
+
+function getDocElementById(id) {
+  return typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById(id)
+    : null;
+}
+
+function resetWorkbenchHistory() {
+  workbenchHistory.length = 0;
+  syncWorkbenchBackButton();
+}
+
+function syncWorkbenchBackButton() {
+  const button = getDocElementById('workbenchBackBtn');
+  if (!button) return;
+  const previousId = workbenchHistory[workbenchHistory.length - 1];
+  const previous = previousId ? getCardById(previousId) : null;
+  button.hidden = !previousId;
+  if (!previousId) return;
+  const previousTitle = previous ? (previous.title || normalizeUntitledCardPreviewText(previous) || '(无标题)') : '上一张卡片';
+  const label = button.querySelector('.workbench-back-btn__label');
+  if (label) label.textContent = `返回：${previousTitle}`;
+  button.title = `返回上一张查看的卡片：${previousTitle}`;
+  button.setAttribute('aria-label', `返回上一张查看的卡片：${previousTitle}`);
+}
+
+function resetWorkbenchScroll() {
+  dom.sidebar?.querySelectorAll?.('.sidebar-inspector-col').forEach((column) => {
+    if (column.scrollTop) column.scrollTop = 0;
+  });
+}
+
+function selectWorkbenchCard(nextId, { pushHistory = false } = {}) {
+  const id = normalizeCardId(nextId);
+  if (!id || id === state.selectedCardId) return false;
+  if (pushHistory && state.selectedCardId) {
+    workbenchHistory.push(state.selectedCardId);
+    if (workbenchHistory.length > WORKBENCH_HISTORY_LIMIT) workbenchHistory.shift();
+  }
+  state.selectedCardId = id;
+  const element = getRenderedCardElementById(id);
+  setSelectedCardElement(element);
+  if (typeof sidebarReturnFocusTarget !== 'undefined' && sidebarReturnFocusTarget
+    && (!sidebarReturnFocusTarget.isConnected || dom.results?.contains(sidebarReturnFocusTarget))) {
+    sidebarReturnFocusTarget = element?.querySelector('.card-select-btn') || dom.sidebarPanelBtn;
+  }
+  // 结果区在玻璃遮罩下同步滚动，关闭悬浮窗时目标卡片已在可见位置。
+  element?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  updateSelectionInfo();
+  updateActionButtonsState();
+  syncWorkbenchBackButton();
+  resetWorkbenchScroll();
+  return true;
+}
+
+function focusWorkbenchFallback(preferred) {
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected && dom.sidebar?.contains(active)) return;
+  const candidates = [preferred, getDocElementById('workbenchBackBtn'), getDocElementById('sidebarCloseBtn')];
+  const target = candidates.find((item) => item && !item.hidden && !item.disabled);
+  target?.focus({ preventScroll: true });
+}
+
+function stepWorkbenchSelection(delta) {
+  const nextId = getWorkbenchStepTarget(delta);
+  if (!nextId) return false;
+  workbenchHistory.length = 0;
+  selectWorkbenchCard(nextId);
+  focusWorkbenchFallback(getDocElementById(delta > 0 ? 'workbenchNextBtn' : 'workbenchPrevBtn'));
+  return true;
+}
+
+function goBackInWorkbench() {
+  const previousId = workbenchHistory.pop();
+  if (!previousId) {
+    syncWorkbenchBackButton();
+    return false;
+  }
+  selectWorkbenchCard(previousId);
+  focusWorkbenchFallback(getDocElementById('workbenchBackBtn'));
+  return true;
+}
+
+function searchWorkbenchTerm(word) {
+  const query = formatSearchTermQuery(word);
+  if (!query || !dom.searchInput) return;
+  if (state.aiCardSearch?.active && typeof deactivateAICardSearch === 'function') deactivateAICardSearch();
+  closeSidebar({ restoreFocus: false });
+  dom.searchInput.value = query;
+  dom.searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+  dom.searchInput.focus({ preventScroll: true });
+}
+
+function isWorkbenchArrowTarget(target) {
+  if (!target || target === document.body) return true;
+  if (!dom.sidebar?.contains(target)) return false;
+  return !target.closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="tablist"], .dataset-toggle');
+}
+
+function handleWorkbenchKeydown(event) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  if (!dom.sidebar?.classList.contains('show')) return;
+  if (getDocElementById('organizationDialog')?.open) return;
+  if (!isWorkbenchArrowTarget(event.target)) return;
+  event.preventDefault();
+  stepWorkbenchSelection(event.key === 'ArrowRight' ? 1 : -1);
+}
+
+function setupWorkbenchNavigation() {
+  getDocElementById('workbenchPrevBtn')?.addEventListener('click', () => stepWorkbenchSelection(-1));
+  getDocElementById('workbenchNextBtn')?.addEventListener('click', () => stepWorkbenchSelection(1));
+  getDocElementById('workbenchBackBtn')?.addEventListener('click', goBackInWorkbench);
+  document.addEventListener?.('keydown', handleWorkbenchKeydown);
+}
+
 function handleSelectedCardInspectorClick(event) {
   const selectChip = event.target.closest('[data-inspector-select-id]');
   if (selectChip) {
     const nextId = normalizeCardId(selectChip.dataset.inspectorSelectId);
     if (!nextId) return;
-    state.selectedCardId = nextId;
-    setSelectedCardElement(getRenderedCardElementById(nextId));
-    updateSelectionInfo();
-    updateActionButtonsState();
-    if (typeof showMinorSuccessToast === 'function') {
-      showMinorSuccessToast('已切换目标卡片 A', 750);
-    }
+    selectWorkbenchCard(nextId, { pushHistory: true });
+    focusWorkbenchFallback(getDocElementById('workbenchBackBtn'));
+    return;
+  }
+
+  const termPill = event.target.closest('[data-inspector-search-term]');
+  if (termPill) {
+    searchWorkbenchTerm(termPill.dataset.inspectorSearchTerm);
     return;
   }
 
   const actionBtn = event.target.closest('[data-inspector-action]');
   if (!actionBtn || actionBtn.disabled) return;
   const action = actionBtn.dataset.inspectorAction;
+  if (action === 'more-children') {
+    const previousCount = inspectorChildrenVisibleCount;
+    inspectorChildrenVisibleCount += 8;
+    updateSelectionInfo();
+    dom.selectedCardInfo.querySelectorAll('.inspector-child-chip[data-inspector-select-id]')[previousCount]?.focus({ preventScroll: true });
+    return;
+  }
   if (action === 'clear-selection') {
+    resetWorkbenchHistory();
     clearSelection();
+    focusWorkbenchFallback(null);
     return;
   }
   const cardId = normalizeCardId(state.selectedCardId);
@@ -319,9 +493,13 @@ function handleSelectedCardInspectorClick(event) {
       SEARCH_USAGE_TIER_POINTS.locate,
     ))) {
       showToast('操作未完成：在浮窗中定位');
-    } else {
-      showToast('正在浮窗中定位...');
     }
+    return;
+  }
+  if (action === 'local-search') {
+    // 局部搜索会替换结果列表，关闭悬浮窗让用户直接看到新的范围。
+    closeSidebar({ restoreFocus: false });
+    handleCardAction(action, cardId, actionBtn);
     return;
   }
   handleCardAction(action, cardId, actionBtn);
@@ -389,6 +567,7 @@ function bindResultsMouseLongPress(startHandler, moveHandler, endHandler) {
 function cancelPendingResultGestures() {
   clearLocateLongPress();
   clearPinLongPress();
+  clearLinkLongPress();
   clearPendingCardActionIcon();
 }
 
@@ -398,13 +577,20 @@ function setupDelegation() {
   dom.results.addEventListener('keydown', handleResultsKeydown);
   dom.results.addEventListener('focusout', handleResultsFocusOut);
   dom.selectedCardInfo?.addEventListener('click', handleSelectedCardInspectorClick);
+  setupWorkbenchNavigation();
 
   bindResultsTouchLongPress(handleLocateLongPressStart, handleLocateLongPressMove, handleLocateLongPressEnd);
   bindResultsTouchLongPress(handlePinLongPressStart, handlePinLongPressMove, handlePinLongPressEnd);
   bindResultsMouseLongPress(handleLocateLongPressStart, handleLocateLongPressMove, handleLocateLongPressEnd);
   bindResultsMouseLongPress(handlePinLongPressStart, handlePinLongPressMove, handlePinLongPressEnd);
+  bindResultsTouchLongPress(handleLinkLongPressStart, handleLinkLongPressMove, clearLinkLongPress);
+  bindResultsMouseLongPress(handleLinkLongPressStart, handleLinkLongPressMove, clearLinkLongPress);
   window.addEventListener('blur', cancelPendingResultGestures);
   window.addEventListener('pagehide', cancelPendingResultGestures);
+  document.addEventListener('scroll', cancelPendingResultGestures, true);
+  document.addEventListener('touchstart', event => {
+    if (event.touches && event.touches.length !== 1) cancelPendingResultGestures();
+  }, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) cancelPendingResultGestures();
   });
@@ -414,8 +600,6 @@ function postCardActionRequest(
   actionName,
   cardId,
   failureToast,
-  successToast = '',
-  successDuration = 650,
   usageTier = 0,
 ) {
   const params = usageTier
@@ -424,9 +608,6 @@ function postCardActionRequest(
   if (!postBridge(actionName, params)) {
     showToast(failureToast || '操作失败');
     return false;
-  }
-  if (successToast) {
-    showMinorSuccessToast(successToast, successDuration);
   }
   return true;
 }
@@ -444,7 +625,6 @@ function handleFocusDocCardAction(cardId) {
     showToast('操作未完成：在文档中定位');
     return;
   }
-  showToast('正在定位到文档...');
 }
 
 function handleRefreshSearchIndexCardAction(cardId) {
@@ -457,7 +637,6 @@ function handleRefreshSearchIndexCardAction(cardId) {
     showToast('操作失败');
     return;
   }
-  showToast('正在更新索引...');
 }
 
 function handlePinCardAction(cardId) {
@@ -465,8 +644,6 @@ function handlePinCardAction(cardId) {
     'pinToCurrentNode',
     cardId,
     '操作失败',
-    '已发送 Pin 请求',
-    700,
     SEARCH_USAGE_TIER_POINTS.auxiliary,
   );
 }
@@ -476,14 +653,12 @@ function handleCopyLinkCardAction(cardId) {
     'copyMarkdownLink',
     cardId,
     '操作未完成：复制行内链接',
-    '已复制行内链接',
-    650,
     SEARCH_USAGE_TIER_POINTS.link,
   );
 }
 
 function handleCopyUrlCardAction(cardId) {
-  postCardActionRequest('copyNoteURL', cardId, '操作未完成：复制卡片 URL', '已复制卡片 URL', 650);
+  postCardActionRequest('copyNoteURL', cardId, '操作未完成：复制卡片 URL');
 }
 
 function handleBiLinkCardAction(cardId, target) {
@@ -555,7 +730,6 @@ function handleLocalSearchCardAction(cardId) {
     activateLocalSearch(cardId, card.title || '', {
       usageTier: SEARCH_USAGE_TIER_POINTS.auxiliary,
     });
-    showMinorSuccessToast('正在设置为局部搜索根...', 800);
   } else {
     showToast('局部搜索功能未就绪');
   }

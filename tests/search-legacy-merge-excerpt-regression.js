@@ -13,7 +13,7 @@ const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');
 const helperStart = controller.indexOf('    const mergeAndLinkOldClassificationParent = ');
 const helperEnd = controller.indexOf('\n    }\n', helperStart) + '\n    }'.length;
 const actionsStart = controller.indexOf("      case 'mergeFocusNoteToTargetNoteExcerptPart':");
-const actionsEnd = controller.indexOf("      case 'bidirectionalLinkFromeFocusNoteToTargetNote':", actionsStart);
+const actionsEnd = controller.indexOf("      case 'linkSearchCardToCurrentMNSelection':", actionsStart);
 assert.ok(classEnd > 0 && helperStart > 0 && helperEnd > helperStart && actionsEnd > actionsStart);
 const actionSource = `${controller.slice(helperStart, helperEnd)}\nswitch (action) {\n${controller.slice(actionsStart, actionsEnd)}\n}`;
 

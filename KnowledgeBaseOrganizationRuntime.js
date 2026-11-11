@@ -55,7 +55,7 @@
     const snapshot = typeof KnowledgeBaseMergeTransaction !== 'undefined' && KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot;
     const excerpt = typeof snapshot === 'function' ? snapshot(MNUtil.getNoteById(string(n.noteId), false)) : [n.excerptText, n.excerptPic];
     const backings = typeof snapshot === 'function' ? comments.filter(ownsExcerpt).map(comment => {
-      const id = string(comment.noteid || comment.noteId), backing = MNUtil.getNoteById(id, false);
+      const id = identity(comment.noteid) || identity(comment.noteId), backing = id && MNUtil.getNoteById(id, false);
       return [id, backing ? [identity(backing.groupNoteId), snapshot(backing)] : 'missing'];
     }) : [];
     return hash([n.noteId, identity(n.notebookId), identity(n.groupNoteId), n.title || n.noteTitle, n.colorIndex, n.parentNote && n.parentNote.noteId,
@@ -127,7 +127,7 @@
   function model(controller, payload) {
     const source = verifySource(controller, payload), target = note(payload.targetId);
     assertSameNotebook(source, target);
-    const sourceNodes = tree(source), targetNodes = tree(target, source.noteId);
+    const sourceNodes = tree(source), targetNodes = payload.intent === 'move' ? [describe(target)] : tree(target, source.noteId);
     const result = { sourceId: string(source.noteId), targetId: string(target.noteId), sourceNodes, targetNodes };
     result.revision = hash([sourceNodes.map(n => [n.id, n.revision]), targetNodes.map(n => [n.id, n.revision])]);
     return result;
@@ -256,6 +256,16 @@
     return typeof source.realGroupNoteIdForTopicId === 'function'
       && identity(source.realGroupNoteIdForTopicId(source.notebookId)) === identity(targetId);
   }
+  function captureOwnedExcerpts(source, target) {
+    const T = KnowledgeBaseTemplate, api = KnowledgeBaseMergeTransaction;
+    return [...T.getSafeComments(source, false), ...T.getSafeComments(target, false)].filter(ownsExcerpt).map(comment => {
+      const noteId = identity(comment.noteid) || identity(comment.noteId);
+      const backing = noteId && MNUtil.getNoteById(noteId, false);
+      // Preserve pre-existing orphan comments verbatim; only existing backings can be checked for loss.
+      return backing ? { noteId, snapshot: api.captureNativeExcerptSnapshot(backing) }
+        : { inlineKey: T.knowledgeMergeCommentSignature(comment) };
+    });
+  }
   function assertNativeMergeAvailable(source, target) {
     const api = KnowledgeBaseMergeTransaction;
     if (typeof target.merge !== 'function' || typeof target.sortCommentsByNewIndices !== 'function'
@@ -265,14 +275,10 @@
     }
     api.captureNativeExcerptSnapshot(MNUtil.getNoteById(string(source.noteId), false));
     api.captureNativeExcerptSnapshot(MNUtil.getNoteById(string(target.noteId), false));
-    [...KnowledgeBaseTemplate.getSafeComments(source, false), ...KnowledgeBaseTemplate.getSafeComments(target, false)].filter(ownsExcerpt).forEach(comment => {
-      const backing = MNUtil.getNoteById(string(comment.noteid || comment.noteId), false);
-      if (!backing) throw new Error('原生摘录底层卡片无法核验，未执行合并');
-      api.captureNativeExcerptSnapshot(backing);
-    });
+    captureOwnedExcerpts(source, target);
   }
   function captureMergeReceipt(source, target) {
-    const T = KnowledgeBaseTemplate, api = KnowledgeBaseMergeTransaction;
+    const api = KnowledgeBaseMergeTransaction;
     const sourceId = string(source.noteId), targetId = string(target.noteId), retainedTree = [];
     const seen = new Set();
     const visit = current => {
@@ -284,11 +290,7 @@
       retainedTree.push({ id, children: kept.map(child => string(child.noteId)) }); kept.forEach(visit);
     };
     visit(target);
-    const owned = [...T.getSafeComments(source, false), ...T.getSafeComments(target, false)].filter(ownsExcerpt).map(comment => {
-      const noteId = string(comment.noteid || comment.noteId), backing = MNUtil.getNoteById(noteId, false);
-      if (!backing) throw new Error('原生摘录底层卡片无法核验，未执行合并');
-      return { noteId, snapshot: api.captureNativeExcerptSnapshot(backing) };
-    });
+    const owned = captureOwnedExcerpts(source, target);
     return { sourceId, targetId, retainedTree, owned,
       sourceExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(sourceId, false)),
       targetExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(targetId, false)) };
@@ -380,9 +382,21 @@
     const api = KnowledgeBaseMergeTransaction;
     api.assertNativeExcerptSnapshot(receipt.sourceId, receipt.sourceExcerpt);
     api.assertNativeExcerptSnapshot(receipt.targetId, receipt.targetExcerpt);
+    const inlineCounts = new Map();
     for (const backing of receipt.owned) {
+      if (backing.inlineKey) {
+        inlineCounts.set(backing.inlineKey, (inlineCounts.get(backing.inlineKey) || 0) + 1);
+        continue;
+      }
       if (!MNUtil.getNoteById(backing.noteId, false)) throw new Error('合并后原生摘录底层卡片丢失，请执行原生撤销');
       api.assertNativeExcerptSnapshot(backing.noteId, backing.snapshot);
+    }
+    if (inlineCounts.size) {
+      KnowledgeBaseTemplate.getSafeComments(note(receipt.targetId), false).forEach(comment => {
+        const key = KnowledgeBaseTemplate.knowledgeMergeCommentSignature(comment);
+        if (inlineCounts.has(key)) inlineCounts.set(key, inlineCounts.get(key) - 1);
+      });
+      if ([...inlineCounts.values()].some(count => count > 0)) throw new Error('历史摘录评论未完整保留，请执行原生撤销');
     }
     const source = MNUtil.getNoteById(receipt.sourceId, false);
     if (!nativeRetired(source, receipt.targetId)) return false;
@@ -435,7 +449,7 @@
     if (controller._searchMutationInFlight) throw new Error('已有卡片修改操作正在执行，请等待完成');
     const saved = state.preview;
     if (!saved || saved.token !== payload.previewToken) throw new Error('合并预览已失效，请重新审阅');
-    const current = model(controller, payload);
+    const current = model(controller, { ...payload, intent: saved.plan.intent });
     if (current.revision !== saved.model.revision) throw new Error('卡片内容或结构已变化，请重新审阅');
     const plan = Core.buildPlan(current, saved.plan.intent, saved.plan.choices);
     if (plan.merges.length && (typeof KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot !== 'function'

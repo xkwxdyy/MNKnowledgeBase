@@ -213,9 +213,10 @@ function setLocateMNSelectionBusy(isBusy) {
   const button = dom.locateMNSelectionBtn;
   if (!button) return;
 
-  button.disabled = !!isBusy;
-  button.textContent = isBusy ? '⏳' : '📍';
-  button.title = isBusy
+  const busy = !!isBusy;
+  button.disabled = busy;
+  button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  button.title = busy
     ? '正在读取 MarginNote 当前选中的卡片'
     : '定位 MarginNote 当前选中的卡片';
   button.setAttribute('aria-label', button.title);
@@ -230,7 +231,7 @@ function handleLocateMNSelectionResult(payload = {}) {
 
   const status = String(payload.status || '').trim().toLowerCase();
   if (status === 'located') {
-    showMinorSuccessToast('📍 已定位到 MarginNote 当前选卡', 1200);
+    showMinorSuccessToast('已定位到 MarginNote 当前选卡', 1200);
     return true;
   }
   if (status === 'pending') {

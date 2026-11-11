@@ -9,9 +9,10 @@ const eventSource = fs.readFileSync(path.join(root, 'scripts/search/app-runtime-
 const interactionSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui-interactions.js'), 'utf8');
 
 function nativeHarness() {
-  const notes = new Map(), wrappers = new Map(), dispatches = [], errors = [];
+  const notes = new Map(), wrappers = new Map(), dispatches = [], errors = [], links = [], refreshed = [], receipts = [];
+  let undoCount = 0;
   let focused = null;
-  const context = { console, Set, Map, Date, Number, String, Promise, global: {},
+  const context = { console, Set, Map, Date, Number, String, Promise, global: {}, window: { completeSidebarAction: payload => receipts.push(payload) },
     knowledgebaseWebController: function() {},
     MNNote: {
       new(value) {
@@ -19,13 +20,22 @@ function nativeHarness() {
         if (wrappers.has(id)) return wrappers.get(id);
         const raw = notes.get(id); if (!raw) return null;
         const wrapper = { note: raw, get noteId() { return this.note.noteId; },
-          get noteTitle() { return this.note.noteTitle; }, get groupNoteId() { return this.note.groupNoteId; } };
+          get noteTitle() { return this.note.noteTitle; }, get groupNoteId() { return this.note.groupNoteId; },
+          appendNoteLink(note, type) { links.push({ receiver: this.noteId, argument: note.noteId, type }); } };
         wrappers.set(id, wrapper); return wrapper;
       },
       getFocusNote: () => focused,
     },
     MNUtil: { getNoteById: id => notes.get(id), showHUD: message => errors.push(message), copyJSON() {} },
     KnowledgeBaseUtils: { log() {}, emitRuntimeLog() {}, addErrorLog() {} },
+    KnowledgeBaseTemplate: { removeDuplicateLinksInLastField() {}, getNoteIndexInAnotherNote(to, from) {
+      return links.findIndex(link => (link.receiver === from.noteId && link.argument === to.noteId && link.type !== 'From')
+        || (link.receiver === to.noteId && link.argument === from.noteId && ['From', 'Both'].includes(link.type)));
+    } },
+    KnowledgeBaseConfig: { config: { autoCloseMode: false } },
+    runUndoGroupingWithoutGlobalDBRefresh(fn) { undoCount++; fn(); },
+    async refreshSearchMutationNotes(notes) { refreshed.push(...notes.map(note => note.noteId)); return { durationMs: 0 }; },
+    focusInMindMapSafely() {},
   };
   vm.createContext(context);
   const helpers = controllerSource.slice(controllerSource.indexOf('function normalizeNoteIdValue('),
@@ -36,17 +46,25 @@ function nativeHarness() {
   const dispatchEnd = execute.indexOf('\n    if (\n      success === true', dispatchStart);
   assert.ok(dispatchStart > 0 && dispatchEnd > dispatchStart);
   // Keep production identity resolution, request gating, receipts and cleanup. Native writes are an adapter.
-  execute = execute.slice(0, dispatchStart) + '\n    await this.testDispatch({ action, targetNote, focusNote });\n    success = true;\n' + execute.slice(dispatchEnd);
-  vm.runInContext(helpers + '\n' + execute, context);
+  const linkStart = controllerSource.indexOf("      case 'linkSearchCardToCurrentMNSelection':");
+  const linkEnd = controllerSource.indexOf("      case 'moveFocusNoteToTargetNoteAsChild':", linkStart);
+  const linkCase = controllerSource.slice(linkStart, linkEnd);
+  execute = execute.slice(0, dispatchStart) + `
+    if (['linkSearchCardToCurrentMNSelection', 'bidirectionalLinkFromeFocusNoteToTargetNote'].includes(action)) { switch (action) { ${linkCase} } }
+    else { await this.testDispatch({ action, targetNote, focusNote }); success = true; }
+` + execute.slice(dispatchEnd);
+  const verifyStart = controllerSource.indexOf('function assertSearchLinkWritten(');
+  const verifyEnd = controllerSource.indexOf('\nasync function refreshSearchMutationNotes', verifyStart);
+  vm.runInContext(helpers + '\n' + controllerSource.slice(verifyStart, verifyEnd) + '\n' + execute, context);
   const controller = new context.knowledgebaseWebController();
   controller.searchFocusNoteId = 'SOURCE';
   controller.shouldAutoCloseAfterAction = () => false;
-  controller.runJavaScript = async () => true;
+  controller.runJavaScript = async script => vm.runInContext(script, context);
   controller.removeMissingSearchCardIndex = async () => {};
   controller.testDispatch = async payload => dispatches.push(payload);
   function add(id) { notes.set(id, { noteId: id, noteTitle: id }); return context.MNNote.new(id); }
   const source = add('SOURCE'), target = add('TARGET'), other = add('OTHER'); focused = source;
-  return { context, controller, notes, dispatches, errors, source, target, other,
+  return { context, controller, notes, dispatches, errors, source, target, other, links, refreshed, receipts, get undoCount() { return undoCount; },
     focus(note) { focused = note; },
     run(action, params = {}) { return controller.executeAction({ host: action, params: { id: 'TARGET', ...params } }); } };
 }
@@ -79,6 +97,33 @@ function frontendHarness() {
 }
 
 (async () => {
+  {
+    const h = nativeHarness(); h.source.appendNoteLink = () => {};
+    await h.run('bidirectionalLinkFromeFocusNoteToTargetNote', { sidebarRequestId: 'silent-link', sidebarSection: 'merge' });
+    assert.equal(h.receipts.at(-1).success, false);
+    assert.equal(h.receipts.at(-1).uncertain, true, 'a swallowed native link failure must keep the page mutation gate locked');
+    assert.equal(h.refreshed.length, 0);
+  }
+  {
+    const h = nativeHarness(); h.focus(h.other);
+    await h.run('linkSearchCardToCurrentMNSelection', { focusNoteId: 'SOURCE' });
+    assert.deepEqual(h.links, [{ receiver: 'TARGET', argument: 'OTHER', type: 'From' }], 'HTML → current MN selection must match Pin direction, ignoring old focus parameters');
+    assert.deepEqual(h.refreshed, ['TARGET', 'OTHER']);
+    assert.equal(h.undoCount, 1);
+    assert.equal(h.controller.searchFocusNoteId, 'SOURCE');
+  }
+  for (const invalid of ['missing', 'same', 'deleted', 'merged', 'missingHTML', 'busy']) {
+    const h = nativeHarness(); h.focus(h.other);
+    if (invalid === 'missing') h.focus(null);
+    if (invalid === 'same') h.focus(h.target);
+    if (invalid === 'deleted') h.notes.delete('OTHER');
+    if (invalid === 'merged') h.notes.get('OTHER').groupNoteId = 'SOURCE';
+    if (invalid === 'missingHTML') h.notes.delete('TARGET');
+    if (invalid === 'busy') h.controller._searchMutationInFlight = {};
+    await h.run('linkSearchCardToCurrentMNSelection');
+    assert.equal(h.links.length, 0, `${invalid}: single-direction linking must not write or fall back to the locked card`);
+    assert.equal(h.undoCount, 0);
+  }
   for (const action of ['copyMarkdownLink', 'copyNoteURL', 'pinCard', 'focusCardInMindMap', 'refreshSearchCardIndex']) {
     const h = nativeHarness(); h.focus(h.other);
     await h.run(action);
@@ -104,7 +149,7 @@ function frontendHarness() {
   {
     const h = nativeHarness(); h.focus(null);
     await h.run('bidirectionalLinkFromeFocusNoteToTargetNote');
-    assert.equal(h.dispatches[0].focusNote.noteId, 'SOURCE', 'a temporarily unavailable native focus may use the existing verified lock for linking');
+    assert.deepEqual(h.links, [{ receiver: 'SOURCE', argument: 'TARGET', type: 'Both' }], 'a temporarily unavailable native focus may use the existing verified lock for linking');
     assert.equal(h.controller.searchFocusNoteId, 'SOURCE');
   }
   {

@@ -99,7 +99,7 @@ function runtime() {
   async function call(action, payload = {}) { const requestId = 'test-' + (++seq); payloads.set(requestId, { ...payload, requestId }); await R.handle(controller, action, { requestId }); return replies.get(requestId); }
   async function prepare(source, target, intent = 'classification', choices = {}) {
     focused = source; const ctx = await call('organizationcontext'); assert.equal(ctx.success, true);
-    const base = { sourceId: source.noteId, sourceRevision: ctx.source.revision, targetId: target.noteId };
+    const base = { sourceId: source.noteId, sourceRevision: ctx.source.revision, targetId: target.noteId, intent };
     const data = await call('organizationmodel', base); assert.equal(data.success, true, data.error);
     const before = JSON.stringify([...notes].map(([id,n]) => [id,n.comments,n.childNotes.map(c => c.noteId)]));
     const preview = await call('organizationpreview', { ...base, revision: data.model.revision, intent, choices });
@@ -112,6 +112,15 @@ function runtime() {
 const field = text => ({ type: 'HtmlComment', text });
 const text = text => ({ type: 'markdownComment', text });
 (async () => {
+  {
+    const large = runtime(), a = new large.Note('A','归类'), b = new large.Note('B','命题');
+    for (let i = 0; i < 5000; i++) a.addChild(new large.Note('TARGET-' + i,'命题'));
+    const p = await large.prepare(b,a,'move');
+    const result = await large.call('organizationexecute',p);
+    assert.equal(result.success,true,result.error);
+    assert.equal(b.parentNote,a,'a simple move must not scan every unrelated target descendant');
+    assert.equal(a.childNotes.length,5001);
+  }
   const r = runtime(), { Note } = r;
   const colorConflict = new Note('COLOR','命题'); colorConflict.colorIndex = 2;
   assert.equal(r.R.describe(colorConflict).type,'定义','organization follows source color before a stale title');
@@ -424,6 +433,50 @@ const text = text => ({ type: 'markdownComment', text });
     const p = await guarded.prepare(b,a,'merge'), result = await guarded.call('organizationexecute',p);
     assert.equal(result.success,true,result.error); assert.equal(guarded.notes.get('E'),e);
     assert.ok(a.comments.some(comment=>comment.noteid==='E'),'empty native payloads cannot return to clone-and-delete');
+  }
+
+  for (const owner of ['source', 'target']) for (const payload of [{q_htext:'historical excerpt'}, {q_hpic:{paint:'HISTORICAL-IMAGE',selLst:[{pageNo:2}]}}]) {
+    const orphaned = runtime(), comment = {type:'LinkNote',noteid:'MISSING',...payload};
+    const a = new orphaned.Note('A','命题',owner === 'target' ? [comment] : []);
+    const b = new orphaned.Note('B','命题',owner === 'source' ? [comment] : [text('source content')]);
+    const p = await orphaned.prepare(b,a,'merge'), result = await orphaned.call('organizationexecute',p);
+    assert.equal(result.success,true,`${owner}: ${result.error}`);
+    assert.deepEqual(a.comments.find(c => c.noteid === 'MISSING'),comment,'historical inline excerpt must survive intact');
+    assert.equal(orphaned.notes.has('MISSING'),false,'merge must not fabricate a backing card');
+  }
+  for (const owner of ['source','target']) for (const payload of [{},{draft:true,q_htext:'draft'},{q_hblank:true,q_htext:'blank'},{q_htext:'   '},{q_hpic:{}}]) {
+    const guarded = runtime(), comment = {type:'LinkNote',noteid:'MISSING',...payload};
+    const a = new guarded.Note('A','命题',owner === 'target' ? [comment] : []);
+    const b = new guarded.Note('B','命题',owner === 'source' ? [comment] : [text('source')]);
+    const p = await guarded.prepare(b,a,'merge'), result = await guarded.call('organizationexecute',p);
+    assert.equal(result.success,true,result.error);
+    assert.deepEqual(a.comments.find(c => c.noteid === 'MISSING'),comment,'empty, blank and draft historical comments must remain verbatim');
+    assert.equal(guarded.notes.has('MISSING'),false);
+  }
+  for (const fault of ['drop','change','metadata-change','commit-change','duplicate-loss']) {
+    const guarded = runtime(), comment = {type:'LinkNote',noteid:'MISSING',q_htext:'historical',documentAssociation:{page:2,document:'DOC'}};
+    const a = new guarded.Note('A','命题',fault === 'duplicate-loss' ? [structuredClone(comment)] : []);
+    const b = new guarded.Note('B','命题',[comment]);
+    const merge = a.merge.bind(a);
+    a.merge = source => {
+      merge(source);
+      if (fault === 'drop' || fault === 'duplicate-loss') a.comments.pop();
+      if (fault === 'change') a.comments.at(-1).q_htext = 'changed';
+      if (fault === 'metadata-change') a.comments.at(-1).documentAssociation.page = 9;
+    };
+    if (fault === 'commit-change') guarded.context.MNUtil.undoGrouping = fn => { guarded.events.push('undo'); fn(); a.comments.at(-1).q_htext = 'changed after commit'; };
+    const p = await guarded.prepare(b,a,'merge'), result = await guarded.call('organizationexecute',p);
+    assert.equal(result.success,false,`${fault}: orphan loss cannot count as success`);
+    assert.equal(result.requiresUndo,true,`${fault}: native failure requires undo`);
+  }
+  {
+    const guarded = runtime(), a = new guarded.Note('A','命题');
+    const b = new guarded.Note('B','命题',[{type:'LinkNote',noteid:'excerpt',q_htext:'original'}]);
+    const e = new guarded.Note('EXCERPT','命题'); e.excerptText = 'original';
+    const merge = a.merge.bind(a);
+    a.merge = source => { merge(source); guarded.notes.delete('EXCERPT'); };
+    const p = await guarded.prepare(b,a,'merge'), result = await guarded.call('organizationexecute',p);
+    assert.equal(result.requiresUndo,true,'case differences must not classify an existing backing as an orphan');
   }
 
   const missingNative = runtime(), missingSource = new missingNative.Note('B','命题'), missingTarget = new missingNative.Note('A','命题');

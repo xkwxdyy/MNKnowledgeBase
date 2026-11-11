@@ -23,6 +23,26 @@ async function locate({ primaryPage = 8, selectionPage, merged = false, pageCoun
   return { success: await new context.knowledgebaseWebController().focusFirstExcerptInDocument(target.noteId), jumps };
 }
 (async () => {
+  {
+    let options, completed = false;
+    const start = controller.indexOf('knowledgebaseWebController.prototype.copyMarkdownLink = ');
+    const end = controller.indexOf('// ========================================', start);
+    const context = vm.createContext({ knowledgebaseWebController: function() {},
+      MNNote: { new: () => ({ noteURL: 'note-url' }) },
+      MNUtil: { showHUD() {}, copy() { throw Error('clipboard failed'); } },
+      KnowledgeBaseUtils: { addErrorLog() {} },
+      KnowledgeBaseTemplate: { copyMarkdownLinkWithQuickPhrases(note, text, opts) { options = opts; } },
+    });
+    vm.runInContext(controller.slice(start, end), context);
+    const native = new context.knowledgebaseWebController();
+    const pending = native.copyMarkdownLink('SOURCE').then(result => { completed = true; return result; });
+    await Promise.resolve();
+    assert.equal(completed, false, 'copy completion must await the menu choice');
+    assert.equal(options.showSuccessHUD, false);
+    options.onComplete(false);
+    assert.equal(await pending, false, 'cancelling the copy menu cannot count as success');
+    assert.equal(await native.copyNoteURL('SOURCE'), false, 'clipboard failures must propagate to action completion');
+  }
   for (const merged of [false, true]) {
     assert.deepEqual((await locate({ merged })).jumps, [7], 'text excerpts must locate their actual source page');
     assert.deepEqual((await locate({ merged, selectionPage: 10 })).jumps, [9]);

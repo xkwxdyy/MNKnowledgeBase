@@ -75,6 +75,9 @@ function updateCards(cards, { replace = true } = {}) {
 
   normalizedCardFieldCache = new WeakMap();
   rebuildCardLookup();
+  if (state.localSearchRootId) {
+    activateLocalSearch(state.localSearchRootId, getCardById(state.localSearchRootId)?.title || state.localSearchRootTitle);
+  }
   state.filteredCardLookup = new Map();
   filteredResultRenderSignatures = [];
 
@@ -194,6 +197,10 @@ function applyCardsPatch(patchData) {
   emitPerfDebugLog(`applyCardsPatch(start): upserts=${upserts.length} removed=${removedIds.length} current=${state.cards.length}`);
 
   const cardMap = createPatchedCardMap(state.cards);
+  const localRootId = String(state.localSearchRootId || '');
+  const localScopeChanged = localRootId && (removedIds.some(id => state.localSearchDescendantIds.has(String(id)))
+    || upserts.some(card => card && card.id && (!cardMap.has(String(card.id))
+      || String(cardMap.get(String(card.id)).parentId || '') !== String(card.parentId || ''))));
   const removedTouchedClassification = removeCardsFromPatchMap(cardMap, removedIds);
   const upsertTouchedClassification = upsertCardsIntoPatchMap(cardMap, upserts);
   const classificationTouched = removedTouchedClassification || upsertTouchedClassification;
@@ -202,6 +209,12 @@ function applyCardsPatch(patchData) {
   resetCardCachesAfterPatch();
   applyPatchMetadata(patchData?.metadata);
   syncSelectionAfterPatch(cardMap);
+  if (localRootId && removedIds.some(id => String(id) === localRootId)) {
+    deactivateLocalSearch();
+    showToast('局部搜索根已移出索引，请重新选择搜索范围');
+  } else if (localScopeChanged) {
+    activateLocalSearch(localRootId, cardMap.get(localRootId)?.title || state.localSearchRootTitle);
+  }
 
   if (classificationTouched) {
     refreshClassificationOptions();

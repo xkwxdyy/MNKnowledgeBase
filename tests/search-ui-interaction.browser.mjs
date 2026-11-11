@@ -114,6 +114,37 @@ try {
   assert.equal(await biLink.evaluate((button) => button.classList.contains('confirm-pending')), false, 'dblclick must not arm a third action');
   checks.push('keyboard action dispatch keeps stable IDs; repeat/blur/Escape guards; double click confirms exactly once');
 
+  const completeLinkRequest = () => page.evaluate(() => {
+    const request = window.uiNativeRequests.at(-1);
+    window.completeSidebarAction({ section: request.params.sidebarSection, requestId: request.params.sidebarRequestId,
+      action: request.action, success: true });
+    window.uiNativeRequests = [];
+  });
+  await completeLinkRequest();
+  assert.match(await biLink.getAttribute('title'), /HTML 卡片 → 脑图选中卡片/);
+  await biLink.click({ delay: 620 });
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['linkSearchCardToCurrentMNSelection', 'ui-2']]);
+  assert.equal(await biLink.evaluate(button => button.classList.contains('confirm-pending')), false);
+  await completeLinkRequest();
+  await biLink.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await page.waitForTimeout(620);
+  await biLink.dispatchEvent('touchend', { touches: [], changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await biLink.dispatchEvent('click');
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['linkSearchCardToCurrentMNSelection', 'ui-2']]);
+  await completeLinkRequest();
+  await biLink.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await biLink.dispatchEvent('touchmove', { touches: [{ identifier: 1, clientX: 45, clientY: 10 }] });
+  await page.waitForTimeout(620);
+  await biLink.dispatchEvent('touchend');
+  assert.equal(await page.evaluate(() => window.uiNativeRequests.length), 0);
+  await biLink.dblclick();
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['bidirectionalLinkFromeFocusNoteToTargetNote', 'ui-2']]);
+  await completeLinkRequest();
+  checks.push('link mouse/touch holds send HTML → MN selection once; release clicks are suppressed; scrolling cancels; double click remains bidirectional');
+
   await page.evaluate(() => { window.uiNativeRequests = []; });
   await card.locator('[data-action="focus-mindmap"]').click({ delay: 620 });
   await card.locator('[data-action="pin-card"]').click({ delay: 620 });
@@ -464,6 +495,73 @@ try {
   assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),1,'unknown merge results block move and template retries');
   await safetyPage.close();
   checks.push('sidebar Enter repeat cannot confirm; unknown native results block other mutation sections');
+  const scopePage = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  scopePage.on('pageerror', error => errors.push(error.message));
+  await scopePage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  await scopePage.evaluate(() => {
+    window.scopeRequests = [];
+    sendURLToNative = (action, params) => { window.scopeRequests.push({ action, params }); return true; };
+    setCardsForDataset('knowledge', [{ id: 'ROOT', title: 'Root', type: '归类' },
+      ...Array.from({ length: 20 }, (_, i) => ({ id: 'CHILD' + i, title: 'Child ' + i, type: '命题', parentId: 'ROOT' }))]);
+  });
+  await scopePage.waitForFunction(() => !state.isRenderingResults && !!getCardById('ROOT'));
+  await scopePage.evaluate(() => { state.selectedCardId = 'ROOT'; updateSelectionInfo(); openSidebar(); });
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 8);
+  assert.match(await scopePage.locator('.inspector-section--children').textContent(), /\(20\)/);
+  await scopePage.locator('[data-inspector-action="more-children"]').click();
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 16);
+  await scopePage.locator('[data-inspector-action="more-children"]').click();
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 20);
+  assert.equal(await scopePage.locator('[data-inspector-action="more-children"]').count(), 0);
+  await scopePage.locator('.inspector-child-chip[data-inspector-select-id="CHILD0"]').click();
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), 'CHILD0');
+  assert.equal(await scopePage.locator('#workbenchCardTitle').textContent(), 'Child 0');
+  assert.equal(await scopePage.locator('#workbenchBackBtn').isVisible(), true);
+  await scopePage.locator('#workbenchBackBtn').click();
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), 'ROOT');
+  assert.equal(await scopePage.locator('#workbenchBackBtn').isHidden(), true);
+  const firstStepId = await scopePage.evaluate(() => state.selectedCardId);
+  await scopePage.keyboard.press('ArrowLeft');
+  const secondStepId = await scopePage.evaluate(() => state.selectedCardId);
+  assert.notEqual(secondStepId, firstStepId, 'ArrowLeft in open workbench must step to the previous result card');
+  await scopePage.keyboard.press('ArrowRight');
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), firstStepId, 'ArrowRight must return to the next result card');
+  checks.push('inspector shows full child count, drill-down back stack, and ArrowLeft/ArrowRight result stepping');
+  await scopePage.evaluate(() => {
+    activateLocalSearch('ROOT', 'Root');
+    window.oldScopeRequest = state.localSearchRequestId;
+    handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId,
+      descendantIds: Array.from({ length: 20 }, (_, i) => 'CHILD' + i) });
+    applyCardsPatch({ upserts: [{ ...getCardById('CHILD0'), parentId: 'OUTSIDE' },
+      { id: 'NEW', title: 'Moved in', type: '命题', parentId: 'ROOT' }] });
+  });
+  assert.equal(await scopePage.evaluate(() => state.localSearchLoading), true);
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0, 'stale scope must not remain active while reloading');
+  assert.equal(await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: window.oldScopeRequest, descendantIds: ['CHILD0'] })), false);
+  await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId,
+    descendantIds: ['NEW', ...Array.from({ length: 19 }, (_, i) => 'CHILD' + (i + 1))] }));
+  await scopePage.waitForFunction(() => !state.isFilteringResults && !state.isRenderingResults && state.filteredCards.some(c => c.id === 'NEW'));
+  assert.equal(await scopePage.evaluate(() => state.filteredCards.some(c => c.id === 'CHILD0')), false);
+  await scopePage.evaluate(() => setCardsForDataset('knowledge', [
+    { id: 'ROOT', title: 'Root', type: '归类' }, { id: 'FULL', title: 'Full refresh child', type: '命题', parentId: 'ROOT' },
+  ]));
+  assert.equal(await scopePage.evaluate(() => state.localSearchLoading), true, 'full data replacement also reloads local membership');
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0);
+  await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId, descendantIds: ['FULL'] }));
+  await scopePage.waitForFunction(() => !state.isFilteringResults && !state.isRenderingResults && state.filteredCards.some(c => c.id === 'FULL'));
+  await scopePage.evaluate(() => applyCardsPatch({ removedIds: ['ROOT'] }));
+  assert.equal(await scopePage.evaluate(() => state.localSearchRootId), null);
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0);
+  checks.push('structural patches reload local scope, ignore old responses, include moved-in cards and clear removed roots');
+  const optimisticFeedback = await scopePage.evaluate(() => {
+    const feedback = [];
+    showMinorSuccessToast = text => feedback.push(text);
+    handleCopyLinkCardAction('FULL'); handleCopyUrlCardAction('FULL'); handlePinCardAction('FULL');
+    return feedback;
+  });
+  assert.deepEqual(optimisticFeedback, [], 'dispatching copy/Pin requests cannot claim successful completion');
+  checks.push('copy and Pin requests no longer show optimistic success overlays');
+  await scopePage.close();
   assert.deepEqual(errors, [], 'page must not raise uncaught JavaScript errors');
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors }, null, 2));
   console.log(`search UI browser regression ok (${checks.length} groups); screenshots: ${output}`);

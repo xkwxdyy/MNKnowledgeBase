@@ -16,6 +16,29 @@
     if (title) { node.title = title; node.setAttribute('aria-label', title); }
     node.addEventListener('click', () => Promise.resolve().then(handler).catch(fail)); return node;
   }
+  function prependSvgIcon(node, kind) {
+    if (typeof document.createElementNS !== 'function') return node;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ui-icon');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    if (kind === 'sparkle') {
+      const p1 = document.createElementNS(ns, 'path');
+      p1.setAttribute('d', 'M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9Z');
+      const p2 = document.createElementNS(ns, 'path');
+      p2.setAttribute('d', 'M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z');
+      svg.append(p1, p2);
+    } else if (kind === 'locate') {
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', '12'); c.setAttribute('cy', '10'); c.setAttribute('r', '3');
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', 'M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z');
+      svg.append(c, p);
+    }
+    node.prepend(svg);
+    return node;
+  }
   function fail(error) { status.textContent = error.message || String(error); }
   function request(action, payload = {}) {
     const requestId = 'organization-' + Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -159,7 +182,7 @@
     if (!source) await readSource();
     if (targetId !== state.selectedCardId) return;
     const current = ++epoch;
-    const result = await request('organizationModel', { ...base(), targetId });
+    const result = await request('organizationModel', { ...base(), targetId, intent });
     if (current !== epoch) return;
     const model = result.model;
     if (intent === 'merge' && model.sourceNodes[0].type === '归类' && model.targetNodes[0].type === '归类') intent = 'classification';
@@ -206,13 +229,18 @@
         if (select.value) editor.choices[row.source.id] = select.value; else delete editor.choices[row.source.id];
         editor.revision++; renderReview();
       });
-      box.append(select, button('✦', async () => {
+      const aiCheckBtn = button('AI 核对', async () => {
         const active = editor, version = editor.revision;
         const result = await request('organizationSearch', { ...base(), ...modelChoice(), targetId: editor.model.targetId,
           pairSourceId: row.source.id, choices: editor.choices, stage: 'equivalent' });
         if (editor !== active || editor.revision !== version) return;
         editor.suggestions[row.source.id] = result.ranked; renderReview();
-      }, 'AI 核对重复归类'));
+      }, 'AI 核对重复归类');
+      aiCheckBtn.classList.add('organization-ai-check-btn');
+      prependSvgIcon(aiCheckBtn, 'sparkle');
+      const controls = el('div', null, 'organization-review-controls');
+      controls.append(select, aiCheckBtn);
+      box.append(controls);
       (editor.suggestions[row.source.id] || []).forEach(suggestion => {
         const target = row.candidates.find(n => n.id === suggestion.id);
         if (target) box.append(el('p', (suggestion.relation === 'equivalent' ? '可能等价：' : '需核对：') + target.path + '；' + suggestion.reason));
@@ -220,8 +248,12 @@
       body.append(box);
     });
     if (!reviewed.rows.length) body.append(el('p', '没有需要配对的下级归类，内容与普通子卡片将进入合并预览。'));
-    const next = button('查看完整预览', preview); next.disabled = reviewed.pending.length > 0;
-    body.append(next, button('取消', cancel));
+    const next = button('查看完整预览', preview);
+    next.classList.add('primary');
+    next.disabled = reviewed.pending.length > 0;
+    const footer = el('div', null, 'organization-dialog-footer');
+    footer.append(button('取消', cancel), next);
+    body.append(footer);
   }
   async function preview() {
     const active = editor;
@@ -250,6 +282,8 @@
     body.append(list);
     if (result.plan.deletedIds.length) body.append(el('p', '内容和子树迁移完成后移除来源：' + result.plan.deletedIds.map(title).join('；'), 'organization-removal'));
     body.append(el('p', '本次操作使用同一撤销分组。执行失败时停止后续操作，并提示撤销；不自动重试。'));
+    const footer = el('div', null, 'organization-dialog-footer');
+    const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
     const execute = button('确认执行', async () => {
       if (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending()) throw new Error('已有卡片修改请求尚未完成，请先核对执行结果');
       window.__MNKBOrganizationMutationPending = true;
@@ -264,16 +298,21 @@
         sourceNode.classList.remove('is-loaded');
         $('organizationCandidates').replaceChildren();
         status.textContent = done.indexWarning || '整理完成。';
-        const locate = button('⌖', () => postToAddon('focusCardInMindMap', { noteId: done.targetId }), '定位处理后的卡片');
+        const locate = button('定位', () => postToAddon('focusCardInMindMap', { noteId: done.targetId }), '定位处理后的卡片');
+        locate.classList.add('organization-locate-btn');
+        prependSvgIcon(locate, 'locate');
         status.append(' ', locate);
       } catch (error) {
         if (!error.resultUnknown) { window.__MNKBOrganizationMutationPending = false; executionRequestId = null; }
-        body.append(el('p', error.message, 'organization-removal'), button('关闭预览', cancel)); status.textContent = error.message;
+        body.insertBefore(el('p', error.message, 'organization-removal'), footer);
+        footer.replaceChildren(button('关闭预览', cancel));
+        status.textContent = error.message;
       }
       finally { busy = false; updateSelection(); }
     });
-    const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
-    body.append(execute, back);
+    execute.classList.add('primary');
+    footer.append(back, execute);
+    body.append(footer);
   }
   window.MNKBOrganizationUI = {
     takePayload(id) { const payload = payloads.get(id); payloads.delete(id); return payload ? JSON.stringify(payload) : ''; },
@@ -293,7 +332,17 @@
   $('organizationMerge').addEventListener('click', () => start('merge').catch(fail));
   $('organizationMove').addEventListener('click', () => start('move').catch(fail));
   $('organizationProof').addEventListener('click', () => start('proof').catch(fail));
-  $('organizationModels').addEventListener('click', () => { dom.aiCardSearchPanel.hidden = false; requestAICardSearchModelCatalog(); });
+  $('organizationModels').addEventListener('click', () => {
+    if (dom.sidebar?.classList.contains('show') && typeof closeSidebar === 'function') {
+      closeSidebar({ restoreFocus: false });
+    }
+    dom.aiCardSearchPanel.hidden = false;
+    requestAICardSearchModelCatalog();
+    const target = (dom.aiCardSearchModelSelect && !dom.aiCardSearchModelSelect.disabled)
+      ? dom.aiCardSearchModelSelect
+      : dom.aiCardSearchRefreshModelsBtn;
+    target?.focus?.({ preventScroll: true });
+  });
   $('organizationDialog').addEventListener('cancel', event => { event.preventDefault(); if (!busy) cancel(); });
   const custom = $('organizationCustom');
   document.querySelectorAll('[data-operation-group="merge"], [data-operation-group="move"], [data-operation-group="template"]').forEach(group => custom.append(group));
