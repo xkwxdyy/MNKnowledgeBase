@@ -18,6 +18,8 @@ async function run() {
   const made = await h.service.processExcerpt(h.main, h.add('matching', '命题'))
   assert.equal(made.madeCard, true); assert.equal(made.addedToReview, false)
   await testResearchMarkdownReceiver()
+  await testReceiverChoice()
+  await testReceiverTitleAndColor()
   console.log('Broad proposition targets accept all types with OCR/conversion only; typed targets still make full cards')
 }
 
@@ -31,18 +33,18 @@ async function testResearchMarkdownReceiver() {
     await h.command('setReceiver', { noteId: receiver.noteId })
     for (const type of ['命题', '定义', '例子', '反例', '约定', '']) {
       const result = await h.service.processExcerpt(h.main, h.add('proof-' + (type || 'untyped'), type))
-      assert.equal(options.at(-1).markdown, mode === 'research', 'Only research proposition receivers force Markdown')
+      assert.equal(options.at(-1).ocrMode, mode === 'research' ? 2 : undefined, 'Research proposition receivers use the selected mode')
       assert.equal(options.at(-1).valid(), true)
       assert.equal(h.notes.get(result.noteId).noteTitle, '$\\sum_{n=1}^{\\infty} a_n$ converges')
       assert.equal(result.madeCard, false); assert.equal(result.addedToReview, false)
     }
     await h.command('stopReceiver')
     await h.service.processExcerpt(h.main, h.add('after-stop'))
-    assert.equal(options.at(-1).markdown, false, 'Stopping a receiver clears the per-call override')
+    assert.equal(options.at(-1).ocrMode, undefined, 'Stopping a receiver clears the per-call override')
     const category = h.add('category', '归类'); category.acceptType = '命题'
     await h.command('setReceiver', { noteId: category.noteId })
     const made = await h.service.processExcerpt(h.main, h.add('matching'))
-    assert.equal(options.at(-1).markdown, false, 'Classification targets retain the existing OCR policy')
+    assert.equal(options.at(-1).ocrMode, undefined, 'Classification targets retain the existing OCR policy')
     assert.equal(made.madeCard, true)
   }
   {
@@ -75,11 +77,11 @@ async function testResearchMarkdownReceiver() {
   }
   for (const globalMode of [0, 1, 2, 3]) {
     context.KnowledgeBaseConfig.config.excerptOCRMode = globalMode
-    for (const markdown of [false, true]) {
+    for (const ocrMode of [undefined, 1, 2]) {
       const valid = () => true
-      assert.equal(await ocr(instance, {}, { markdown, researchScene: true, valid }), true)
+      assert.equal(await ocr(instance, {}, { ocrMode, researchScene: true, valid }), true)
       const call = calls.at(-1)
-      assert.equal(call.mode, markdown || globalMode === 2 ? 2 : 1)
+      assert.equal(call.mode, ocrMode === 2 || (ocrMode === undefined && globalMode === 2) ? 2 : 1)
       assert.equal(call.options.valid, valid)
       assert.equal(call.options.ignoreDefinitionSkip, true)
       assert.equal(call.options.skipIndex, true)
@@ -114,15 +116,101 @@ async function testResearchMarkdownReceiver() {
   }
   for (const type of ['命题', '定义']) {
     const note = h.add('formula-' + type, type)
-    assert.equal(await nativeOCR(native, note, { markdown: true, researchScene: true, valid: () => true }), true)
+    assert.equal(await nativeOCR(native, note, { ocrMode: 2, researchScene: true, valid: () => true }), true)
     assert.equal(note.title, formula)
     assert.equal(note.noteTitle, formula)
   }
   const stale = h.add('stale-formula')
-  assert.equal(await nativeOCR(native, stale, { markdown: true, researchScene: true, valid: () => false }), false)
+  assert.equal(await nativeOCR(native, stale, { ocrMode: 2, researchScene: true, valid: () => false }), false)
   assert.equal(stale.title, 'original')
   assert.equal(requested, 3)
   console.log('Research proposition receiver Markdown: routing, definition bypass, formulas, stopped/classification/broad isolation, queued cancellation and native OCR mode selection: ok')
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1 })
+
+async function testReceiverChoice() {
+  const h = harness(), original = h.add('original', '归类'); original.acceptType = '命题'
+  await h.command('setReceiver', {noteId: original.noteId})
+  const proposition = h.add('proposition-choice', '命题'), definition = h.add('definition-receiver', '定义')
+  const example = h.add('example-receiver', '例子')
+  let sequence = 0
+  const request = payload => h.service.dispatch(h.main, {version: 1, requestId: 'choice-' + (++sequence), command: 'setReceiver', notebookId: 'study', payload})
+  let selectedMode
+  h.deps.ocr = async (_, note, options) => { selectedMode = options.ocrMode }
+  h.deps.beginDefinition = () => { throw Error('Definition receiver is collection only') }
+  for (const target of [proposition, example]) for (const mode of [1, 2]) {
+    const before = h.service.state(h.main).receiver
+    const prepared = await request({noteId: target.noteId})
+    assert.equal(prepared.requiresOCRMode, true)
+    assert.deepEqual(h.service.state(h.main).receiver, before, 'The choice prompt must not change the active receiver')
+    const selected = await request({noteId: target.noteId, receiverChoiceId: prepared.receiverChoiceId, ocrMode: mode})
+    assert.equal(selected.receiver.ocrMode, mode)
+    assert.equal(selected.receiver.active, true)
+    const result = await h.service.processExcerpt(h.main, h.add('choice-excerpt-' + sequence, '定义'))
+    assert.equal(result.targetNoteId, target.noteId)
+    assert.equal(selectedMode, mode)
+    assert.equal(result.madeCard, false)
+  }
+  const direct = await request({noteId: definition.noteId})
+  assert.equal(direct.requiresOCRMode, undefined)
+  assert.equal(direct.receiver.kind, 'definition')
+  assert.equal(direct.receiver.ocrMode, 1)
+  for (const type of ['命题', '定义', '例子']) {
+    const result = await h.service.processExcerpt(h.main, h.add('definition-collect-' + type, type))
+    assert.equal(result.targetNoteId, definition.noteId)
+    assert.equal(selectedMode, 1)
+    assert.equal(result.madeCard, false)
+  }
+  for (const change of ['stop', 'another-choice', 'notebook', 'scene', 'type']) {
+    const prepared = await request({noteId: proposition.noteId})
+    if (change === 'stop') await h.command('stopReceiver')
+    if (change === 'another-choice') await request({noteId: example.noteId})
+    if (change === 'notebook') { h.windows.get(h.main.window).notebookId = 'other'; h.service.state(h.main); h.windows.get(h.main.window).notebookId = 'study' }
+    if (change === 'scene') { h.deps.collectionMode = () => 'broad'; h.service.state(h.main); h.deps.collectionMode = () => 'research' }
+    if (change === 'type') proposition.type = '定义'
+    await assert.rejects(request({noteId: proposition.noteId, receiverChoiceId: prepared.receiverChoiceId, ocrMode: 2}), /context-changed/)
+    proposition.type = '命题'
+  }
+  const badMode = await request({noteId: proposition.noteId})
+  await assert.rejects(request({noteId: proposition.noteId, receiverChoiceId: badMode.receiverChoiceId, ocrMode: 3}), /invalid-ocr-mode/)
+  await request({noteId: proposition.noteId, receiverChoiceId: badMode.receiverChoiceId, ocrMode: 1})
+  await h.command('stopReceiver')
+  const restoring = await request({noteId: proposition.noteId})
+  assert.equal(restoring.requiresOCRMode, true, 'Every explicit restore must ask again')
+  assert.equal(h.service.state(h.main).receiver.active, false)
+  console.log('Receiver OCR choice: definition direct, proposition/example per-session choice, cancel/no-write, restore and stale prompt guards: ok')
+}
+
+async function testReceiverTitleAndColor() {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
+  const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
+  const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+  const start = source.indexOf('  static getNoteType(note, directly = false, bycolor = true) {')
+  const end = source.indexOf('\n  /**', start)
+  const colors = source.indexOf('  static getNoteTypeByColor(colorIndex) {')
+  const colorsEnd = source.indexOf('\n  /**', colors)
+  assert(start > 0 && end > start && colors > 0 && colorsEnd > colors)
+  const ctx = vm.createContext({ KnowledgeBaseUtils: {log() {}} })
+  vm.runInContext('class T {' + source.slice(start, end) + source.slice(colors, colorsEnd) + '} this.T = T;', ctx)
+  Object.assign(ctx.T, {isRequiredPropositionsClassification: () => false, types: {
+    定义: {prefixName: '定义', colorIndex: 2}, 命题: {prefixName: '命题', colorIndex: 10},
+    例子: {prefixName: '例子', colorIndex: 7}, 作者: {prefixName: '作者', colorIndex: 2},
+  }})
+  const h = harness()
+  h.deps.cardType = note => ctx.T.getNoteType(note, true)
+  for (const [title, color, kind] of [
+    ['【定义 >> 拓扑空间】紧性', 10, 'definition'],
+    ['没有类型包装的定义', 2, 'definition'],
+    ['【命题 >> 拓扑空间】紧性判据', 2, 'proposition'],
+    ['【例子 >> 拓扑空间】紧空间', 2, 'example'],
+  ]) {
+    const target = h.add('type-color-' + title); target.title = target.noteTitle = title; target.colorIndex = color
+    const result = await h.command('setReceiver', {noteId: target.noteId})
+    assert.equal(result.receiver.kind, kind, 'Explicit title types take precedence; color 2 is the definition fallback')
+    assert.equal(result.receiver.ocrMode, kind === 'definition' ? 1 : 2)
+  }
+  const author = h.add('author'); author.title = '【作者】姓名'; author.colorIndex = 2
+  await assert.rejects(h.command('setReceiver', {noteId: author.noteId}), /receiver-must-be-classification-or-proposition/)
+  console.log('Receiver type resolution: explicit titles take precedence over colors; colorIndex 2 falls back to definition: ok')
+}

@@ -47,7 +47,11 @@ function harness(saved) {
   }
   const service = api.create(deps)
   let request = 0
-  const command = (name, payload = {}, instance = main, notebookId = 'study') => service.dispatch(instance, { version: 1, requestId: String(++request), command: name, notebookId, payload })
+  const command = async (name, payload = {}, instance = main, notebookId = 'study') => {
+    const dispatch = payload => service.dispatch(instance, { version: 1, requestId: String(++request), command: name, notebookId, payload })
+    const result = await dispatch(payload)
+    return result.requiresOCRMode ? dispatch({ ...payload, receiverChoiceId: result.receiverChoiceId, ocrMode: 2 }) : result
+  }
   return { service, command, add, notes, calls, main, other, windows, deps, saved: () => persisted, ocr: fn => { ocrHook = fn }, make: fn => { makeHook = fn }, assertCard: fn => { assertHook = fn } }
 }
 async function start(h, id = 'P', instance = h.main) {
@@ -324,7 +328,7 @@ async function tests() {
     await assert.rejects(h.command('startProject', { projectId: 'P' }, h.main, 'different'), /different-notebook/)
     const foreign = h.add('foreign'); foreign.notebookId = 'other'
     await assert.rejects(h.command('registerProject', { anchorNoteId: 'foreign' }), /different-notebook/)
-    h.add('unsupported', '定义')
+    h.add('unsupported', '作者')
     await assert.rejects(h.command('setReceiver', { noteId: 'unsupported' }), /receiver-must-be-classification-or-proposition/)
     await assert.rejects(h.command('registerProject', { anchorNoteId: '__proto__' }), /invalid-id/)
     assert.equal((await h.service.processExcerpt(h.main, foreign)).skipped, 'different-notebook')

@@ -23,7 +23,7 @@ var KnowledgeBaseResearchCore = (function () {
   }
   function errorCode(error) {
     var code = text(value(error, 'code') || value(error, 'message'))
-    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
+    return /^(?:invalid-(?:id|request|json|template-mode|ocr-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
   }
   // A bounded metadata-only record also works before MNUtil and the window observers exist.
   function trace(stage, details) {
@@ -156,20 +156,23 @@ var KnowledgeBaseResearchCore = (function () {
     function activeProject(s) {
       return notebook(s.notebookId).projects.find(function (project) { return project.id === s.activeId }) || null
     }
-    function receiverPolicy(target) {
+    function receiverPolicy(target, mode) {
       if (deps.isClassification(target)) {
         var type = text(deps.classificationType(target))
         return type && type !== '归类' ? { kind: 'classification', type: type } : null
       }
-      return deps.cardType(target) === '命题' ? { kind: 'proposition', type: '命题' } : null
+      var type = deps.cardType(target)
+      if (type === '命题') return { kind: 'proposition', type: type }
+      if (mode === 'research' && type === '例子') return { kind: 'example', type: type }
+      return mode === 'research' && type === '定义' ? { kind: 'definition', type: type } : null
     }
     function receiverInfo(s) {
       var saved = stored.receiver
       if (!saved || saved.notebookId !== s.notebookId) return null
       var current, policy
-      try { current = note(saved.noteId, s.notebookId); policy = receiverPolicy(current) } catch (_) {}
+      try { current = note(saved.noteId, s.notebookId); policy = receiverPolicy(current, s.mode) } catch (_) {}
       if (s.mode === 'intensive' && policy && policy.kind !== 'classification') policy = null
-      return { noteId: saved.noteId, notebookId: saved.notebookId, title: current ? deps.title(current) : saved.title, type: policy ? policy.type : saved.type, kind: policy ? policy.kind : saved.kind, active: receiverActive && receiverMode === s.mode && !!policy, available: !!policy }
+      return { noteId: saved.noteId, notebookId: saved.notebookId, title: current ? deps.title(current) : saved.title, type: policy ? policy.type : saved.type, kind: policy ? policy.kind : saved.kind, ocrMode: saved.ocrMode, active: receiverActive && receiverMode === s.mode && !!policy && policy.kind === saved.kind && policy.type === saved.type, available: !!policy }
     }
     function state(instance) {
       var s = context(instance)
@@ -186,11 +189,11 @@ var KnowledgeBaseResearchCore = (function () {
         stored.receiver.noteId = text(newNote.noteId); stored.receiver.title = deps.title(newNote); persist()
       }
     }
-    function setReceiver(s, target) {
+    function setReceiver(s, target, ocrMode) {
       if (s.mode === 'intensive' && !deps.isClassification(target)) throw new Error('receiver-must-be-classification')
-      var policy = receiverPolicy(target)
+      var policy = receiverPolicy(target, s.mode)
       if (!policy) throw new Error(deps.isClassification(target) ? 'receiver-type-missing' : 'receiver-must-be-classification-or-proposition')
-      stored.receiver = { noteId: text(target.noteId), notebookId: s.notebookId, title: deps.title(target), type: policy.type, kind: policy.kind }
+      stored.receiver = { noteId: text(target.noteId), notebookId: s.notebookId, title: deps.title(target), type: policy.type, kind: policy.kind, ocrMode: ocrMode }
       receiverActive = true; receiverMode = s.mode; receiverRevision += 1; persist()
       return target
     }
@@ -225,7 +228,21 @@ var KnowledgeBaseResearchCore = (function () {
       } else if (command === 'stopProject') {
         s.activeId = ''; s.projectRevision += 1; result = { noteId: '' }
       } else if (command === 'setReceiver') {
-        original = setReceiver(s, note(payload.noteId, s.notebookId)); result = { noteId: text(original.noteId) }
+        original = note(payload.noteId, s.notebookId)
+        var policy = receiverPolicy(original, s.mode), ocrMode
+        if (s.mode === 'research' && policy && (policy.kind === 'proposition' || policy.kind === 'example')) {
+          if (!payload.receiverChoiceId) {
+            s.receiverChoice = { id: text(request.requestId), noteId: text(original.noteId), lifecycle: s.lifecycle, revision: receiverRevision }
+            return Object.assign({ requiresOCRMode: true, receiverChoiceId: s.receiverChoice.id, noteId: s.receiverChoice.noteId }, state(instance))
+          }
+          var choice = s.receiverChoice
+          if (!choice || choice.id !== payload.receiverChoiceId || choice.noteId !== text(original.noteId) || choice.lifecycle !== s.lifecycle || choice.revision !== receiverRevision) throw new Error('context-changed')
+          if (payload.ocrMode !== 1 && payload.ocrMode !== 2) throw new Error('invalid-ocr-mode')
+          ocrMode = payload.ocrMode
+          s.receiverChoice = null
+        } else if (payload.receiverChoiceId) throw new Error('context-changed')
+        else if (s.mode === 'research' && policy && policy.kind === 'definition') ocrMode = 1
+        original = setReceiver(s, original, ocrMode); result = { noteId: text(original.noteId) }
       } else if (command === 'stopReceiver') {
         receiverActive = false; receiverRevision += 1; result = { noteId: stored.receiver ? stored.receiver.noteId : '' }
       } else if (command === 'setInbox') {
@@ -277,12 +294,12 @@ var KnowledgeBaseResearchCore = (function () {
       if (s.mode === 'intensive' && !(receiver && receiver.active && receiver.kind === 'classification')) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'no-active-receiver' })
       // Type resolution consumes recognized tag comments. Read exactly once at event time.
       var type = deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
-      var manual = !!(receiver && receiver.active && (receiver.kind === 'proposition' || (type && receiver.type === type)))
+      var manual = !!(receiver && receiver.active && (receiver.kind !== 'classification' || (type && receiver.type === type)))
       if (s.mode === 'intensive' && !manual) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'receiver-type-mismatch' })
       var fullCard = manual && receiver.kind === 'classification'
       var inbox = !manual && s.mode === 'broad' && deps.defaultAnchor ? deps.defaultAnchor(instance) : null
       if (inbox) inbox = note(inbox.noteId, s.notebookId)
-      var job = { sourceId: sourceId, type: type, notebookId: s.notebookId, lifecycle: s.lifecycle, receiverRevision: receiverRevision, projectRevision: s.projectRevision, targetId: manual ? receiver.noteId : '', anchorId: project ? project.anchorNoteId : inbox ? text(inbox.noteId) : '', mode: s.mode, manual: manual, fullCard: fullCard, receiverKind: manual ? receiver.kind : '' }
+      var job = { sourceId: sourceId, type: type, notebookId: s.notebookId, lifecycle: s.lifecycle, receiverRevision: receiverRevision, projectRevision: s.projectRevision, targetId: manual ? receiver.noteId : '', anchorId: project ? project.anchorNoteId : inbox ? text(inbox.noteId) : '', mode: s.mode, manual: manual, fullCard: fullCard, receiverKind: manual ? receiver.kind : '', ocrMode: manual && s.mode === 'research' && receiver.kind !== 'classification' ? receiver.ocrMode : undefined }
       var queuedAt = Date.now(), traceId = 'excerpt-' + (++excerptSequence), route = manual ? 'receiver' : job.anchorId ? (job.mode === 'broad' ? 'inbox' : 'project') : 'in-place'
       function log(stage, details) { return pipeline(stage, Object.assign({ traceId: traceId, route: route }, details || {})) }
       log('excerpt.queued')
@@ -290,7 +307,7 @@ var KnowledgeBaseResearchCore = (function () {
         if (!guard(instance, job.notebookId, job.lifecycle)) return false
         if (!job.manual) return s.projectRevision === job.projectRevision
         var currentReceiver = receiverInfo(s)
-        return receiverRevision === job.receiverRevision && !!(currentReceiver && currentReceiver.active && currentReceiver.noteId === job.targetId && currentReceiver.kind === job.receiverKind && (!job.fullCard || currentReceiver.type === job.type))
+        return receiverRevision === job.receiverRevision && !!(currentReceiver && currentReceiver.active && currentReceiver.noteId === job.targetId && currentReceiver.kind === job.receiverKind && (job.fullCard || job.mode !== 'research' || currentReceiver.ocrMode === job.ocrMode) && (!job.fullCard || currentReceiver.type === job.type))
       }
       var task = s.queue.then(async function () {
         var startedAt = Date.now(), phase = 'route', phaseStartedAt = startedAt, completed = false
@@ -314,7 +331,7 @@ var KnowledgeBaseResearchCore = (function () {
           log('route.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'ocr'; phaseStartedAt = Date.now()
           if (!(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
-          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', markdown: job.mode === 'research' && job.manual && !job.fullCard, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
+          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', ocrMode: job.ocrMode, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
           else log('definition.accepted', { pending: true, durationMs: Date.now() - phaseStartedAt })
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
           // No anchor is a supported state: OCR/conversion keeps the original parent.
@@ -501,7 +518,8 @@ var KnowledgeBaseResearchCore = (function () {
       },
       ocr: function (instance, n, options) {
         var settings = Object.assign({ ignoreDefinitionSkip: true, skipIndex: true, deferPresentation: true }, options)
-        return settings.markdown === true || Number(KnowledgeBaseConfig.config.excerptOCRMode) === 2
+        var mode = settings.ocrMode === 1 || settings.ocrMode === 2 ? settings.ocrMode : Number(KnowledgeBaseConfig.config.excerptOCRMode)
+        return mode === 2
           ? instance.applyOCRToTitleWithMode(n, 2, settings)
           : instance.applyQuickReadingOCRToTitle(n, settings)
       },
