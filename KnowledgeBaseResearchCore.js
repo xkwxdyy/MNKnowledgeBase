@@ -314,7 +314,7 @@ var KnowledgeBaseResearchCore = (function () {
           log('route.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'ocr'; phaseStartedAt = Date.now()
           if (!(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
-          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
+          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', markdown: job.mode === 'research' && job.manual && !job.fullCard, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
           else log('definition.accepted', { pending: true, durationMs: Date.now() - phaseStartedAt })
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
           // No anchor is a supported state: OCR/conversion keeps the original parent.
@@ -501,7 +501,7 @@ var KnowledgeBaseResearchCore = (function () {
       },
       ocr: function (instance, n, options) {
         var settings = Object.assign({ ignoreDefinitionSkip: true, skipIndex: true, deferPresentation: true }, options)
-        return Number(KnowledgeBaseConfig.config.excerptOCRMode) === 2
+        return settings.markdown === true || Number(KnowledgeBaseConfig.config.excerptOCRMode) === 2
           ? instance.applyOCRToTitleWithMode(n, 2, settings)
           : instance.applyQuickReadingOCRToTitle(n, settings)
       },
