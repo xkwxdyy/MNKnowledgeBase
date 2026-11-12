@@ -27,6 +27,7 @@ const context = {
   Object,
   Promise,
   KnowledgeBaseDefinitionConcept: require('../KnowledgeBaseDefinitionConcept'),
+  KnowledgeBaseOCRPostprocess: require('../KnowledgeBaseOCRPostprocess'),
   MNUtil: { currentNotebookId: 'study' },
   RegExp,
   Set,
@@ -72,13 +73,13 @@ const normalizedFormula = Network.normalizeQuickReadingPlainOCRResult(latexFormu
 
 assert.strictEqual(
   normalizedFormula,
-  '𝒫=⨁ₘ₌₀∞ s̄p̄ān̄{z₁ᵏ q(z′): k≥0, q∈Eₘ}',
-  'quick reading must convert the reported LaTeX formula into Unicode-only plain text',
+  '𝒫=⨁ₘ₌₀^{∞} s̄p̄ān̄{z₁ᵏ q(z′): k≥0, q∈Eₘ}',
+  'quick reading must convert representable scripts without moving infinity to the baseline',
 );
 assert.doesNotMatch(
   normalizedFormula,
-  /[\\_$^]/,
-  'quick reading output must not retain LaTeX commands, delimiters, or script syntax',
+  /[\\_$]/,
+  'quick reading output must not retain LaTeX commands or formula delimiters',
 );
 assert.match(normalizedFormula, /s̄p̄ān̄\{z₁ᵏ q\(z′\): k≥0, q∈Eₘ\}/, 'set braces must preserve the source formula semantics');
 assert.doesNotMatch(normalizedFormula, /\{\s|\s\}/, 'set braces must not retain interior edge whitespace');
@@ -132,7 +133,8 @@ const theoremResult = Network.postProcessOCRResult(
 assert.ok(!theoremResult.startsWith('。'), 'theorem cleanup must not leave a leading full stop');
 assert.ok(!theoremResult.startsWith('.'), 'theorem cleanup must not leave a leading period');
 assert.doesNotMatch(theoremResult, /定理\s*8\.1/, 'quick reading must remove theorem numbering regardless of card color');
-assert.doesNotMatch(theoremResult, /[\\_$^]/, 'theorem result must receive the same Unicode-only normalization');
+assert.doesNotMatch(theoremResult, /[\\_$]/, 'theorem result must normalize representable scripts and remove formula wrappers');
+assert.match(theoremResult, /⨁ₘ₌₀\^\{∞\}/, 'Unicode has no infinity superscript; preserve the grouped upper limit');
 
 async function captureQuickReadingOCRRequest(needTranslation) {
   let request = null;
