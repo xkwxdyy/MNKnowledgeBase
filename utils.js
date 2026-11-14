@@ -10396,12 +10396,13 @@ class KnowledgeBaseTemplate {
    */
   static autoGetNewContentToMoveIndexArr(note, noteType, options = {}) {
     const excludeBoundaryLinks = options.excludeBoundaryLinks === true;
+    const safeComments = this.getSafeComments(note, true);
+    const isContent = index => !this.isLinkOnlyBulletCommentText(this.getSafeCommentText(safeComments[index]));
     if ((noteType || this.getNoteType(note)) === "归类") {
-      return this.autoGetClassificationNewContentToMoveIndexArr(note, options);
+      return this.autoGetClassificationNewContentToMoveIndexArr(note, options).filter(isContent);
     }
 
     let moveIndexArr = []
-    const safeComments = this.getSafeComments(note, true)
     let lastHtmlCommentText = this.parseNoteComments(note).htmlCommentsTextArr.slice(-1)[0] || "";
     
     if (lastHtmlCommentText) {
@@ -10431,6 +10432,7 @@ class KnowledgeBaseTemplate {
       }
     }
 
+    moveIndexArr = moveIndexArr.filter(isContent);
     return excludeBoundaryLinks
       ? this.filterAutoMoveBoundaryLinkCommentIndices(note, moveIndexArr)
       : moveIndexArr;
