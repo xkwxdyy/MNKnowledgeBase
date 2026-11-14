@@ -32693,7 +32693,7 @@ ${this.OCRNumberingRules}
       // A failed optional correction keeps the recognized draft and uses the existing formatter.
       if (ocrDiagnostic.correctionFallback && result) {
         result = this.postProcessOCRResult(result, {
-          ...this.buildOCRPostProcessOptions(note, { forceTheoremHeadingCleanup: quickReadingPlainText }),
+          ...this.buildOCRPostProcessOptions(note, { forceTheoremHeadingCleanup: quickReadingPlainText || researchOCR }),
           normalizeMarkdownTitle: mode === 2,
           quickReadingPlainText,
           normalizeTitlePunctuation: true,
@@ -32713,7 +32713,7 @@ ${this.OCRNumberingRules}
       }
       // 快速阅读不应受卡片颜色影响，定理编号清洗必须始终生效。
       const postProcessOptions = this.buildOCRPostProcessOptions(note, {
-        forceTheoremHeadingCleanup: quickReadingPlainText,
+        forceTheoremHeadingCleanup: quickReadingPlainText || researchOCR,
       })
       if (mode === 2) {
         postProcessOptions.normalizeMarkdownTitle = true
