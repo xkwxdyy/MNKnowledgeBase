@@ -468,7 +468,7 @@ async function tests() {
     }
     vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports, key = core.diagnosticsKey
-    const logs = () => JSON.parse(records.get(key))
+    const logs = () => lines.map(line => typeof line === 'string' ? JSON.parse(line.slice('[MNKB ResearchCore] '.length)) : line.detail)
     assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.11.r2.20261107')
     assert.equal(logs()[0].stage, 'module.loaded'); assert.equal(logs()[0].hasMNUtil, false, 'Module load is visible before MNUtil exists')
     context.MNUtil = { currentWindow: win, currentNotebookId: 'study', log: line => lines.push(line), postNotification: (name, info) => { if (sendFails) throw Error('PRIVATE_BODY_SHOULD_NOT_BE_LOGGED'); responses.push({ name, info, data: JSON.parse(info.json) }) } }
@@ -511,7 +511,7 @@ async function tests() {
     const dispatchStages = logs().filter(item => item.requestId === 'native-string').map(item => item.stage)
     assert.deepEqual(dispatchStages, ['command.received', 'dispatch.started', 'dispatch.succeeded', 'result.sent'])
     for (let i = 0; i < 85; i++) core.trace('test.bound', { requestId: 'bound-' + i })
-    assert.equal(logs().length, 80); assert.equal(logs()[0].requestId, 'bound-5')
+    assert.equal(records.has(key), false, 'diagnostic logs must not be duplicated in preferences'); assert.equal(logs().at(-1).requestId, 'bound-84')
     assert.ok(logs().every(item => item.side === 'core' && item.version === '1.87.11' && item.build === '1.87.11' && item.coreRevision === '1.87.11.r2.20261107'))
     context.NSUserDefaults.standardUserDefaults = () => { throw Error('unavailable') }
     context.MNUtil.log = () => { throw Error('unavailable') }; context.console.log = () => { throw Error('unavailable') }

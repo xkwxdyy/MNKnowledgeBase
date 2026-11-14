@@ -6,7 +6,7 @@ var KnowledgeBaseResearchCore = (function () {
   var STORE_KEY = 'MNKB_ResearchCore_v1'
   var CORE_REVISION = '1.87.11.r2.20261107'
   var REVISION = '1.87.11', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
-  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
+  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'deleteProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
   function value(object, key) {
     if (!object) return undefined
@@ -39,14 +39,6 @@ var KnowledgeBaseResearchCore = (function () {
         if (typeof details[flag] === 'boolean') entry[flag] = details[flag]
       }
       if (typeof details.durationMs === 'number' && Number.isFinite(details.durationMs)) entry.durationMs = Math.max(0, Math.round(details.durationMs))
-      try {
-        if (typeof NSUserDefaults !== 'undefined') {
-          var defaults = NSUserDefaults.standardUserDefaults(), saved = defaults.objectForKey(DIAGNOSTICS_KEY), entries = []
-          try { entries = Array.isArray(saved) ? saved : JSON.parse(String(saved || '[]')) } catch (_) {}
-          if (!Array.isArray(entries)) entries = []
-          defaults.setObjectForKey(JSON.stringify(entries.slice(-79).concat([entry])), DIAGNOSTICS_KEY)
-        }
-      } catch (_) {}
       var line = '[MNKB ResearchCore] ' + JSON.stringify(entry)
       try {
         if (typeof MNUtil !== 'undefined' && typeof MNUtil.log === 'function') { MNUtil.log({ source: 'MN KnowledgeBase:researchCore', level: /failed|error|rejected/.test(entry.stage) ? 'ERROR' : 'INFO', message: entry.stage, detail: entry }); return entry }
@@ -179,7 +171,10 @@ var KnowledgeBaseResearchCore = (function () {
     }
     function state(instance) {
       var s = context(instance)
-      var result = { projects: s.notebookId ? clone(notebook(s.notebookId).projects) : [], activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      var book = s.notebookId ? notebook(s.notebookId) : { projects: [] }
+      var recent = book.projects.slice().sort(function (a, b) { return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) })
+      var last = book.projects.find(function (p) { return p.id === book.lastProjectId }) || null
+      var result = { projects: clone(recent), lastProject: clone(last), activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
       if (s.mode === 'broad' && typeof deps.inboxInfo === 'function') result.inbox = deps.inboxInfo(instance)
       return result
     }
@@ -221,15 +216,27 @@ var KnowledgeBaseResearchCore = (function () {
           if (index < 0) throw new Error('project-unavailable')
           if (items[index].title !== String(payload.expectedTitle)) throw new Error('project-changed')
         }
-        if (index >= 0) items[index] = project; else items.push(project)
+        if (index >= 0) { project = Object.assign({}, items[index], project); items[index] = project }
+        else { project.createdAt = Date.now(); items.push(project) }
         persist(); result = { noteId: project.anchorNoteId, project: clone(project) }
       } else if (command === 'startProject') {
         var id = identifier(payload.projectId), selected = notebook(s.notebookId).projects.find(function (item) { return item.id === id })
         if (!selected) throw new Error('project-unavailable')
         original = note(selected.anchorNoteId, s.notebookId)
+        selected.lastUsedAt = Math.max(Date.now(), notebook(s.notebookId).projects.reduce(function (latest, p) { return Math.max(latest, Number(p.lastUsedAt) || 0) }, 0) + 1)
+        notebook(s.notebookId).lastProjectId = selected.id; persist()
         s.activeId = selected.id; s.projectRevision += 1; result = { noteId: text(original.noteId) }
       } else if (command === 'stopProject') {
         s.activeId = ''; s.projectRevision += 1; result = { noteId: '' }
+      } else if (command === 'deleteProject') {
+        var book = notebook(s.notebookId), removeId = identifier(payload.projectId)
+        var removing = book.projects.find(function (p) { return p.id === removeId })
+        if (!removing) throw new Error('project-unavailable')
+        if (payload.expectedTitle !== undefined && removing.title !== String(payload.expectedTitle)) throw new Error('project-changed')
+        book.projects = book.projects.filter(function (p) { return p.id !== removeId })
+        if (book.lastProjectId === removeId) book.lastProjectId = ''
+        sessions.forEach(function (other) { if (other.notebookId === s.notebookId && other.activeId === removeId) { other.activeId = ''; other.projectRevision += 1 } })
+        persist(); result = { removed: true, projectId: removeId }
       } else if (command === 'setReceiver') {
         original = note(payload.noteId, s.notebookId)
         var policy = receiverPolicy(original, s.mode), ocrMode
