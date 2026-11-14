@@ -8390,28 +8390,6 @@ class KnowledgeBaseTemplate {
     }
   }
 
-  static normalizeFunctionCallTitleSpacing(title) {
-    if (!title) return title;
-
-    const functionNames = [
-      'sin', 'cos', 'tan', 'cot', 'sec', 'csc',
-      'sinh', 'cosh', 'tanh',
-      'arcsin', 'arccos', 'arctan',
-      'log', 'ln', 'exp', 'sqrt',
-      'lim', 'limsup', 'liminf', 'sup', 'inf', 'max', 'min',
-      'arg', 'argmax', 'argmin',
-      'det', 'tr', 'trace', 'rank', 'dim', 'codim',
-      'ker', 'coker', 'im', 'ran', 'range', 'span',
-      'supp', 'spec', 'mult', 'ord', 'order', 'deg', 'dist', 'diam',
-      'vol', 'area', 'length', 'norm',
-      'hom', 'end', 'ext', 'tor', 'aut',
-      'gl', 'sl', 'pgl', 'psl',
-      'id', 're', 'im',
-    ];
-    const pattern = new RegExp(`\\b(${functionNames.join('|')})\\s+([（(])`, 'gi');
-    return String(title).replace(pattern, '$1$2');
-  }
-
   static normalizeMathOperatorTitleSpacing(title) {
     if (!title) return title;
 
@@ -8434,8 +8412,7 @@ class KnowledgeBaseTemplate {
     normalized = normalized
       .replace(/[\t\u00A0\u2007\u202F]+/g, ' ')
       .replace(/ {2,}/g, ' ');
-    normalized = this.normalizeMathOperatorTitleSpacing(normalized);
-    return this.normalizeFunctionCallTitleSpacing(normalized);
+    return this.normalizeMathOperatorTitleSpacing(normalized);
   }
 
   /**
@@ -31171,18 +31148,10 @@ class KnowledgeBaseNetwork {
       .trim()
   }
 
-  static normalizeOCRTitleFunctionCallSpacing(title) {
-    if (typeof KnowledgeBaseTemplate !== "undefined" &&
-      typeof KnowledgeBaseTemplate.normalizeFunctionCallTitleSpacing === "function") {
-      return KnowledgeBaseTemplate.normalizeFunctionCallTitleSpacing(title)
-    }
-    return title
-  }
-
   static normalizeOCRTitlePrefixNumberSpacing(title) {
     if (!title) return title
 
-    return this.normalizeOCRTitleFunctionCallSpacing(String(title))
+    return String(title)
       .replace(/】\s*(?=[0-9０-９]+(?:[.．][0-9０-９]+)*(?=\S))/g, '】 ')
       .replace(/([^\s])\s*([①-⑳㉑-㉟㊱-㊿])/g, '$1 $2')
       .replace(/([①-⑳㉑-㉟㊱-㊿])\s*([^\s])/g, '$1 $2')
@@ -36273,8 +36242,8 @@ const LEFT_BRACKET_ANY_RIGHT_BRACKET_ANS_CJK = new RegExp(
   `([\u201c])([A-Za-z0-9${CJK}\\-_ ]+)([\u201d])[ ]*([A-Za-z0-9${CJK}])`,
   "g"
 )
-const AN_LEFT_BRACKET = /([A-Za-z0-9])([\(\[\{])/g
-const RIGHT_BRACKET_AN = /([\)\]\}])([A-Za-z0-9])/g
+const N_LEFT_BRACKET = /([0-9])([\(\[\{])/g
+const RIGHT_BRACKET_N = /([\)\]\}])([0-9])/g
 const CJK_ANS = new RegExp(
   `([${CJK}])([A-Za-z\u0370-\u03ff0-9@\\$%\\^&\\*\\-\\+\\\\=\\|/\u00a1-\u00ff\u2150-\u218f\u2700—\u27bf])`,
   "g"
@@ -36353,8 +36322,8 @@ class Pangu {
       LEFT_BRACKET_ANY_RIGHT_BRACKET_ANS_CJK,
       "$1$2$3 $4"
     )
-    newText = newText.replace(AN_LEFT_BRACKET, "$1 $2")
-    newText = newText.replace(RIGHT_BRACKET_AN, "$1 $2")
+    newText = newText.replace(N_LEFT_BRACKET, "$1 $2")
+    newText = newText.replace(RIGHT_BRACKET_N, "$1 $2")
     newText = newText.replace(CJK_ANS, "$1 $2")
     newText = newText.replace(ANS_CJK, "$1 $2")
     newText = newText.replace(S_A, "$1 $2")
@@ -36367,9 +36336,6 @@ class Pangu {
     /* 特殊处理 */
     // 特殊字符
     newText = newText.replace(SPECIAL, "$1 ")
-    // 处理 C[a,b] 这种单独字母紧跟括号的情形，不加空格
-    newText = newText.replace(/(^|[^A-Za-z])([A-Za-z])\s([\(\[\{])/g, "$1$2$3")
-    newText = newText.replace(/([\)\]\}])\s([A-Za-z])([^A-Za-z]|$)/g, "$1$2$3")
     // ”后面不加空格
     newText = newText.replace(/”\s/g, "”")
     // · 左右的空格去掉
@@ -36392,8 +36358,6 @@ class Pangu {
     newText = newText.replace(/\*\s*\*/g, "**")
     // 把 等价刻画/充要条件 中间的 / 两边的空格去掉
     newText = newText.replace(/\s*\/\s*/g, '/')
-    // 处理括号后面的空格
-    newText = newText.replace(/\]\s*([A-Za-z])/g, "] $1")
     // 去掉 ∈ 前面的空格
     newText = newText.replace(/\s*∈\s*/g, "∈")
     newText = newText.replace(/\|\|/g, "‖")

@@ -65,8 +65,8 @@ assert.strictEqual(panguCallCount, 1, 'the canonical title normalizer must invok
 
 assert.strictEqual(
   KBT.normalizeTitleSpaces('sin (x) + cos （y）'),
-  'sin(x)+cos（y）',
-  'function calls and math operators must both use compact title spacing',
+  'sin (x)+cos （y）',
+  'title normalization must preserve existing function spaces while compacting math operators',
 );
 
 assert.strictEqual(
@@ -179,5 +179,47 @@ assert.doesNotMatch(
   /Pangu\.spacing/,
   'changeTitle must not maintain a second, divergent Pangu spacing path',
 );
+
+// Exercise the production Pangu rules; the lightweight mock above cannot detect bracket insertion.
+const panguStart = source.indexOf('const CJK =');
+const panguEnd = source.indexOf('\nclass KnowledgeBaseClassUtils', panguStart);
+assert(panguStart >= 0 && panguEnd > panguStart, 'Cannot locate production Pangu');
+vm.runInContext(source.slice(panguStart, panguEnd) + '\nthis.actualPangu = Pangu;', context);
+for (const title of [
+  'cyc(σ)', 'customFunction(x)', 'sin(x)', 'f(x)', 'C[a]', 'family{x}',
+  '(x)cyc', '[x]customFunction', '{x}family', 'σ(x)',
+  'cyc (σ)', 'sin (x)', 'f (x)', 'customFunction （x）',
+]) {
+  assert.strictEqual(context.actualPangu.spacing(title), title, 'Pangu must preserve letter/bracket spacing: ' + title);
+  assert.strictEqual(KBT.normalizeTitleSpaces(title), title, 'make-card titles must preserve letter/bracket spacing: ' + title);
+}
+assert.strictEqual(context.actualPangu.spacing('2(x)'), '2 (x)', 'numeric bracket spacing remains unchanged');
+assert.strictEqual(context.actualPangu.spacing('(x)2'), '(x) 2', 'numeric bracket spacing remains unchanged');
+assert.strictEqual(context.actualPangu.spacing('条件(x)成立'), '条件 (x) 成立', 'CJK bracket spacing remains unchanged');
+madeNote.title = 'cyc(σ)';
+KBT.getNoteType = () => '作者';
+KBT.changeTitle(madeNote);
+assert.strictEqual(madeNote.title, 'cyc(σ)', 'the actual make-card title path must preserve cyc(σ)');
+
+// Repeated proposition-prefix reconstruction must use the same production bracket rules.
+KBT.getNoteType = note => note.type;
+KBT.getReadingClassificationParentNote = () => null;
+KBT.getFirstClassificationParentNote = note => note.parentNote;
+KBT.syncClassificationContainInlineLinksForNote = () => {};
+const compactAGLContext = 'ℤₚ 上的非恒等仿射置换 σ: x↦x+b∈AGL(1, p) (b≠0) 的基本性质';
+for (const forced of [false, true]) {
+  for (const parentSpaced of [false, true]) {
+    const expectedContext = parentSpaced ? compactAGLContext.replace('AGL(', 'AGL (') : compactAGLContext;
+    const parent = { type: '归类', title: `“${expectedContext}”相关命题` };
+    // A stale spaced prefix must be rebuilt from the current compact parent as well.
+    const child = { type: '命题', title: `【命题 >> ${compactAGLContext.replace('AGL(', 'AGL (')}】σ 是一个完整的 p-循环`, parentNote: parent };
+    for (let pass = 0; pass < 3; pass++) {
+      KBT.changeTitle(parent);
+      KBT.changeTitle(child, forced);
+      assert.strictEqual(parent.title, `“${expectedContext}”相关命题`, 'classification bracket spacing must stay unchanged');
+      assert.strictEqual(child.title, `【命题 >> ${expectedContext}】σ 是一个完整的 p-循环`, 'repeated proposition make must neither insert a bracket space nor retain a stale prefix');
+    }
+  }
+}
 
 console.log('title spacing regression ok');
