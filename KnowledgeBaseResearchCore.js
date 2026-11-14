@@ -240,7 +240,7 @@ var KnowledgeBaseResearchCore = (function () {
           }
           var choice = s.receiverChoice
           if (!choice || choice.id !== payload.receiverChoiceId || choice.noteId !== text(original.noteId) || choice.lifecycle !== s.lifecycle || choice.revision !== receiverRevision) throw new Error('context-changed')
-          if (payload.ocrMode !== 1 && payload.ocrMode !== 2) throw new Error('invalid-ocr-mode')
+          if (payload.ocrMode !== 0 && payload.ocrMode !== 1 && payload.ocrMode !== 2) throw new Error('invalid-ocr-mode')
           ocrMode = payload.ocrMode
           s.receiverChoice = null
         } else if (payload.receiverChoiceId) throw new Error('context-changed')
@@ -296,7 +296,8 @@ var KnowledgeBaseResearchCore = (function () {
       var receiver = receiverInfo(s)
       if (s.mode === 'intensive' && !(receiver && receiver.active && receiver.kind === 'classification')) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'no-active-receiver' })
       // Type resolution consumes recognized tag comments. Read exactly once at event time.
-      var type = deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
+      var skipReceiverOCR = !!(receiver && receiver.active && s.mode === 'research' && receiver.kind !== 'classification' && receiver.ocrMode === 0)
+      var type = skipReceiverOCR ? '' : deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
       var manual = !!(receiver && receiver.active && (receiver.kind !== 'classification' || (type && receiver.type === type)))
       if (s.mode === 'intensive' && !manual) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'receiver-type-mismatch' })
       var fullCard = manual && receiver.kind === 'classification'
@@ -333,12 +334,14 @@ var KnowledgeBaseResearchCore = (function () {
           }
           log('route.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'ocr'; phaseStartedAt = Date.now()
-          if (!(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
-          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', ocrMode: job.ocrMode, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
+          var skipOCR = job.manual && !job.fullCard && job.mode === 'research' && job.ocrMode === 0
+          if (!skipOCR && !(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
+          if (skipOCR) log('ocr.skipped', { skipped: true, reason: 'receiver-no-ocr' })
+          else if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', ocrMode: job.ocrMode, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
           else log('definition.accepted', { pending: true, durationMs: Date.now() - phaseStartedAt })
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
           // A failed recognition must keep the source excerpt intact for manual retry.
-          if (!definitionJob && ocrResult === false) {
+          if (!skipOCR && !definitionJob && ocrResult === false) {
             log('excerpt.finished', { ok: false, phase: 'ocr', reason: 'ocr-failed', durationMs: Date.now() - startedAt })
             completed = true
             return { handled: true, ok: false, noteId: sourceId, reason: 'ocr-failed', route: route }
@@ -349,7 +352,7 @@ var KnowledgeBaseResearchCore = (function () {
           if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
           log('convert.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'index'; phaseStartedAt = Date.now()
-          var indexed = deps.syncIndex(original, processed)
+          var indexed = skipOCR ? { skipped: true } : deps.syncIndex(original, processed)
           log('index.finished', { indexed: !!(indexed && indexed.success && !indexed.skipped), skipped: !!(indexed && indexed.skipped), ok: !!(indexed && (indexed.skipped || indexed.success)), durationMs: Date.now() - phaseStartedAt })
           remember(s, text(processed.noteId))
           phase = 'make-card'; phaseStartedAt = Date.now()
