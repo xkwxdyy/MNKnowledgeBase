@@ -3433,7 +3433,7 @@ class KnowledgeBaseTemplate {
       // })
 
       stepStart = this._makeCardPerfNow();
-      this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: lockedNoteType, moveTrailingHandwriting: !wasLegacy }) // 合并模板卡片并自动移动内容
+      this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: lockedNoteType, moveTrailingContent: !wasLegacy }) // 合并模板卡片并自动移动内容
       this._recordMakeCardPerf(perf, "mergeTemplateAndAutoMoveNoteContent", stepStart);
       // KnowledgeBaseUtils.log("完成 mergeTemplateAndAutoMoveNoteContent", "makeCard", {
       //   step: "mergeTemplateAndAutoMoveNoteContent",
@@ -4398,7 +4398,7 @@ class KnowledgeBaseTemplate {
     });
   }
 
-  static moveTrailingHandwritingToDefaultField(note, lockedNoteType = null) {
+  static moveTrailingContentToDefaultField(note, lockedNoteType = null) {
     if (!this.hasHtmlCommentSafe(note)) return false
     const noteType = lockedNoteType || this.getNoteType(note)
     const field = this.getDefaultFieldForType(noteType)
@@ -4411,7 +4411,13 @@ class KnowledgeBaseTemplate {
     const comments = this.getSafeComments(note, true), indices = []
     const drawingTypes = ["drawingComment", "imageCommentWithDrawing", "mergedImageCommentWithDrawing"]
     for (let index = comments.length - 1; index > last.index; index--) {
-      if (!drawingTypes.includes(this.getSafeCommentType(comments[index]))) break
+      const comment = comments[index], type = this.getSafeCommentType(comment)
+      if (!drawingTypes.includes(type)) {
+        if (!["textComment", "markdownComment", "mergedTextComment", "mergedMarkdownComment", "blankTextComment"].includes(type)) break
+        const text = this.getSafeCommentText(comment).trim()
+        if (!text || text.startsWith("#") || this.isStructuralNoteLinkComment(comment)) break
+        if (type === "mergedMarkdownComment" && this.isStandaloneMarkdownMarginNoteLinkText(text)) break
+      }
       indices.unshift(index)
     }
     if (!indices.length) return false
@@ -9524,7 +9530,7 @@ class KnowledgeBaseTemplate {
    * 【非摘录版本】初始状态合并模板卡片后自动移动卡片的内容
    */
   static mergeTemplateAndAutoMoveNoteContent(note, directly, options = {}) {
-    if (options.moveTrailingHandwriting !== false) this.moveTrailingHandwritingToDefaultField(note, options.noteType || null)
+    if (options.moveTrailingContent !== false) this.moveTrailingContentToDefaultField(note, options.noteType || null)
     const lockedNoteType = options && options.noteType ? String(options.noteType) : null
     const perf = this._beginMakeCardPerf("mergeTemplateAndAutoMoveNoteContent", note, { directly: !!directly });
     let stepStart = this._makeCardPerfNow();

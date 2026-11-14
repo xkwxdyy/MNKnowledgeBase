@@ -2,14 +2,14 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'utils.js'),'utf8');
 function method(name){const a=source.indexOf('  static '+name+'(');assert(a>=0,name);let b=source.indexOf('\n  static ',a+12);return source.slice(a,b<0?undefined:b).replace(/^  static /,'static ');}
-const test=vm.createContext({});vm.runInContext('class T{'+method('moveTrailingHandwritingToDefaultField')+method('mergeTemplateAndAutoMoveNoteContent')+'};this.T=T',test);const T=test.T;
+const test=vm.createContext({});vm.runInContext('class T{'+method('moveTrailingContentToDefaultField')+method('mergeTemplateAndAutoMoveNoteContent')+'};this.T=T',test);const T=test.T;
 for(const kind of ['drawingComment','imageCommentWithDrawing','mergedImageCommentWithDrawing']){
  const proof={type:'HtmlComment',text:'证明'},application={type:'HtmlComment',text:'应用'},link={type:'linkComment',text:'原有应用链接'},drawing={type:kind,hash:'ink-byte-identity'};
  const note={comments:[proof,{type:'HtmlComment',text:'相关思考'},application,link,drawing]};
  T.hasHtmlCommentSafe=()=>true;T.getNoteType=()=> '命题';T.getDefaultFieldForType=()=> '证明';T.normalizeFieldName=x=>x;T.getSafeCommentType=c=>c.type;T.getSafeComments=n=>n.comments;T.parseNoteComments=n=>({htmlCommentsObjArr:n.comments.map((c,index)=>({...c,index})).filter(c=>c.type==='HtmlComment')});
  let moves=0;T.moveCommentsArrToField=(n,indices,field)=>{moves++;const selected=indices.map(i=>n.comments[i]);n.comments=n.comments.filter((_,i)=>!indices.includes(i));const next=n.comments.findIndex((c,i)=>i>n.comments.indexOf(proof)&&c.type==='HtmlComment');n.comments.splice(next,0,...selected)};
  T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true});assert.equal(note.comments[1],drawing);assert.equal(note.comments.at(-1),link);assert.equal(moves,1);T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true});assert.equal(moves,1,'repeat must not reassign old fields');
- note.comments=[proof,application,link,drawing];T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true,moveTrailingHandwriting:false});assert.equal(note.comments.at(-1),drawing,'legacy migration keeps pre-assigned content');
+ note.comments=[proof,application,link,drawing];T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true,moveTrailingContent:false});assert.equal(note.comments.at(-1),drawing,'legacy migration keeps pre-assigned content');
 }
 const existing=fs.readFileSync(path.join(__dirname,'research-menu-refresh-regression.js'),'utf8'),shared=vm.createContext({vm,fs,path,root,source,console,assert});vm.runInContext(existing.slice(existing.indexOf('function fixture()'),existing.indexOf('\nconst presentation')),shared);
 (async()=>{

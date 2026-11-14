@@ -114,6 +114,7 @@
     "standalone-package-regression.js",
     "synonym-library-lifecycle-regression.js",
     "synonym-library-workbench-regression.js",
+    "trailing-text-proof-regression.js",
     "title-link-word-prefix-regression.js",
     "title-refactor-workbench-open-regression.js",
     "title-rename-menu-regression.js",
