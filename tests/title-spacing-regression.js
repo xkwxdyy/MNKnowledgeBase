@@ -185,6 +185,7 @@ const panguStart = source.indexOf('const CJK =');
 const panguEnd = source.indexOf('\nclass KnowledgeBaseClassUtils', panguStart);
 assert(panguStart >= 0 && panguEnd > panguStart, 'Cannot locate production Pangu');
 vm.runInContext(source.slice(panguStart, panguEnd) + '\nthis.actualPangu = Pangu;', context);
+context.Pangu = context.actualPangu;
 for (const title of [
   'cyc(σ)', 'customFunction(x)', 'sin(x)', 'f(x)', 'C[a]', 'family{x}',
   '(x)cyc', '[x]customFunction', '{x}family', 'σ(x)',
@@ -221,5 +222,37 @@ for (const forced of [false, true]) {
     }
   }
 }
+
+const preservedParent = { type: '归类', title: `“${compactAGLContext}”相关命题` };
+const preserved = { type: '命题', title: `【命题 >> ${compactAGLContext.replace('AGL(1, p)', 'AGL(1,p)')}｜额外条件 b=1】结论`, parentNote: preservedParent };
+KBT.changeTitle(preserved);
+assert(preserved.title.includes('｜额外条件 b=1】'), 'formatting-only prefix differences must preserve extra conditions');
+const oldTitle = preserved.title;
+KBT.changeTitle(preserved);
+assert.strictEqual(preserved.title, oldTitle, 'preserved context must remain stable across repeated make');
+preserved.parentNote = { type: '归类', title: '“另一种结构”相关命题' };
+KBT.changeTitle(preserved);
+assert.strictEqual(preserved.title, '【命题 >> 另一种结构】结论', 'a genuine classification change must still replace the old prefix');
+
+const stableExamples = ['中 文 字', '中  文 字', 'f( x ) g( y )', 'f( ( x ) )', '【命题 >> 中 文 字｜AGL(1,p)】f( x ) g( y )'];
+const tokens = ['中', '文', 'A', 'b', '1', '2', '(', ')', '[', ']', '+', ',', ';', 'σ', ' ', '  ', '\t', '\u00a0'];
+for (const x of tokens) for (const y of tokens) for (const z of ['中', 'A', '(x)', ' 文 字']) stableExamples.push(x + y + z);
+for (const title of stableExamples) {
+  const once = KBT.normalizeTitleSpaces(title);
+  assert.strictEqual(KBT.normalizeTitleSpaces(once), once, 'spacing must be idempotent: ' + JSON.stringify(title));
+}
+assert.strictEqual(KBT.normalizeTitleSpaces('f( ( x ) )'), 'f((x))', 'nested bracket padding must be cleaned in one pass');
+
+const networkStart = source.indexOf('class KnowledgeBaseNetwork');
+const networkEnd = source.indexOf('\nclass KnowledgeBaseConfig', networkStart);
+vm.runInContext(source.slice(networkStart, networkEnd) + '\nthis.Network = KnowledgeBaseNetwork;', context);
+for (const title of ['AGL(1,p)', 'AGL (1,p)', 'cyc(σ)', 'customFunction(x)', 'sin (x)']) {
+  assert.strictEqual(context.Network.normalizeOCRTitlePrefixNumberSpacing(title), title, 'OCR number spacing must preserve letter/bracket input');
+}
+for (const title of ['①②③', 'x①②③y', '【命题 >> AGL(1,p)】①②③x']) {
+  const once = context.Network.normalizeOCRTitlePrefixNumberSpacing(title);
+  assert.strictEqual(context.Network.normalizeOCRTitlePrefixNumberSpacing(once), once, 'OCR number spacing must be idempotent');
+}
+assert.strictEqual(context.Network.normalizeOCRTitlePrefixNumberSpacing('①②③'), '① ② ③', 'all adjacent circled numbers must be separated in one pass');
 
 console.log('title spacing regression ok');

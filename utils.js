@@ -8405,7 +8405,9 @@ class KnowledgeBaseTemplate {
   }
 
   static normalizeTitleSpaces(title) {
-    let normalized = String(title || "");
+    let normalized = String(title || "")
+      .replace(/[\t\u00A0\u2007\u202F]+/g, " ")
+      .replace(/ {2,}/g, " ");
     if (typeof Pangu !== 'undefined' && Pangu && typeof Pangu.spacing === 'function') {
       normalized = Pangu.spacing(normalized);
     }
@@ -8495,7 +8497,7 @@ class KnowledgeBaseTemplate {
             if (!forced && noteTitleParts.prefixContent) {
               // 如果现有前缀包含新前缀内容，则保留现有前缀
               // 例如：现有前缀 "AB" 包含新前缀 "A"，则不更新
-              if (noteTitleParts.prefixContent.includes(newPrefixContent)) {
+              if (this.normalizeTitleSpaces(noteTitleParts.prefixContent).includes(this.normalizeTitleSpaces(newPrefixContent))) {
                 shouldUpdatePrefix = false;
               }
             }
@@ -31153,8 +31155,8 @@ class KnowledgeBaseNetwork {
 
     return String(title)
       .replace(/】\s*(?=[0-9０-９]+(?:[.．][0-9０-９]+)*(?=\S))/g, '】 ')
-      .replace(/([^\s])\s*([①-⑳㉑-㉟㊱-㊿])/g, '$1 $2')
-      .replace(/([①-⑳㉑-㉟㊱-㊿])\s*([^\s])/g, '$1 $2')
+      .replace(/([^\s])\s*(?=[①-⑳㉑-㉟㊱-㊿])/g, '$1 ')
+      .replace(/([①-⑳㉑-㉟㊱-㊿])\s*(?=[^\s])/g, '$1 ')
   }
 
   /**
@@ -36233,7 +36235,7 @@ const FIX_SLASH_AS_SLASH = /([/\.])([A-Za-z\-_\./]+) ([/])/g
 const CJK_LEFT_BRACKET = new RegExp(`([${CJK}])([\\(\\[\\{<>\u201c])`, "g")
 const RIGHT_BRACKET_CJK = new RegExp(`([\\)\\]\\}<>\u201d])([${CJK}])`, "g")
 const FIX_LEFT_BRACKET_ANY_RIGHT_BRACKET =
-  /([\(\[\{<\u201c]+)[ ]*(.+?)[ ]*([\)\]\}>\u201d]+)/
+  /([\(\[\{<\u201c])[ ]+|[ ]+([\)\]\}>\u201d])/g
 const ANS_CJK_LEFT_BRACKET_ANY_RIGHT_BRACKET = new RegExp(
   `([A-Za-z0-9${CJK}])[ ]*([\u201c])([A-Za-z0-9${CJK}\\-_ ]+)([\u201d])`,
   "g"
@@ -36254,7 +36256,7 @@ const ANS_CJK = new RegExp(
 )
 const S_A = /(%)([A-Za-z])/g
 const MIDDLE_DOT = /([ ]*)([\u00b7\u2022\u2027])([ ]*)/g
-const BACKSAPCE_CJK = new RegExp(`([${CJK}]) ([${CJK}])`, "g")
+const BACKSAPCE_CJK = new RegExp(`([${CJK}]) (?=[${CJK}])`, "g")
 const SUBSCRIPT_CJK = /([\u2080-\u2099])(?=[\u4e00-\u9fa5])/g
 // 上标 https://rupertshepherd.info/resource_pages/superscript-letters-in-unicode
 const SUPERSCRIPT_CJK = /([\u2070-\u209F\u1D56\u1D50\u207F\u1D4F\u1D57])(?=[\u4e00-\u9fa5])/g
@@ -36313,7 +36315,7 @@ class Pangu {
     newText = newText.replace(FIX_SLASH_AS_SLASH, "$1$2$3")
     newText = newText.replace(CJK_LEFT_BRACKET, "$1 $2")
     newText = newText.replace(RIGHT_BRACKET_CJK, "$1 $2")
-    newText = newText.replace(FIX_LEFT_BRACKET_ANY_RIGHT_BRACKET, "$1$2$3")
+    newText = newText.replace(FIX_LEFT_BRACKET_ANY_RIGHT_BRACKET, "$1$2")
     newText = newText.replace(
       ANS_CJK_LEFT_BRACKET_ANY_RIGHT_BRACKET,
       "$1 $2$3$4"
@@ -36329,7 +36331,7 @@ class Pangu {
     newText = newText.replace(S_A, "$1 $2")
     // newText = newText.replace(MIDDLE_DOT, "・")
     // 去中文间的空格
-    newText = newText.replace(BACKSAPCE_CJK, "$1$2")
+    newText = newText.replace(BACKSAPCE_CJK, "$1")
     // 去掉下标和中文之间的空格
     newText = newText.replace(SUBSCRIPT_CJK, "$1 ")
     newText = newText.replace(SUPERSCRIPT_CJK, "$1 ")
