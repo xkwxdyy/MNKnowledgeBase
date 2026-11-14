@@ -4398,6 +4398,19 @@ class KnowledgeBaseTemplate {
     });
   }
 
+  static isLinkOnlyBulletCommentText(value) {
+    const text = String(value || "").trim()
+    if (!text) return false
+    return text.split(/\r?\n/).every(line => {
+      const item = line.trim()
+      if (!/^-\s+/.test(item)) return false
+      const body = item.replace(/^-\s+/, "")
+      if (this.isStandaloneMarkdownMarginNoteLinkText(body)) return true
+      // Also preserve empty placeholders and ordinary Markdown link-list items.
+      return /^\[(?:\\.|[^\]\\])*\]\((?:\\.|[^()\\])*\)$/.test(body)
+    })
+  }
+
   static moveTrailingContentToDefaultField(note, lockedNoteType = null) {
     if (!this.hasHtmlCommentSafe(note)) return false
     const noteType = lockedNoteType || this.getNoteType(note)
@@ -4415,7 +4428,7 @@ class KnowledgeBaseTemplate {
       if (!drawingTypes.includes(type)) {
         if (!["textComment", "markdownComment", "mergedTextComment", "mergedMarkdownComment", "blankTextComment"].includes(type)) break
         const text = this.getSafeCommentText(comment).trim()
-        if (!text || text.startsWith("#") || this.isStructuralNoteLinkComment(comment)) break
+        if (!text || text.startsWith("#") || this.isStructuralNoteLinkComment(comment) || this.isLinkOnlyBulletCommentText(text)) break
         if (type === "mergedMarkdownComment" && this.isStandaloneMarkdownMarginNoteLinkText(text)) break
       }
       indices.unshift(index)
