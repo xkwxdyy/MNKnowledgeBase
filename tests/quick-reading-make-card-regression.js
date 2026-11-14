@@ -1095,8 +1095,9 @@ function assertToolbarUsesConvertedClassificationNote() {
 function assertUserVisibleModeName() {
   assert.doesNotMatch(mainSource, /阅读跟随最后一张卡片/);
   assert.match(mainSource, /快速阅读/);
-  const quickReadingIndex = mainSource.indexOf("this.indentedTableItem('📖 快速阅读'");
-  const ocrIndex = mainSource.indexOf("this.indentedTableItem('❌ 关闭摘录 OCR'");
+  const menuSource = extractPrototypeFunction('getAutomationMenuItems', 'openMainMenu');
+  const quickReadingIndex = menuSource.indexOf("'readingFollowModeToggled:'");
+  const ocrIndex = menuSource.indexOf("'setExcerptOCRMode:'");
   assert.ok(quickReadingIndex !== -1 && quickReadingIndex < ocrIndex, 'quick reading must be the first common automation mode');
 }
 

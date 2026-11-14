@@ -277,8 +277,24 @@ function applyCommentFilters() {
 }
 function updateCommentWorkspaceUI() {
   updateTopbarSpatialContext();
+  if (dom.typeFilterPills) {
+    dom.typeFilterPills.querySelectorAll('[data-type-filter]').forEach((pill) => {
+      const active = pill.dataset.typeFilter === state.typeFilter;
+      pill.classList.toggle('active', active);
+      pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+  if (dom.workbenchStrip) {
+    const rangeQuickBtn = dom.workbenchStrip.querySelector('[data-quick-select="range"]');
+    if (rangeQuickBtn) {
+      const rangeActive = state.selectionMode === 'range';
+      rangeQuickBtn.classList.toggle('active', rangeActive);
+      rangeQuickBtn.setAttribute('aria-pressed', rangeActive ? 'true' : 'false');
+    }
+  }
   const bar = document.getElementById('selectionActionBar');
   if (!bar) return;
+  const wasBarHidden = bar.hidden;
   bar.hidden = !state.selectedIndices.size && !state.moveMode;
   bar.classList.toggle('picking-position', state.moveMode);
   if (dom.moveModeHint) dom.moveModeHint.hidden = !state.moveMode;
@@ -293,15 +309,59 @@ function updateCommentWorkspaceUI() {
   const hidden = [...state.selectedIndices].filter(index => !visible.has(index)).length;
   document.getElementById('hiddenSelectedCount').textContent = hidden ? ` · ${hidden} 隐藏` : '';
   const busy = state.pendingMutations.size > 0 || state.isCommentsRendering || state.moveMode;
+  if ((bar.hidden || busy) && typeof closeDeleteConfirmPopover === 'function') {
+    closeDeleteConfirmPopover({ restoreFocus: false });
+  }
   const block = getSelectedContiguousBlock();
   evaluateSelectionCapabilities(block, busy);
-  if (dom.moveUpBtn) dom.moveUpBtn.disabled = busy || !block || !block.contiguous || block.startPos === 0;
-  if (dom.moveDownBtn) dom.moveDownBtn.disabled = busy || !block || !block.contiguous || block.endPos === state.comments.length - 1;
+  let canStepUp = false;
+  let canStepDown = false;
+  if (block && block.indices && block.indices.length > 0) {
+    if (typeof KnowledgeBaseCommentMove !== 'undefined' && typeof KnowledgeBaseCommentMove.planStep === 'function') {
+      try {
+        canStepUp = KnowledgeBaseCommentMove.planStep(state.comments.length, block.indices, 'up', 1).changed;
+        canStepDown = KnowledgeBaseCommentMove.planStep(state.comments.length, block.indices, 'down', 1).changed;
+      } catch (_) {}
+    } else if (block.contiguous) {
+      canStepUp = block.startPos > 0;
+      canStepDown = block.endPos < state.comments.length - 1;
+    }
+  }
+  if (dom.moveUpBtn) dom.moveUpBtn.disabled = busy || !canStepUp;
+  if (dom.moveDownBtn) dom.moveDownBtn.disabled = busy || !canStepDown;
   document.getElementById('moveFieldBtn').disabled = busy || !state.selectedIndices.size;
   [dom.extractBtn, dom.deleteBtn].forEach(button => { if (button) button.disabled = busy || !state.selectedIndices.size; });
-  // Single-row controls are also locked during a pending write.
+  // Single-row controls are also locked during a pending write; multi-select syncs step availability.
   dom.commentsList.classList.toggle('workspace-busy', busy);
   dom.commentsList.querySelectorAll('input[type="checkbox"], .comment-drag-handle').forEach(node => {node.disabled = busy;});
+  const lastPos = state.comments.length - 1;
+  const isMultiSelect = state.selectedIndices.size > 1;
+  commentCardNodeMap.forEach((card, commentIndex) => {
+    const pos = getCommentPositionByIndex(commentIndex);
+    const inMulti = isMultiSelect && state.selectedIndices.has(commentIndex);
+    const upBtn = card.querySelector('.quick-move-btn[data-direction="up"]');
+    const downBtn = card.querySelector('.quick-move-btn[data-direction="down"]');
+    if (upBtn) {
+      upBtn.disabled = busy || (inMulti ? !canStepUp : pos <= 0);
+      upBtn.title = inMulti ? `同步上移已选 ${state.selectedIndices.size} 条（长按置顶）` : '上移一位（长按置顶）';
+    }
+    if (downBtn) {
+      downBtn.disabled = busy || (inMulti ? !canStepDown : (pos < 0 || pos >= lastPos));
+      downBtn.title = inMulti ? `同步下移已选 ${state.selectedIndices.size} 条（长按置底）` : '下移一位（长按置底）';
+    }
+  });
+  if (wasBarHidden && !bar.hidden && state.selectionAnchor != null && dom.commentsSection) {
+    requestAnimationFrame(() => {
+      if (bar.hidden || !dom.commentsSection) return;
+      const anchorCard = commentCardNodeMap.get(state.selectionAnchor);
+      if (!anchorCard || anchorCard.closest('[hidden]')) return;
+      const cardRect = anchorCard.getBoundingClientRect();
+      const barRect = bar.getBoundingClientRect();
+      if (barRect.height > 0 && cardRect.bottom > barRect.top - 8) {
+        dom.commentsSection.scrollBy({ top: cardRect.bottom - barRect.top + 12, behavior: 'smooth' });
+      }
+    });
+  }
   if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList.contains('show')) {
     syncMediaPreviewSelectionButton();
   }
@@ -318,6 +378,18 @@ function submitCommentMove(indices, targetIndex, options = {}) {
     const plan = KnowledgeBaseCommentMove.plan(state.comments.length, indices, targetIndex);
     if (!plan.changed) return false;
     return Bridge.moveComments(state.noteId, plan.selected, targetIndex, options);
+  } catch (error) { showToast(error.message); return false; }
+}
+function submitCommentStepMove(indices, direction, steps = 1, options = {}) {
+  if (!state.noteId || state.pendingMutations.size || state.isCommentsRendering) return false;
+  try {
+    const plan = KnowledgeBaseCommentMove.planStep(state.comments.length, indices, direction, steps);
+    if (!plan.changed) return false;
+    return Bridge.moveComments(state.noteId, plan.selected, 0, {
+      ...options,
+      stepDirection: direction,
+      steps,
+    });
   } catch (error) { showToast(error.message); return false; }
 }
 function applyCommentMoveReceipt() {
@@ -425,8 +497,6 @@ function refreshFieldMoveList() {
   });
 }
 const ROW_MOVE_ITEMS = [
-  ['up', 'up', '上移一位'],
-  ['down', 'down', '下移一位'],
   ['field-top', 'top', '移到本字段顶部'],
   ['field-bottom', 'bottom', '移到本字段底部'],
   ['destination', 'fieldIn', '移动到其他字段…'],
@@ -437,7 +507,7 @@ function buildRowMoveSection(card) {
   const field = typeof findFieldContainingPosition === 'function' ? findFieldContainingPosition(position) : null;
   const fieldName = field ? getFieldDisplayName(field) : '';
   const section = document.createDocumentFragment();
-  const heading = document.createElement('div'); heading.className = 'row-menu-section'; heading.textContent = '移动这一条';
+  const heading = document.createElement('div'); heading.className = 'row-menu-section'; heading.textContent = '位置跳转';
   section.appendChild(heading);
   ROW_MOVE_ITEMS.forEach(([action, icon, text]) => {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'row-move-btn';
@@ -447,10 +517,7 @@ function buildRowMoveSection(card) {
     button.innerHTML = uiIcon(icon, 16);
     const span = document.createElement('span'); span.textContent = label; button.appendChild(span);
     button.setAttribute('aria-label', label);
-    const last = state.comments.length - 1;
-    button.disabled = (action === 'up' && position <= 0)
-      || (action === 'down' && position >= last)
-      || (action === 'field-top' && (!field || position <= field.startIndex))
+    button.disabled = (action === 'field-top' && (!field || position <= field.startIndex))
       || (action === 'field-bottom' && (!field || position >= field.endIndex));
     section.appendChild(button);
   });
@@ -459,29 +526,85 @@ function buildRowMoveSection(card) {
 function decorateCommentControls(card) {
   const header = card.querySelector('.comment-header');
   if (!header) return;
+  const indexStr = String(card.dataset.index);
+  const indexNum = Number(indexStr);
+  const position = getCommentPositionByIndex(indexNum);
+  const lastPos = state.comments.length - 1;
   const checkbox = card.querySelector('.comment-checkbox');
   if (checkbox) {
-    checkbox.setAttribute('aria-label', `选择第 ${Number(card.dataset.index) + 1} 条评论`);
+    checkbox.setAttribute('aria-label', `选择第 ${indexNum + 1} 条评论`);
     const hit = document.createElement('label'); hit.className = 'comment-select-hit';
     checkbox.replaceWith(hit); hit.appendChild(checkbox);
   }
-  const actions = [...card.querySelectorAll('.copy-comment-btn, .pin-comment-btn, .link-update-btn, .placeholder-replace-btn, .link-edit-btn, .link-locate-btn')];
+  // Keep .copy-comment-btn inline on header and keep .link-actions inline inside link rows.
+  const pinButton = card.querySelector('.pin-comment-btn');
+  const copyButton = card.querySelector('.copy-comment-btn');
+  const hasMedia = !!card.querySelector('.thumbnail');
+
+  const orderControls = document.createElement('div');
+  orderControls.className = 'comment-order-controls';
+  ['up', 'down'].forEach((dir) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'quick-move-btn';
+    btn.dataset.index = indexStr;
+    btn.dataset.direction = dir;
+    const isUp = dir === 'up';
+    btn.setAttribute('aria-label', isUp ? '上移一位' : '下移一位');
+    btn.title = isUp ? '上移一位（长按置顶）' : '下移一位（长按置底）';
+    btn.innerHTML = uiIcon(dir, 16);
+    btn.disabled = isUp ? position <= 0 : (position < 0 || position >= lastPos);
+    orderControls.appendChild(btn);
+  });
+  header.appendChild(orderControls);
+
   {
     const menu = document.createElement('details'); menu.className = 'comment-row-menu';
-    const trigger = document.createElement('summary'); trigger.className = 'icon-btn'; trigger.innerHTML = uiIcon('more'); trigger.title = '移动与评论操作'; trigger.setAttribute('aria-label', '移动与评论操作');
+    const trigger = document.createElement('summary'); trigger.className = 'icon-btn'; trigger.innerHTML = uiIcon('more'); trigger.title = '更多评论操作'; trigger.setAttribute('aria-label', '更多评论操作');
     menu.appendChild(trigger);
     const panel = document.createElement('div'); panel.className = 'comment-row-actions';
     panel.appendChild(buildRowMoveSection(card));
-    if (actions.length) {
-      const heading = document.createElement('div'); heading.className = 'row-menu-section'; heading.textContent = '评论操作';
-      panel.appendChild(heading);
+    const actionHeading = document.createElement('div'); actionHeading.className = 'row-menu-section'; actionHeading.textContent = '评论操作';
+    panel.appendChild(actionHeading);
+    if (hasMedia) {
+      const previewBtn = document.createElement('button');
+      previewBtn.type = 'button';
+      previewBtn.className = 'media-open-preview-btn';
+      previewBtn.dataset.index = indexStr;
+      previewBtn.setAttribute('aria-label', '查看大图');
+      previewBtn.innerHTML = uiIcon('zoomIn', 16);
+      const span = document.createElement('span'); span.textContent = '查看大图…';
+      previewBtn.appendChild(span);
+      panel.appendChild(previewBtn);
     }
-    actions.forEach(button => {
-      const item = button.closest('.link-subitem');
-      const context = item?.querySelector('.link-display-text')?.textContent;
-      const label = (button.getAttribute('aria-label') || button.title) + (context ? ' · ' + context : '');
-      const text = document.createElement('span'); text.textContent = label; button.appendChild(text); panel.appendChild(button);
-    }); menu.appendChild(panel); header.appendChild(menu);
+    if (copyButton) {
+      const menuCopyBtn = document.createElement('button');
+      menuCopyBtn.type = 'button';
+      menuCopyBtn.className = 'row-copy-comment-btn';
+      menuCopyBtn.dataset.index = indexStr;
+      menuCopyBtn.setAttribute('aria-label', '复制文本');
+      menuCopyBtn.innerHTML = uiIcon('copy', 16);
+      const span = document.createElement('span'); span.textContent = '复制文本';
+      menuCopyBtn.appendChild(span);
+      panel.appendChild(menuCopyBtn);
+    }
+    if (pinButton) {
+      const text = document.createElement('span');
+      text.textContent = pinButton.getAttribute('aria-label') || pinButton.title || 'Pin 到 MNPinner';
+      pinButton.appendChild(text);
+      panel.appendChild(pinButton);
+    }
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'row-delete-single-btn danger-item';
+    removeBtn.dataset.index = indexStr;
+    removeBtn.setAttribute('aria-label', '从当前卡片移除');
+    removeBtn.innerHTML = uiIcon('trash', 16);
+    const removeSpan = document.createElement('span'); removeSpan.textContent = '从当前卡片移除';
+    removeBtn.appendChild(removeSpan);
+    panel.appendChild(removeBtn);
+
+    menu.appendChild(panel); header.appendChild(menu);
     menu.addEventListener('toggle', () => {
       if (!menu.open) return;
       dom.commentsList.querySelectorAll('details[open]').forEach(other => {if (other !== menu) other.open = false;});
@@ -1096,6 +1219,46 @@ function bindCommentWorkspace() {
   });
   document.getElementById('clearCommentFilter').addEventListener('click', () => clearActiveCommentFilters({ focusSearch: true }));
   document.getElementById('searchToggleBtn').addEventListener('click', () => toggleCommentSearchBar());
+  if (dom.typeFilterPills) {
+    dom.typeFilterPills.addEventListener('click', (event) => {
+      const pill = event.target && event.target.closest ? event.target.closest('[data-type-filter]') : null;
+      if (!pill) return;
+      const nextFilter = pill.dataset.typeFilter || 'all';
+      filter.value = nextFilter;
+      cancelCommentDrag();
+      if (state.moveMode) exitMoveMode();
+      state.typeFilter = nextFilter;
+      applyCommentFilters();
+    });
+  }
+  if (dom.workbenchStrip) {
+    dom.workbenchStrip.addEventListener('click', (event) => {
+      const quickBtn = event.target && event.target.closest ? event.target.closest('[data-quick-select]') : null;
+      if (!quickBtn) return;
+      const action = quickBtn.dataset.quickSelect;
+      if (action === 'all') selectAll();
+      else if (action === 'range') setSelectionMode(state.selectionMode === 'range' ? 'manual' : 'range');
+      else if (action === 'autoNew') selectAutoNewContent();
+      else if (action === 'last1') selectLastN(1);
+      else if (action === 'last2') selectLastN(2);
+      else if (action === 'invert') invertSelection();
+    });
+  }
+  const workspaceRoot = document.querySelector('.comment-workspace');
+  if (dom.outlineCollapseBtn && workspaceRoot) {
+    dom.outlineCollapseBtn.addEventListener('click', () => {
+      workspaceRoot.classList.add('is-outline-collapsed');
+      if (dom.outlineExpandBtn) dom.outlineExpandBtn.hidden = false;
+      scheduleFieldHeaderPositionRefresh();
+    });
+  }
+  if (dom.outlineExpandBtn && workspaceRoot) {
+    dom.outlineExpandBtn.addEventListener('click', () => {
+      workspaceRoot.classList.remove('is-outline-collapsed');
+      dom.outlineExpandBtn.hidden = true;
+      scheduleFieldHeaderPositionRefresh();
+    });
+  }
   const empty = document.createElement('div');
   empty.id = 'commentNoMatches';
   empty.className = 'comment-no-matches';
@@ -1106,7 +1269,7 @@ function bindCommentWorkspace() {
       clearActiveCommentFilters({ focusSearch: true });
     }
   });
-  dom.commentsSection.appendChild(empty);
+  (dom.commentsList.parentElement || dom.commentsSection).appendChild(empty);
   document.addEventListener('selectionchange', () => {
     if (!document.getSelection || !dom.commentsList) return;
     const selection = document.getSelection();
@@ -1137,6 +1300,10 @@ function bindCommentWorkspace() {
   document.addEventListener('pointercancel',cancelCommentDrag,true);
   document.addEventListener('click', event => {
     if (!event.target.closest('.comment-row-menu')) dom.commentsList.querySelectorAll('details[open]').forEach(menu => {menu.open = false;});
+    if (dom.deleteConfirmPopover && !dom.deleteConfirmPopover.hidden && !event.target.closest('.delete-action-wrap')) {
+      if (typeof closeDeleteConfirmPopover === 'function') closeDeleteConfirmPopover({ restoreFocus: false });
+      else dom.deleteConfirmPopover.hidden = true;
+    }
   });
   dom.commentsSection.addEventListener('lostpointercapture',cancelCommentDrag);
   window.addEventListener('blur',cancelCommentDrag); window.addEventListener('pagehide',cancelCommentDrag);

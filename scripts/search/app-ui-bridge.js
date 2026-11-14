@@ -20,6 +20,9 @@ function handleBridgeSetSearchResults(results, options = {}) {
           if (dom.searchInput) {
             dom.searchInput.value = text;
           }
+          if (typeof syncClearSearchInputButton === 'function') {
+            syncClearSearchInputButton();
+          }
           scheduleSearch({ triggerNative: false });
           if (options.focus) {
             focusSearchInput({ bypassSuppression: true, ensure: true });

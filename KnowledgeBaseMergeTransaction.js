@@ -21,7 +21,12 @@ var KnowledgeBaseMergeTransaction = (() => {
     const fields = ['type', 'text', 'markdown', 'paint', 'drawing', 'audio', 'q_htext', 'q_hpic', 'q_hblank', 'draft', 'html', 'htmlText', 'size', 'tag', 'collapsed'];
     if (!options.ignoreProvenance || text(comment && comment.type) === 'LinkNote') fields.push('noteid', 'noteId');
     if (!options.ignoreIdentity) fields.push('commentId');
-    return JSON.stringify(fields.map(field => canonical(comment && comment[field])));
+    return JSON.stringify(fields.map(field => {
+      const value = canonical(comment && comment[field]);
+      // MNNote adds derived layout caches to the native picture object when reading it.
+      if (field === 'q_hpic' && value && typeof value === 'object') { delete value.size; delete value.selList; }
+      return value;
+    }));
   }
   const contentKey = comment => key(comment, { ignoreIdentity: true, ignoreProvenance: true });
   function sameKeys(actual, expected) { return actual.length === expected.length && actual.every((item, index) => key(item) === expected[index]); }
@@ -136,7 +141,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!result || result.success !== true) fail(`MNPinner ${method} 未确认成功`);
   }
   function snapshotTree(noteId) {
-    const seen = new Set();
+    const seen = new Set(), rootId = normId(noteId);
     const visit = currentId => {
       const normalizedId = normId(currentId);
       if (seen.has(normalizedId)) fail('卡片子树存在循环或重复关系，合并未执行');
@@ -146,9 +151,11 @@ var KnowledgeBaseMergeTransaction = (() => {
       for (const child of children) {
         if (normId(id(checkedNativeNote(id(child)).parentNote)) !== normalizedId) fail('卡片子树父关系无法核验');
       }
-      return { noteId: id(note), parentNoteId: id(note.parentNote), title: text(note.noteTitle),
+      // Snapshot descendant structure here; affected incoming comments are checked separately.
+      const content = normalizedId === rootId ? { title: text(note.noteTitle),
         comments: raw(note).map(comment => key(comment)), tags: Array.from(note.tags || []).map(text),
-        excerptText: text(note.excerptText), excerptPic: excerptPictureSnapshot(note.excerptPic), primaryExcerpt: primaryExcerptSnapshot(note),
+        excerptText: text(note.excerptText), excerptPic: excerptPictureSnapshot(note.excerptPic), primaryExcerpt: primaryExcerptSnapshot(note) } : {};
+      return { noteId: id(note), parentNoteId: id(note.parentNote), ...content,
         groupNoteId: text(note.groupNoteId), originNoteId: text(note.originNoteId),
         children: children.map(child => visit(id(child))) };
     };
@@ -412,15 +419,13 @@ var KnowledgeBaseMergeTransaction = (() => {
       state.tokens = expected;
     }
     const ordered = buildOrder(original, state.tokens.slice(before.length), plan.targetFields, toBottom);
-    // Without IDs, an identical old/new comment swap cannot be verified. Refuse before reordering.
-    const oldKeys = new Set(original.map(token => token.key));
-    if (state.tokens.slice(before.length).some(token => oldKeys.has(token.key))) fail('重复评论缺少可区分标识');
     const destinations = state.tokens.map(token => ordered.indexOf(token));
     let sortError;
     try { target.sortCommentsByNewIndices(destinations); } catch (error) { sortError = error; }
     state.tokens = reconcileTokens(target, state.tokens);
     if (sortError) throw sortError;
-    if (state.tokens.some((token, index) => token !== ordered[index])) fail('新增内容未移动到指定字段');
+    if (!sameKeys(raw(target), ordered.map(token => token.key))) fail('新增内容未移动到指定字段');
+    state.tokens = ordered;
   }
   function checkedIndex(Template, note, options) {
     const result = Template.syncFinalMakeCardIndex(note, { showErrorHUD: false, publishPatch: false, ...options });

@@ -15,6 +15,72 @@
       selectedIndices: selected.map((_, i) => destination + i),
       changed: next.some((i, position) => i !== position)};
   }
+  function collectSelectedRuns(order, selectedSet) {
+    const runs = [];
+    for (let pos = 0; pos < order.length; pos += 1) {
+      if (!selectedSet.has(order[pos])) continue;
+      if (runs.length && runs[runs.length - 1][1] === pos - 1) {
+        runs[runs.length - 1][1] = pos;
+      } else {
+        runs.push([pos, pos]);
+      }
+    }
+    return runs;
+  }
+  function planStep(count, indices, direction, steps = 1) {
+    if (!Number.isInteger(count) || count < 0 || !Array.isArray(indices)
+      || (direction !== 'up' && direction !== 'down')) throw new Error('移动位置无效');
+    const distance = steps === undefined ? 1 : steps;
+    if (!Number.isInteger(distance) || distance < 1) throw new Error('移动步数无效');
+    const selected = Array.from(new Set(indices)).sort((a, b) => a - b);
+    if (!selected.length || selected.some(i => !Number.isInteger(i) || i < 0 || i >= count)) throw new Error('评论索引无效');
+    const selectedSet = new Set(selected);
+    let order = Array.from({length: count}, (_, i) => i);
+    const operations = [];
+    for (let step = 0; step < distance; step += 1) {
+      const runs = collectSelectedRuns(order, selectedSet);
+      let movedInStep = false;
+      if (direction === 'up') {
+        for (let r = 0; r < runs.length; r += 1) {
+          const [start, end] = runs[r];
+          if (start <= 0) continue;
+          const runIndices = [];
+          for (let pos = start; pos <= end; pos += 1) runIndices.push(pos);
+          const targetIndex = start - 1;
+          const subPlan = plan(count, runIndices, targetIndex);
+          order = subPlan.order.map(pos => order[pos]);
+          operations.push({indices: runIndices, targetIndex});
+          movedInStep = true;
+        }
+      } else {
+        for (let r = runs.length - 1; r >= 0; r -= 1) {
+          const [start, end] = runs[r];
+          if (end >= count - 1) continue;
+          const runIndices = [];
+          for (let pos = start; pos <= end; pos += 1) runIndices.push(pos);
+          const targetIndex = end + 2;
+          const subPlan = plan(count, runIndices, targetIndex);
+          order = subPlan.order.map(pos => order[pos]);
+          operations.push({indices: runIndices, targetIndex});
+          movedInStep = true;
+        }
+      }
+      if (!movedInStep) break;
+    }
+    const selectedIndices = [];
+    order.forEach((origIdx, pos) => {
+      if (selectedSet.has(origIdx)) selectedIndices.push(pos);
+    });
+    return {
+      order,
+      selected,
+      direction,
+      steps: distance,
+      operations,
+      selectedIndices,
+      changed: order.some((i, position) => i !== position),
+    };
+  }
   function dragTarget(from, count, y, originY, top, bottom) {
     if (count < 2 || bottom - top < 3) return from;
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -45,7 +111,7 @@
     }
     return JSON.stringify(stable(comment));
   }
-  const api = {plan, dragTarget, stepTarget, signature};
+  const api = {plan, planStep, dragTarget, stepTarget, signature};
   root.KnowledgeBaseCommentMove = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

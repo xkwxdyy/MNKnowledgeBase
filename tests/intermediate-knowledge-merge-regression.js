@@ -199,6 +199,33 @@ let passed = 0;
 function test(name, fn) { fn(); passed++; console.log(`ok ${passed} - ${name}`); }
 function assertNoNativeCopyOrDelete(h) { assert.deepEqual(h.calls.clones, []); assert.deepEqual(h.calls.deletions, []); }
 
+test('identical existing and incoming native excerpt comments preserve both copies', () => {
+  for (const toBottom of [true, false]) {
+    const h = harness(); const { a, b } = base(h);
+    new h.Note('SHARED', [], { excerptText: 'shared excerpt' });
+    const shared = { type: 'LinkNote', noteid: 'SHARED', q_htext: 'shared excerpt' };
+    a.comments.unshift(cp(shared)); b.comments.unshift(cp(shared));
+    const result = h.merge(b, a, { toBottom });
+    assert.equal(result.success, true, result.error);
+    assert.equal(b.comments.filter(c => c.type === 'LinkNote' && c.noteid === 'SHARED').length, 2);
+    assert.deepEqual(h.registry.get('SHARED').excerptText, 'shared excerpt');
+    assertNoNativeCopyOrDelete(h);
+  }
+});
+test('merging roots only reads the structure of unrelated descendants and ancestors', () => {
+  const h = harness(); const { a, b, required } = base(h);
+  const group = a.addChild(new h.Note('GROUP')), leaf = group.addChild(new h.Note('LEAF'));
+  const oldChild = b.addChild(new h.Note('OLD-CHILD')), ancestor = new h.Note('ANCESTOR');
+  ancestor.addChild(required); ancestor.addChild(b);
+  for (const note of [group, leaf, oldChild, ancestor]) for (const field of ['comments', 'excerptPic', 'excerptText']) {
+    Object.defineProperty(note, field, { get() { throw Error('unrelated-content-must-not-be-read:' + note.noteId + ':' + field); } });
+  }
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+  const result = h.merge(b, a, { _preparedMerge: prepared });
+  assert.equal(result.success, true, result.error); assert.equal(group.parentNote, b); assert.equal(leaf.parentNote, group);
+  assert.equal(oldChild.parentNote, b); assertNoNativeCopyOrDelete(h);
+});
+
 test('direct merge keeps A as backing, routes excerpt/application, updates incoming links and preserves B title', () => {
   const h = harness({ nativeMergeChangesTitle: true }); const { a, b, c } = base(h); const sourceBefore = cp(a.comments);
   const result = h.merge(b, a);
@@ -340,12 +367,43 @@ test('fresh realGroupNoteIdForTopicId alone verifies native retirement', () => {
   const h = harness({ realGroupOnly: true }); const { a, b } = base(h); const result = h.merge(b, a);
   assert.equal(a.groupNoteId, undefined); assert.equal(result.success, true); assert.equal(result._undoReceipt.isSourceActive(), false);
 });
-test('prepared merges reject changed root/nested content and child order before moving Pins', () => {
-  for (const change of [({ a }) => { a.comments[0].text = 'edited'; }, ({ b }) => { b.comments[0].text = 'edited'; }, ({ leaf }) => { leaf.comments.push(txt('edit')); }, ({ a }) => { a.childNotes.reverse(); }]) {
+test('prepared merges reject changed merged-root content and child order before moving Pins', () => {
+  for (const change of [({ a }) => { a.comments[0].text = 'edited'; }, ({ b }) => { b.comments[0].text = 'edited'; }, ({ a }) => { a.childNotes.reverse(); }]) {
     const h = harness(); const data = base(h); const group = data.a.addChild(new h.Note('GROUP')); const leaf = group.addChild(new h.Note('LEAF')); data.a.addChild(new h.Note('OTHER'));
     const prepared = h.api.prepareBeforeUndoGroup(h.Template, data.b, data.a); change({ ...data, leaf });
     assert.throws(() => h.run(data.b, data.a, { _preparedMerge: prepared }), /过期/); assert.equal(h.calls.pins.length, 0); assert.equal(group.parentNote, data.a);
     assert.throws(() => h.run(data.b, data.a, { _preparedMerge: prepared }), /已使用/); assertNoNativeCopyOrDelete(h);
+  }
+});
+test('unrelated descendant content edits do not invalidate root merge preparation', () => {
+  const h = harness(); const { a, b } = base(h);
+  const group = a.addChild(new h.Note('GROUP')), leaf = group.addChild(new h.Note('LEAF'));
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+  leaf.comments.push(txt('edited leaf body')); leaf.excerptPic = { paint: 'new leaf image' };
+  const result = h.merge(b, a, { _preparedMerge: prepared });
+  assert.equal(result.success, true, result.error); assert.equal(leaf.parentNote, group);
+  assert.deepEqual(cp(leaf.comments), [txt('edited leaf body')]); assert.deepEqual(leaf.excerptPic, { paint: 'new leaf image' });
+});
+test('derived picture layout caches do not invalidate root merge preparation', () => {
+  for (const side of ['source', 'target']) {
+    const h = harness(); const { a, b } = base(h);
+    const note = side === 'source' ? a : b;
+    note.comments.unshift({ type: 'LinkNote', noteid: 'PICTURE', q_hpic: { paint: 'retained pixels' } });
+    const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+    note.comments[0].q_hpic.size = { width: 100, height: 80 };
+    note.comments[0].q_hpic.selList = ['derived layout cache'];
+    const result = h.merge(b, a, { _preparedMerge: prepared });
+    assert.equal(result.success, true, result.error);
+    assert.ok(b.comments.some(c => c.noteid === 'PICTURE' && c.q_hpic.paint === 'retained pixels'));
+  }
+});
+test('actual picture payload changes still invalidate root merge preparation', () => {
+  for (const change of [picture => { picture.paint = 'changed pixels'; }, picture => { picture.selLst = [{ rect: { x: 1, y: 2, width: 3, height: 4 } }]; }]) {
+    const h = harness(); const { a, b } = base(h);
+    a.comments.unshift({ type: 'LinkNote', noteid: 'PICTURE', q_hpic: { paint: 'before' } });
+    const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a); change(a.comments[0].q_hpic);
+    assert.throws(() => h.run(b, a, { _preparedMerge: prepared }), /过期/);
+    assert.equal(h.calls.merges.length, 0);
   }
 });
 test('prepared plans bind card identity and field options', () => {

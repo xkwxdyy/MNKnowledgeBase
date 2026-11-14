@@ -20,6 +20,105 @@ function normalizeSidebarOperation(value) {
   return ['merge', 'move', 'template'].includes(value) ? value : 'merge';
 }
 
+function normalizeWorkbenchTab(value) {
+  return ['organize', 'inspect', 'all'].includes(value) ? value : 'all';
+}
+
+function normalizeWorkbenchDetent(value) {
+  return value === 'tall' ? 'tall' : 'half';
+}
+
+function syncDockSheetButtonState() {
+  const isOpen = !!dom.sidebar?.classList?.contains('show');
+  const currentTab = normalizeWorkbenchTab(state.workbenchTab);
+  const inspectBtn = dom.dockInspectBtn
+    || (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('dockInspectBtn')
+      : null);
+  const organizeBtn = dom.dockOrganizeBtn
+    || (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('dockOrganizeBtn')
+      : null);
+  if (inspectBtn) {
+    const active = isOpen && currentTab === 'inspect';
+    inspectBtn.classList?.toggle?.('is-active', active);
+    inspectBtn.setAttribute?.('aria-expanded', active ? 'true' : 'false');
+  }
+  if (organizeBtn) {
+    const active = isOpen && (currentTab === 'organize' || currentTab === 'all');
+    organizeBtn.classList?.toggle?.('is-active', active);
+    organizeBtn.setAttribute?.('aria-expanded', active ? 'true' : 'false');
+  }
+}
+
+function setWorkbenchTab(view) {
+  const nextView = normalizeWorkbenchTab(view);
+  state.workbenchTab = nextView;
+  if (dom.sidebar?.dataset) {
+    dom.sidebar.dataset.workbenchView = nextView;
+  }
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('[data-workbench-tab]').forEach((tabBtn) => {
+      const active = tabBtn.dataset?.workbenchTab === nextView;
+      tabBtn.classList?.toggle?.('is-active', active);
+      tabBtn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+  syncDockSheetButtonState();
+}
+
+function setWorkbenchDetent(detent) {
+  const nextDetent = normalizeWorkbenchDetent(detent);
+  state.workbenchDetent = nextDetent;
+  if (dom.sidebar?.dataset) {
+    dom.sidebar.dataset.detent = nextDetent;
+  }
+  if (typeof document !== 'undefined' && document.body?.dataset) {
+    document.body.dataset.workbenchDetent = nextDetent;
+  }
+  const tallBtn = dom.workbenchTallBtn
+    || (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('workbenchTallBtn')
+      : null);
+  if (tallBtn) {
+    const isTall = nextDetent === 'tall';
+    tallBtn.setAttribute?.('aria-pressed', isTall ? 'true' : 'false');
+    tallBtn.textContent = isTall ? '半高' : '全高';
+    tallBtn.title = isTall ? '切回半高抽屉（保留上方结果可见）' : '展开为全高抽屉';
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.setWorkbenchTab = setWorkbenchTab;
+  window.setWorkbenchDetent = setWorkbenchDetent;
+}
+
+function scrollSelectedCardAboveSheet() {
+  if (!dom.container || !dom.sidebar || state.workbenchDetent === 'tall') return;
+  if (typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    if (!dom.sidebar?.classList?.contains('show') || state.workbenchDetent === 'tall') return;
+    const selectedEl = dom.results?.querySelector?.('.card.selected');
+    if (!selectedEl || typeof selectedEl.getBoundingClientRect !== 'function') return;
+    const sidebarRect = dom.sidebar.getBoundingClientRect();
+    const containerRect = dom.container.getBoundingClientRect();
+    const cardRect = selectedEl.getBoundingClientRect();
+    if (!sidebarRect.height || sidebarRect.top <= containerRect.top + 48) return;
+    const visibleBottom = sidebarRect.top - 12;
+    if (cardRect.bottom > visibleBottom || cardRect.top < containerRect.top + 8) {
+      const targetTop = Math.max(
+        0,
+        (dom.container.scrollTop || 0) + cardRect.top - (containerRect.top + 12),
+      );
+      if (typeof dom.container.scrollTo === 'function') {
+        dom.container.scrollTo({ top: targetTop, behavior: 'smooth' });
+      } else {
+        dom.container.scrollTop = targetTop;
+      }
+    }
+  });
+}
+
 function loadSidebarOperationPreference() {
   let operation = 'merge';
   try {
@@ -98,6 +197,9 @@ function setSidebarOperation(operation, options = {}) {
     saveSidebarOperationPreference(normalized);
   }
   document.body.classList.toggle('sidebar-operation-ready', !!state.selectedCardId && shouldExpand);
+  if (shouldExpand && state.workbenchTab === 'inspect') {
+    setWorkbenchTab('all', { syncButtons: false });
+  }
   if (shouldExpand && state.selectedCardId && document.querySelector('#organizationCustom')?.open
     && !dom.sidebar?.classList.contains('show')) {
     openSidebar();
@@ -125,7 +227,7 @@ function syncSidebarWorkflowState() {
 
   if (dom.sidebarWorkflowHint) {
     dom.sidebarWorkflowHint.textContent = hasSelection
-      ? '已选定目标 A。左侧可检视完整卡片脉络与摘录，右侧可与脑图选卡 B 进行语义整理或直达操作。'
+      ? '已选定目标 A。上方可与脑图选卡 B 进行语义整理或直达操作，切换“脉络详情”可检视上下级与摘录。'
       : '先在搜索结果中单击选定目标卡片 A，即可检视脉络并与脑图选卡 B 协同整理。';
   }
 
@@ -349,6 +451,7 @@ function toggleSidebar() {
         }
 
         function updateSidebarPanelButton() {
+          syncDockSheetButtonState();
           if (!dom.sidebarPanelBtn) return;
 
           const isOpen = !!dom.sidebar?.classList.contains('show');
@@ -386,6 +489,9 @@ function toggleSidebar() {
         }
 
         function ensureSidebarVisible({ openIfCompact = false } = {}) {
+          if (state.workbenchTab === 'organize') {
+            setWorkbenchTab('all', { syncButtons: false });
+          }
           if (openIfCompact || !dom.sidebar?.classList.contains('show')) {
             openSidebar();
           }
@@ -398,6 +504,7 @@ function toggleSidebar() {
         }
 
         function openSidebar() {
+          const options = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
           if (!dom.sidebar) return;
           const wasOpen = dom.sidebar.classList.contains('show');
           if (!wasOpen) {
@@ -407,12 +514,19 @@ function toggleSidebar() {
             dismissFilterPanel();
             if (typeof hideSearchHistoryDropdown === 'function') hideSearchHistoryDropdown();
           }
+          if (options.tab) {
+            setWorkbenchTab(options.tab, { syncButtons: false });
+          } else if (!wasOpen) {
+            setWorkbenchTab('all', { syncButtons: false });
+          }
+          setWorkbenchDetent(options.detent || state.workbenchDetent || 'half');
           dom.sidebar?.classList.add('show');
           dom.sidebarOverlay?.classList.add('show');
           document.body.classList.add('sidebar-modal-open');
           updateSidebarPanelButton();
           if (state.selectedCardId) {
             scrollSidebarToOperation(state.sidebarActiveOperation || 'merge');
+            scrollSelectedCardAboveSheet();
           }
           if (!wasOpen) {
             document.getElementById('sidebarCloseBtn')?.focus({ preventScroll: true });
@@ -451,6 +565,7 @@ function handleSidebarFocusChange(event) {
   if (dom.sidebar.contains(target)
     || dom.sidebarPanelBtn?.contains(target)
     || dom.sidebarToggle?.contains(target)
+    || dom.bottomDock?.contains(target)
     || orgDialog?.contains(target)) return;
   // The toolbar remains available: moving focus back to search dismisses the floating window.
   closeSidebar({ restoreFocus: false });
@@ -502,38 +617,7 @@ function updateMainPaddingTop() {
 function applyMainPaddingTop() {
   const topbarHeight = dom.topbar ? (dom.topbar.offsetHeight || 64) : 64;
   syncActualTopbarHeight();
-
-  if (document.body.classList.contains('filters-collapsed') || isCompactLayout()) {
-    document.documentElement.style.setProperty('--main-padding-top', `${topbarHeight + 20}px`);
-    return;
-  }
-
-  let totalHeight = topbarHeight;
-
-  // 所有显示且未折叠的工具栏
-  document.querySelectorAll('.pill-section').forEach((section) => {
-    if (section.classList.contains('component-hidden')) return;
-
-    const content = section.querySelector('.pill-section__content');
-    if (content && !content.classList.contains('collapsed')) {
-      totalHeight += section.offsetHeight || 0;
-    } else if (!content) {
-      // 没有内容包装器的，直接计算整个 section
-      totalHeight += section.offsetHeight || 0;
-    } else {
-      // 折叠状态，只计算 header 高度
-      const header = section.querySelector('.pill-section__header');
-      if (header) {
-        totalHeight += header.offsetHeight || 0;
-      }
-    }
-  });
-
-  // 添加缓冲空间
-  totalHeight += 20;
-
-  // 更新 CSS 变量
-  document.documentElement.style.setProperty('--main-padding-top', `${totalHeight}px`);
+  document.documentElement.style.setProperty('--main-padding-top', `${topbarHeight + 16}px`);
 }
 
 function readToolbarStates() {
@@ -656,13 +740,15 @@ function applyFilterPanelState(collapsed, options = {}) {
   isFilterPanelCollapsed = collapsed;
   document.body.classList.toggle('filters-collapsed', collapsed);
   const compact = isCompactLayout();
-  document.body.classList.toggle('filters-overlay', !collapsed && compact);
+  document.body.classList.toggle('filters-overlay', !collapsed);
   if (dom.filtersPanel) {
     dom.filtersPanel.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
-    dom.filtersPanel.dataset.layout = compact ? 'compact' : 'wide';
+    if (dom.filtersPanel.dataset) {
+      dom.filtersPanel.dataset.layout = compact ? 'compact' : 'wide';
+    }
   }
   if (dom.filtersBackdrop) {
-    dom.filtersBackdrop.setAttribute('aria-hidden', collapsed || !compact ? 'true' : 'false');
+    dom.filtersBackdrop.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
   }
   if (dom.toggleFiltersBtn) {
     dom.toggleFiltersBtn.setAttribute('aria-expanded', (!collapsed).toString());

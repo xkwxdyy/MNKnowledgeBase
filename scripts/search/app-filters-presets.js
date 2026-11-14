@@ -22,15 +22,43 @@ function loadSearchSources() {
   }
 }
 
+function computeSearchSourceTotals() {
+  const cards = Array.isArray(state.cards) ? state.cards : null;
+  if (!cards || cards.length === 0 || cards.length > 6000) return null;
+  const counts = {
+    main: 0,
+    intermediate: 0,
+    'literature-classification': 0,
+    'history-card': 0,
+    all: cards.length,
+  };
+  for (let i = 0; i < cards.length; i += 1) {
+    const card = cards[i];
+    if (!card) continue;
+    if (Array.isArray(card.indexSources) && card.indexSources.length > 0) {
+      for (let j = 0; j < card.indexSources.length; j += 1) {
+        const src = card.indexSources[j] || 'main';
+        if (Object.prototype.hasOwnProperty.call(counts, src)) counts[src] += 1;
+      }
+    } else {
+      const src = card.indexSource || 'main';
+      if (Object.prototype.hasOwnProperty.call(counts, src)) counts[src] += 1;
+    }
+  }
+  return counts;
+}
+
 function renderSearchSourceBar() {
   const container = document.getElementById('searchSourceBar');
   if (!container) return;
   container.hidden = !!(state.localSearchRootId || state.locateOnlyId);
   const selected = state.searchSources || ['main'];
+  const counts = computeSearchSourceTotals();
   container.querySelectorAll('[data-search-source]').forEach(button => {
     const key = button.dataset.searchSource;
     const active = selected.includes(key) || (key !== 'all' && selected.includes('all'));
     button.setAttribute('aria-pressed', String(active));
+    button.setAttribute('data-source-count', counts ? String(counts[key] ?? 0) : '');
     button.classList.toggle('active', active);
   });
 }

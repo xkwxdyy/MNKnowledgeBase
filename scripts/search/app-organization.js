@@ -172,7 +172,11 @@
       item.classList.toggle('is-selected', Boolean(state.selectedCardId && String(state.selectedCardId) === String(card.id)));
       const badge = el('span', labels[relationKey] || labels.uncertain, 'organization-relation');
       badge.dataset.relation = relationKey;
-      item.append(badge, el('strong', card.title || '无标题'), el('small', row.reason));
+      const parsedCard = typeof window.parseCardDisplay === 'function' ? window.parseCardDisplay(card) : null;
+      const displayTitle = parsedCard?.primaryTitle || card.title || '无标题';
+      item.title = card.title || '无标题';
+      item.setAttribute('aria-label', (labels[relationKey] || labels.uncertain) + '：' + (card.title || '无标题'));
+      item.append(badge, el('strong', displayTitle), el('small', row.reason));
       list.append(item);
     });
   }
@@ -287,7 +291,9 @@
     const execute = button('确认执行', async () => {
       if (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending()) throw new Error('已有卡片修改请求尚未完成，请先核对执行结果');
       window.__MNKBOrganizationMutationPending = true;
-      busy = true; execute.disabled = true; back.disabled = true; updateSelection();
+      busy = true; execute.disabled = true; back.disabled = true;
+      $('organizationDialog')?.setAttribute('closedby', 'none');
+      updateSelection();
       try {
         const done = await request('organizationExecute', { ...base(), targetId: active.model.targetId,
           previewToken: active.previewToken, executionId: active.executionId });
@@ -308,7 +314,11 @@
         footer.replaceChildren(button('关闭预览', cancel));
         status.textContent = error.message;
       }
-      finally { busy = false; updateSelection(); }
+      finally {
+        busy = false;
+        $('organizationDialog')?.setAttribute('closedby', 'any');
+        updateSelection();
+      }
     });
     execute.classList.add('primary');
     footer.append(back, execute);
@@ -343,7 +353,27 @@
       : dom.aiCardSearchRefreshModelsBtn;
     target?.focus?.({ preventScroll: true });
   });
-  $('organizationDialog').addEventListener('cancel', event => { event.preventDefault(); if (!busy) cancel(); });
+  const orgDialog = $('organizationDialog');
+  orgDialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) cancel(); });
+  orgDialog.addEventListener('close', () => { if (editor && !busy) cancel(); });
+  if (typeof HTMLDialogElement === 'undefined' || !('closedBy' in HTMLDialogElement.prototype)) {
+    const outsideDialog = (e, d) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    orgDialog.addEventListener('pointerdown', e => {
+      pressedOutside = orgDialog.open && orgDialog.getAttribute('closedby') === 'any' && outsideDialog(e, orgDialog);
+    });
+    orgDialog.addEventListener('pointerup', e => {
+      if (pressedOutside && !busy && orgDialog.open && orgDialog.getAttribute('closedby') === 'any' && outsideDialog(e, orgDialog)) {
+        pressedOutside = false;
+        cancel();
+      } else {
+        pressedOutside = false;
+      }
+    });
+  }
   const custom = $('organizationCustom');
   document.querySelectorAll('[data-operation-group="merge"], [data-operation-group="move"], [data-operation-group="template"]').forEach(group => custom.append(group));
   custom.querySelectorAll('.sidebar-merge-card-desc').forEach(node => { node.textContent = '本次自定义；切换目标后恢复默认设置。'; });

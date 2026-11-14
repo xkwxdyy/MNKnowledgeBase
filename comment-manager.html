@@ -76,6 +76,7 @@
     <div class="main-content" role="main" aria-label="卡片评论">
       <header class="topbar">
         <div class="topbar-leading">
+          <button type="button" class="icon-btn outline-expand-btn" id="outlineExpandBtn" aria-label="展开结构侧栏" title="展开结构侧栏" data-icon="sidebarLeft" data-icon-size="18" hidden></button>
           <div class="note-title" id="noteTitle">加载中…</div>
           <button type="button" class="topbar-field-chip" id="currentFieldChip" aria-label="当前所在字段，点击打开字段导航" title="当前所在字段 · 点击打开字段导航" hidden>
             <span class="topbar-field-name" id="topbarCurrentField">摘录</span>
@@ -85,12 +86,30 @@
         </div>
         <div class="topbar-actions">
           <button type="button" class="icon-btn" id="searchToggleBtn" aria-label="搜索评论" title="搜索评论（⌘F / Ctrl+F）" aria-expanded="false" data-icon="search"></button>
-          <button type="button" class="icon-btn" data-compact-panel="fields" aria-controls="organizeToolsPanel" aria-expanded="false" aria-label="字段导航" title="字段导航" data-icon="field"></button>
+          <button type="button" class="icon-btn topbar-fields-btn" data-compact-panel="fields" aria-controls="organizeToolsPanel" aria-expanded="false" aria-label="字段导航" title="字段导航" data-icon="field"></button>
           <button type="button" class="icon-btn status-refresh-btn" id="refreshCurrentNoteBtn" aria-label="同步当前卡片" title="同步当前卡片" data-icon="refresh"></button>
           <button type="button" class="icon-btn" data-compact-panel="selection" aria-controls="selectionToolsPanel" aria-expanded="false" aria-label="选择与批量操作" title="选择与批量操作" data-icon="more"></button>
           <button type="button" class="icon-btn close-btn" id="closeBtn" aria-label="关闭评论管理器" title="关闭" data-icon="close"></button>
         </div>
       </header>
+      <div class="workbench-strip" id="workbenchStrip" role="toolbar" aria-label="评论类型筛选与快速选择">
+        <div class="strip-filter-group" id="typeFilterPills" role="group" aria-label="按评论类型筛选">
+          <button type="button" class="strip-pill active" data-type-filter="all" aria-pressed="true">全部</button>
+          <button type="button" class="strip-pill" data-type-filter="text" aria-pressed="false">文本</button>
+          <button type="button" class="strip-pill" data-type-filter="link" aria-pressed="false">链接</button>
+          <button type="button" class="strip-pill" data-type-filter="image" aria-pressed="false">图片／手写</button>
+          <button type="button" class="strip-pill" data-type-filter="html" aria-pressed="false">字段</button>
+        </div>
+        <span class="strip-divider" aria-hidden="true"></span>
+        <div class="strip-quick-group" role="group" aria-label="快速选择">
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="all" title="全选当前可见评论">全选</button>
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="range" aria-pressed="false" title="点选首尾两条评论，自动全选区间">区间</button>
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="autoNew" title="自动识别并选中最近新增评论">新内容</button>
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="last1" title="选中最后 1 条评论">末1条</button>
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="last2" title="选中最后 2 条评论">末2条</button>
+          <button type="button" class="strip-pill strip-quick-pill" data-quick-select="invert" title="反向选择">反选</button>
+        </div>
+      </div>
       <search class="comment-search" id="commentSearchBar" hidden>
         <input id="commentSearch" type="search" aria-label="搜索评论正文" placeholder="搜索评论…（Esc 清空/收起）">
         <span class="comment-search-count" id="commentSearchCount" aria-live="polite"></span>
@@ -110,12 +129,21 @@
         </div>
       </div>
 
-    <!-- 评论列表 -->
+    <!-- 评论列表与宽屏结构侧栏 -->
     <div class="comments-section">
-      <div class="comments-list" id="commentsList">
-        <!-- 评论卡片将在这里渲染 -->
-        <div class="empty-state loading-state">
-                    <div>正在读取当前卡片…</div>
+      <aside class="outline-rail" id="outlineRail" aria-label="字段与证明结构">
+        <div class="outline-rail-head">
+          <span class="outline-rail-title">字段与结构</span>
+          <button type="button" class="icon-btn outline-collapse-btn" id="outlineCollapseBtn" aria-label="收起结构侧栏" title="收起结构侧栏" data-icon="sidebarLeft" data-icon-size="16"></button>
+        </div>
+        <div class="outline-rail-list" id="outlineRailList"></div>
+      </aside>
+      <div class="comments-stream">
+        <div class="comments-list" id="commentsList">
+          <!-- 评论卡片将在这里渲染 -->
+          <div class="empty-state loading-state">
+                      <div>正在读取当前卡片…</div>
+          </div>
         </div>
       </div>
     </div>
@@ -134,13 +162,26 @@
         <button type="button" class="icon-btn tray-clear-btn" id="trayClearBtn" aria-label="清空选择" title="清空选择（Esc）" data-icon="close"></button>
         </div>
         <div class="main-actions">
-          <button type="button" class="icon-btn bar-btn" id="moveUpBtn" aria-label="上移一位" title="上移一位（Alt＋↑；Alt＋Shift＋↑ 上移 5 位）" data-icon="up"><span class="bar-label">上移</span></button>
-          <button type="button" class="icon-btn bar-btn" id="moveDownBtn" aria-label="下移一位" title="下移一位（Alt＋↓；Alt＋Shift＋↓ 下移 5 位）" data-icon="down"><span class="bar-label">下移</span></button>
+          <button type="button" class="icon-btn bar-btn" id="moveUpBtn" aria-label="上移一位" title="上移一位（Alt＋↑；Alt＋Shift＋↑ 上移 5 位）" data-icon="up" hidden><span class="bar-label">上移</span></button>
+          <button type="button" class="icon-btn bar-btn" id="moveDownBtn" aria-label="下移一位" title="下移一位（Alt＋↓；Alt＋Shift＋↓ 下移 5 位）" data-icon="down" hidden><span class="bar-label">下移</span></button>
           <button type="button" class="icon-btn bar-btn bar-btn-primary" id="moveFieldBtn" data-compact-panel="organize" aria-controls="organizeToolsPanel" aria-expanded="false" aria-label="移动到字段或位置" title="移动到某个字段的顶部或底部" data-icon="fieldIn"><span class="bar-label">移动到</span></button>
           <button type="button" class="icon-btn bar-btn" id="moveBtn" aria-label="在列表中点选位置" title="在列表中显示「放到这里」，点选插入位置" data-icon="move"><span class="bar-label">点选位置</span></button>
           <span class="footer-divider" aria-hidden="true"></span>
           <button type="button" class="icon-btn bar-btn" id="extractBtn" aria-label="提取" title="提取为新卡片" data-icon="extract" disabled><span class="bar-label">提取</span></button>
-          <button type="button" class="icon-btn bar-btn danger" id="deleteBtn" aria-label="删除" title="单击：删除评论及链接目标中的反向链接；长按：只删除评论" data-icon="trash" disabled><span class="bar-label">删除</span></button>
+          <div class="delete-action-wrap">
+            <button type="button" class="icon-btn bar-btn danger" id="deleteBtn" aria-label="删除" aria-haspopup="dialog" aria-expanded="false" title="选择移除或双向删除方式" data-icon="trash" disabled><span class="bar-label">删除</span></button>
+            <div class="delete-confirm-popover" id="deleteConfirmPopover" role="dialog" aria-label="选择删除方式" hidden>
+              <div class="delete-popover-title" id="deletePopoverTitle">移除已选评论</div>
+              <button type="button" class="delete-option-btn is-safe-default" id="deleteNormalOptionBtn">
+                <span class="delete-option-main">仅从当前卡片移除</span>
+                <span class="delete-option-sub">安全默认 · 不改动其他卡片中的反向链接</span>
+              </button>
+              <button type="button" class="delete-option-btn is-danger" id="deleteBidirectionalOptionBtn">
+                <span class="delete-option-main">双向删除（同步清理回链）</span>
+                <span class="delete-option-sub" id="deleteBidirectionalHint">同步删除目标卡片中的反向链接</span>
+              </button>
+            </div>
+          </div>
           <button type="button" class="icon-btn bar-btn" id="cancelMoveBtn" aria-label="取消移动" title="取消移动（Esc）" data-icon="close" style="display:none"><span class="bar-label">取消移动</span></button>
         </div>
       </footer>

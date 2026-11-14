@@ -461,14 +461,14 @@ async function run() {
   assert.strictEqual(documentImageCalls, 0, 'strict manual policy must not replace card input with a document screenshot');
   assert.deepStrictEqual(clipboardRuntime.copied, ['剪贴板结果'], 'clipboard action must keep its output semantics');
   assert.deepStrictEqual(
-    clipboardRuntime.hudEvents.slice(-3),
-    ['wait:OCR By Doc2X', 'stop', 'show:✅ 已复制到剪贴板\n\n剪贴板结果'],
-    'clipboard OCR must fully dismiss the progress HUD before showing its success HUD',
+    clipboardRuntime.hudEvents,
+    ['wait:OCR By Doc2X', 'stop'],
+    'clipboard OCR must dismiss provider progress without adding a success HUD',
   );
   assert.deepStrictEqual(
-    clipboardRuntime.hudCalls.at(-1),
-    { message: '✅ 已复制到剪贴板\n\n剪贴板结果', duration: 1 },
-    'clipboard OCR HUD must dismiss after one second',
+    clipboardRuntime.hudCalls,
+    [],
+    'successful clipboard OCR must remain silent',
   );
 
   let failedOCRCalls = 0;

@@ -38,6 +38,8 @@
       convert: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
       extract: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
       trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+      zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5M10.5 8v5M8 10.5h5"/>',
+      sidebarLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     };
 
     function uiIcon(name, size = 18) {
@@ -140,7 +142,7 @@
       return `
         <div class="comment-content">
           <div class="comment-preview">
-            <img src="${imageSrc}" class="thumbnail${extraClassName}" alt="${safeAlt}" data-media-kind="image" data-media-index="0" tabindex="0" role="button" ${COMMENT_MEDIA_ERROR_ATTR}="${safeErrorText}">
+            <img src="${imageSrc}" class="thumbnail${extraClassName}" alt="${safeAlt}" data-media-kind="image" data-media-index="0" ${COMMENT_MEDIA_ERROR_ATTR}="${safeErrorText}">
           </div>
         </div>
       `;
@@ -271,7 +273,7 @@
       const extraClassName = extraClass ? ` ${extraClass}` : '';
       const images = sources.map((media, mediaIndex) => {
         const mediaAlt = media.kind === 'drawing' ? `${alt}手写预览` : alt;
-        return `<img src="${media.src}" class="thumbnail media-preview-${media.kind}${extraClassName}" alt="${escapeHtml(mediaAlt)}" data-media-kind="${media.kind}" data-media-index="${mediaIndex}" tabindex="0" role="button" title="点击放大检视" ${COMMENT_MEDIA_ERROR_ATTR}="${safeErrorText}" loading="lazy">`;
+        return `<img src="${media.src}" class="thumbnail media-preview-${media.kind}${extraClassName}" alt="${escapeHtml(mediaAlt)}" data-media-kind="${media.kind}" data-media-index="${mediaIndex}" ${COMMENT_MEDIA_ERROR_ATTR}="${safeErrorText}" loading="lazy">`;
       }).join('');
       const restrictedStatus = comment && comment.drawingPreviewOnly && sources.some((media) => media.kind === 'drawing')
         ? '<div class="media-warning" role="status">' + ((comment.drawingPreviewDiagnostics || []).some(item => item.code === 'legacy-preview') ? '兼容显示；笔色和笔触样式可能与原始手写不同。' : '绘图格式尚未完全支持，仅供近似预览。') + '</div>'

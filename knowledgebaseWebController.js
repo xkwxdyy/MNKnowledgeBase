@@ -3880,20 +3880,41 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         try {
           const moveNoteId = getNoteIdFromParams(config.params)
           const moveIndexArr = normalizeIndexArray(config.params.indexArr)
+          const moveStepDirection = config.params
+            && (config.params.stepDirection === "up" || config.params.stepDirection === "down")
+            ? config.params.stepDirection
+            : ""
+          const moveSteps = Math.max(1, parseInt(config.params && config.params.steps, 10) || 1)
+          const movePreferredIndex = config.params && config.params.preferredOriginalIndex !== undefined
+            ? parseInt(config.params.preferredOriginalIndex, 10)
+            : NaN
           const moveTargetIndex = parseInt(config.params.targetIndex)
 
           KnowledgeBaseUtils.log("解析后参数", "executeAction", {
             moveNoteId,
             moveIndexArr,
-            moveTargetIndex
+            moveTargetIndex,
+            moveStepDirection,
+            moveSteps
           })
 
-          if (!moveNoteId || moveIndexArr.length === 0 || isNaN(moveTargetIndex)) {
+          if (!moveNoteId || moveIndexArr.length === 0 || (!moveStepDirection && isNaN(moveTargetIndex))) {
             MNUtil.showHUD("移动失败：参数缺失或格式错误")
             break
           }
 
-          commentMoveResult = await this.moveComments(moveNoteId, moveIndexArr, moveTargetIndex)
+          commentMoveResult = await this.moveComments(
+            moveNoteId,
+            moveIndexArr,
+            moveTargetIndex,
+            moveStepDirection
+              ? {
+                  stepDirection: moveStepDirection,
+                  steps: moveSteps,
+                  preferredOriginalIndex: Number.isNaN(movePreferredIndex) ? undefined : movePreferredIndex
+                }
+              : undefined
+          )
           success = true
         } catch (error) {
           KnowledgeBaseUtils.log("moveComments 失败: " + error.message, "executeAction")
@@ -6469,33 +6490,81 @@ knowledgebaseWebController.prototype.moveCommentsToField = async function(noteId
   return await this.moveComments(noteId, indexArr, target)
 }
 
-knowledgebaseWebController.prototype.moveComments = async function(noteId, indexArr, targetIndex) {
+knowledgebaseWebController.prototype.moveComments = async function(noteId, indexArr, targetIndex, options) {
   const note = MNNote.new(noteId)
   if (!note) throw new Error('目标卡片不存在')
   const before = Array.from(note.comments || [])
-  const plan = KnowledgeBaseCommentMove.plan(before.length, indexArr, targetIndex)
+  const stepDirection = options && (options.stepDirection === 'up' || options.stepDirection === 'down')
+    ? options.stepDirection
+    : ''
+  const plan = stepDirection
+    ? KnowledgeBaseCommentMove.planStep(before.length, indexArr, stepDirection, options.steps || 1)
+    : KnowledgeBaseCommentMove.plan(before.length, indexArr, targetIndex)
   const expected = plan.order.map(index => KnowledgeBaseCommentMove.signature(before[index]))
   const fieldsBefore = (KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr || []).slice().sort((a,b) => a.index-b.index)
-  const destinationField = fieldsBefore.filter(f => f.index < targetIndex).pop()
   const manualBelongingIds = []
-  if (KnowledgeBaseTemplate.getNoteType(note) === '归类' && destinationField &&
-      KnowledgeBaseTemplate.normalizeFieldName(destinationField.text || '') === '所属') {
-    const comments = KnowledgeBaseTemplate.getSafeComments(note, true)
-    for (const index of plan.selected) {
-      const info = KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(comments[index])
-      const parent = info && MNNote.new(info.noteId, false)
-      const record = parent && KnowledgeBaseTemplate.readClassificationBelongingRecord(parent, note)
-      if (record && record.auto && !record.manual) manualBelongingIds.push(info.noteId)
+  let proofCommentOriginalIndices = []
+  if (stepDirection) {
+    const fieldByOrigIndex = new Map(fieldsBefore.map(f => [f.index, f]))
+    const selectedOrigSet = new Set(plan.selected)
+    const isClassificationNote = KnowledgeBaseTemplate.getNoteType(note) === '归类'
+    const safeComments = isClassificationNote ? KnowledgeBaseTemplate.getSafeComments(note, true) : null
+    const seenBelongingIds = new Set()
+    let activeField = null
+    for (let pos = 0; pos < plan.order.length; pos += 1) {
+      const origIndex = plan.order[pos]
+      if (fieldByOrigIndex.has(origIndex)) {
+        activeField = fieldByOrigIndex.get(origIndex)
+        continue
+      }
+      if (!selectedOrigSet.has(origIndex)) continue
+      const normalizedField = activeField
+        ? KnowledgeBaseTemplate.normalizeFieldName(activeField.text || '')
+        : ''
+      if (isClassificationNote && normalizedField === '所属' && safeComments) {
+        const info = KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(safeComments[origIndex])
+        const parent = info && MNNote.new(info.noteId, false)
+        const record = parent && KnowledgeBaseTemplate.readClassificationBelongingRecord(parent, note)
+        if (record && record.auto && !record.manual && !seenBelongingIds.has(info.noteId)) {
+          seenBelongingIds.add(info.noteId)
+          manualBelongingIds.push(info.noteId)
+        }
+      }
+      if (['证明', '反例', '原理'].includes(normalizedField)) {
+        proofCommentOriginalIndices.push(origIndex)
+      }
+    }
+  } else {
+    const destinationField = fieldsBefore.filter(f => f.index < targetIndex).pop()
+    if (KnowledgeBaseTemplate.getNoteType(note) === '归类' && destinationField &&
+        KnowledgeBaseTemplate.normalizeFieldName(destinationField.text || '') === '所属') {
+      const comments = KnowledgeBaseTemplate.getSafeComments(note, true)
+      for (const index of plan.selected) {
+        const info = KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(comments[index])
+        const parent = info && MNNote.new(info.noteId, false)
+        const record = parent && KnowledgeBaseTemplate.readClassificationBelongingRecord(parent, note)
+        if (record && record.auto && !record.manual) manualBelongingIds.push(info.noteId)
+      }
+    }
+    const targetField = fieldsBefore.filter(f => f.index < targetIndex).pop()
+    if (targetField && ['证明', '反例', '原理'].includes(KnowledgeBaseTemplate.normalizeFieldName(targetField.text || ''))) {
+      proofCommentOriginalIndices = plan.selected
     }
   }
   if (plan.changed || manualBelongingIds.length) {
-    const targetField = fieldsBefore.filter(f => f.index < targetIndex).pop()
-    const isProof = targetField && ['证明', '反例', '原理'].includes(KnowledgeBaseTemplate.normalizeFieldName(targetField.text || ''))
-    const links = isProof ? (KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, plan.selected) || []) : []
+    const links = proofCommentOriginalIndices.length
+      ? (KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, proofCommentOriginalIndices) || [])
+      : []
     let completed = false, mutationError = null
     MNUtil.undoGrouping(() => {
       try {
-        note.moveCommentsByIndexArr(plan.selected, targetIndex)
+        if (stepDirection) {
+          for (const op of plan.operations) {
+            note.moveCommentsByIndexArr(op.indices, op.targetIndex)
+          }
+        } else {
+          note.moveCommentsByIndexArr(plan.selected, targetIndex)
+        }
         const actual = Array.from(note.comments || []).map(KnowledgeBaseCommentMove.signature)
         if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('未能确认评论移动结果，请刷新后检查')
         if (links.length) KnowledgeBaseTemplate.processExtractedMarginNoteLinks(note, links, {strict: true})
@@ -6510,8 +6579,17 @@ knowledgebaseWebController.prototype.moveComments = async function(noteId, index
     if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('移动后评论内容发生变化，请刷新后检查')
   }
   await this.loadCommentData(noteId)
-  return {noteId, order: plan.order, selectedIndices: plan.selectedIndices, preferredCommentIndex: plan.selectedIndices[0],
-    currentRevision: this.getCommentDataRevision(note), changed: plan.changed}
+  const preferredPos = options && Number.isInteger(options.preferredOriginalIndex)
+    ? plan.order.indexOf(options.preferredOriginalIndex)
+    : -1
+  return {
+    noteId,
+    order: plan.order,
+    selectedIndices: plan.selectedIndices,
+    preferredCommentIndex: preferredPos >= 0 ? preferredPos : plan.selectedIndices[0],
+    currentRevision: this.getCommentDataRevision(note),
+    changed: plan.changed
+  }
 }
 
 /**

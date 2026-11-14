@@ -349,6 +349,7 @@ function executeSearchHistoryItem(type, entry) {
     if (dom.searchInput) {
       dom.searchInput.value = entry.query;
       state.userInput = entry.query;
+      if (typeof syncClearSearchInputButton === 'function') syncClearSearchInputButton();
     }
     hideSearchHistoryDropdown();
     if (typeof handleAICardSearchClick === 'function') {
@@ -360,6 +361,7 @@ function executeSearchHistoryItem(type, entry) {
   // 普通搜索（含局部搜索）
   if (dom.searchInput) {
     dom.searchInput.value = entry.query;
+    if (typeof syncClearSearchInputButton === 'function') syncClearSearchInputButton();
   }
   state.userInput = entry.query;
   hideSearchHistoryDropdown();
@@ -470,6 +472,7 @@ function handleSearchHistoryOutsideClick(event) {
   if (!target) return;
   if (dom.searchHistoryDropdown.contains(target)) return;
   if (dom.searchInput && dom.searchInput.contains(target)) return;
+  if (dom.clearSearchInputBtn && dom.clearSearchInputBtn.contains(target)) return;
   hideSearchHistoryDropdown();
 }
 

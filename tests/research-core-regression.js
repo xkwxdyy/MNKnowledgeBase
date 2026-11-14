@@ -420,6 +420,7 @@ async function tests() {
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
       types: { 归类: { colorIndex: 0 } }, checkExcerptShellLocation() {},
+      withImportedTemplateRepair: () => ({ handled: false }), hasCompleteMakeCardFields: () => false,
       getNoteType: () => '命题', extractNoteLinkUrlsFromField: () => [],
       assertMakeCardTemplateAvailable: () => {},
       getQuickReadingMakeCardPolicy: () => ({ mode: 'rough', noteType: '命题' }),

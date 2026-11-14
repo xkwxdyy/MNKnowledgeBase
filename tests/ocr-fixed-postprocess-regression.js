@@ -28,6 +28,28 @@ const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve()
   assert.equal(normalize('A_{B_{n}} x^{m_{j}}'), 'A_{B_{n}} x^{m_{j}}', 'nested indices must retain grouping');
   assert.equal(normalize('$a_{n}^{2}$\n原文'), '$a_{n}^{2}$ 原文', 'Markdown formula syntax must remain untouched');
   assert.equal(normalize('x2 x_{n'), 'x2 x_{n', 'formatting must never guess scripts or repair an incomplete group');
+  const bareScriptCases = [
+    ['ℤ_p^x ℤ^x_p ℤ_{p}^x ℤ_p^{x}', 'ℤₚˣ ℤˣₚ ℤₚˣ ℤₚˣ'],
+    ['ℝ_n 𝕫_p^2 α_i x^2 a_n+1', 'ℝₙ 𝕫ₚ² αᵢ x² aₙ+1'],
+    ['ℤₚˣ', 'ℤₚˣ'],
+    ['P_inv U_σ^J P_inv^2', 'P_inv U_σᴶ P_inv²'],
+    ['x_i_j x^m^n x_i_{j} x_{i}_j', 'x_i_j x^m^n x_i_{j} x_{i}_j'],
+    ['x_{i_j} x^{m_j} x_n² x_nˣ x_nᶻ x^mn x_α', 'x_{i_j} x^{m_j} x_n² x_nˣ x_nᶻ x^mn x_α'],
+    [String.raw`x_\alpha x^\beta`, String.raw`x_\alpha x^\beta`],
+    [String.raw`x\_p x\^2`, String.raw`x\_p x\^2`],
+    ['$ℤ_p^x$ and ℤ_p^x', '$ℤ_p^x$ and ℤₚˣ'],
+    ['x_{n^2', 'x_{n^2'],
+  ];
+  for (const [input, expected] of bareScriptCases) {
+    assert.equal(normalize(input), expected, 'bare script scope must remain accurate: ' + input);
+    assert.equal(Network.postProcessOCRResult(input, { disableTheoremHeadingCleanup: true }), expected, 'OCR output must use the shared script formatter: ' + input);
+    assert.equal(normalize(expected), expected, 'script formatting must be idempotent: ' + input);
+  }
+  context.KnowledgeBaseConfig.getConfig = () => false;
+  for (const quickReadingPlainText of [false, true]) {
+    assert.equal(Network.postProcessOCRResult('ℤ_p^x', { disableTheoremHeadingCleanup: true, quickReadingPlainText }), 'ℤₚˣ', 'ordinary and quick-reading OCR must format scripts with image correction disabled');
+  }
+  context.KnowledgeBaseConfig.getConfig = key => key === 'ocrFixedPostprocessEnabled';
   const structureCases = [
     ['x_{i_j} x_{ij}', 'x_{i_j} xᵢⱼ'],
     ['V_{B_{r_{K^c}}}', 'V_{B_{r_{K^c}}}'],

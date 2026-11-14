@@ -26,11 +26,20 @@ try {
   window.deliverFixture=()=>Bridge.loadCommentData({noteId:'fixture',noteTitle:'测试：评论整理',revision:'r'+window.fixtureVersion,comments:window.fixtureComments});
   window.finishWrite=params=>{
    if(window.rejectWrite){Bridge.completeAction({requestId:params.requestId,success:false,message:'模拟写入失败'});return;}
-   const plan=KnowledgeBaseCommentMove.plan(window.fixtureComments.length,JSON.parse(params.indexArr),params.targetIndex);
+   const indices=JSON.parse(params.indexArr);
+   const plan=params.stepDirection
+    ? KnowledgeBaseCommentMove.planStep(window.fixtureComments.length,indices,params.stepDirection,params.steps||1)
+    : KnowledgeBaseCommentMove.plan(window.fixtureComments.length,indices,params.targetIndex);
    window.fixtureComments=plan.order.map((i,index)=>({...window.fixtureComments[i],index}));window.fixtureVersion++;
-   window.deliverFixture();Bridge.completeAction({requestId:params.requestId,noteId:'fixture',success:true,order:plan.order,selectedIndices:plan.selectedIndices,preferredCommentIndex:plan.selectedIndices[0],currentRevision:'r'+window.fixtureVersion});
+   const preferred=Number.isInteger(params.preferredOriginalIndex)&&plan.order.indexOf(params.preferredOriginalIndex)>=0
+    ? plan.order.indexOf(params.preferredOriginalIndex)
+    : plan.selectedIndices[0];
+   window.deliverFixture();Bridge.completeAction({requestId:params.requestId,noteId:'fixture',success:true,order:plan.order,selectedIndices:plan.selectedIndices,preferredCommentIndex:preferred,currentRevision:'r'+window.fixtureVersion});
   };
-  postToNative=(action,params)=>{if(action==='moveComments'){window.writes.push(params);if(!window.holdWrite)queueMicrotask(()=>window.finishWrite(params));}};
+  postToNative=(action,params)=>{
+   if(action==='moveComments'){window.writes.push(params);if(!window.holdWrite)queueMicrotask(()=>window.finishWrite(params));}
+   if(action==='deleteComments'||action==='deleteBidirectionalLinks'){window.lastDeleteAction={action,params};Bridge.completeAction({requestId:params.requestId,noteId:'fixture',success:true,currentRevision:'r'+window.fixtureVersion});}
+  };
   window.deliverFixture();
  });
  await page.waitForFunction(()=>!state.isCommentsRendering);assert.deepEqual(errors,[]);
@@ -41,15 +50,32 @@ try {
   assert.equal(r.width,width);assert(r.close<=width);assert(r.bottom<=height,JSON.stringify({width,height,r}));if(height===300)assert(r.height>=160);results.push({size:[width,height],...r});
  }
  await page.setViewportSize({width:1000,height:650});
- await page.locator('.comment-card[data-index="0"] .comment-preview').click();assert.equal(await page.evaluate(()=>state.selectedIndices.size),0);
+ // Dragging to select text inside .comment-preview must NOT toggle card selection.
  const textBox=await page.locator('.comment-card[data-index="0"] .comment-preview').boundingBox();
  await page.mouse.move(textBox.x+3,textBox.y+12);await page.mouse.down();await page.mouse.move(textBox.x+160,textBox.y+12,{steps:8});await page.mouse.up();
  assert(await page.evaluate(()=>getSelection().toString().length>0),JSON.stringify(await page.evaluate(b=>({selection:getSelection().toString(),box:b,html:document.elementFromPoint(b.x+3,b.y+12)?.outerHTML,css:getComputedStyle(document.querySelector('.comment-preview')).userSelect}),textBox)));assert.equal(await page.evaluate(()=>state.selectedIndices.size),0);
  await page.evaluate(()=>{getSelection().removeAllRanges();document.dispatchEvent(new Event('contextmenu',{bubbles:true}));});
- await page.locator('.comment-card[data-index="1"] .comment-checkbox').check();
- await page.locator('.comment-card[data-index="3"] .comment-checkbox').click({modifiers:['Shift']});assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
- await page.locator('#moveDownBtn').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[2,3,4]);
- await page.locator('#moveUpBtn').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
+ // Whole-card click on .comment-preview toggles selection and supports Shift-click range.
+ await page.locator('.comment-card[data-index="1"] .comment-preview').click();
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1]);
+ await page.locator('.comment-card[data-index="3"] .comment-preview').click({modifiers:['Shift']});assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
+ // Per-comment quick-move-btn moves contiguous multi-selection simultaneously.
+ await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="down"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[2,3,4]);
+ await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="up"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
+ // Non-contiguous multi-selection [0, 3] moves simultaneously via per-comment quick-move-btn!
+ await page.evaluate(()=>{replaceSelection([0,3]);updateUI();});
+ const nonContigTexts=await page.evaluate(()=>[0,3].map(i=>window.fixtureComments[i].text));
+ await page.locator('.comment-card[data-index="3"] .quick-move-btn[data-direction="down"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,4]);
+ assert.deepEqual(await page.evaluate(()=>[1,4].map(i=>window.fixtureComments[i].text)),nonContigTexts);
+ await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="up"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[0,3]);
+ // Explicit upward delete confirmation popover replaces hidden tap-vs-long-press trap.
+ await page.locator('#deleteBtn').click();
+ assert.equal(await page.locator('#deleteConfirmPopover').isVisible(),true);
+ await page.locator('#deleteNormalOptionBtn').click();
+ assert.equal(await page.evaluate(()=>window.lastDeleteAction?.action),'deleteComments');
+ await page.evaluate(()=>{replaceSelection([1,2,3]);updateUI();});
  await page.locator('#searchToggleBtn').click();await page.locator('#commentSearch').fill('评论 30');await page.waitForFunction(()=>document.querySelectorAll('.comment-card:not([hidden])').length===1);
  assert.equal(await page.locator('.comment-card:not([hidden])').getAttribute('data-index'),'30');assert.match(await page.locator('#hiddenSelectedCount').textContent(),/3 隐藏/);
  await page.evaluate(()=>selectAll());assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[30]);
@@ -63,7 +89,7 @@ try {
  const count=await page.evaluate(()=>window.writes.length);
  await page.locator('.comment-card[data-index="0"] .comment-drag-handle').focus();await page.keyboard.press('Space');await page.keyboard.press('End');await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>window.writes.length),count);
  await page.keyboard.press('Space');await page.evaluate(()=>{window.fixtureVersion++;window.deliverFixture();});assert.equal(await page.locator('.comment-drag-overview').count(),0);assert.equal(await page.evaluate(()=>window.writes.length),count);
- await page.evaluate(()=>{replaceSelection([1,2]);updateUI();window.holdWrite=true;});await page.locator('#moveDownBtn').click();assert.equal(await page.locator('#moveDownBtn').isDisabled(),true);
+ await page.evaluate(()=>{replaceSelection([1,2]);updateUI();window.holdWrite=true;});await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="down"]').click();assert.equal(await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="down"]').isDisabled(),true);
  await page.evaluate(()=>moveSelectionBySteps('down'));assert.equal(await page.evaluate(()=>window.writes.length),count+1);
  await page.evaluate(()=>{window.rejectWrite=true;window.finishWrite(window.writes.at(-1));window.holdWrite=false;window.rejectWrite=false;});assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2]);
  console.log('base interaction checks passed');
@@ -157,17 +183,23 @@ try {
  await media.waitForFunction(()=>{const img=document.querySelector('.comment-card[data-index="3"] img');return img.complete&&img.naturalWidth>0&&img.naturalHeight>0;});
  await media.screenshot({path:path.join(out,'handwriting-synthetic.png')});
  await media.locator('.comment-card[data-index="4"] summary').click();
- const edit=media.locator('.comment-card[data-index="4"] .link-edit-btn[data-link-index="1"]');
  await media.waitForFunction(()=>document.querySelector('.comment-card[data-index="4"] .comment-row-actions').style.position==='fixed');
  const panelRect=await media.locator('.comment-card[data-index="4"] .comment-row-actions').boundingBox();assert(panelRect.y>=0&&panelRect.y+panelRect.height<=400,JSON.stringify(panelRect));
- assert.match(await edit.textContent(),/乙/);await edit.click();assert.equal(await media.locator('#editDisplayText').inputValue(),'乙');
+ await media.keyboard.press('Escape');
+ const edit=media.locator('.comment-card[data-index="4"] .link-subitem[data-link-index="1"] .link-edit-btn');
+ await edit.click();assert.equal(await media.locator('#editDisplayText').inputValue(),'乙');
  await media.setViewportSize({width:600,height:200});
  await media.waitForFunction(()=>parseFloat(document.documentElement.style.getPropertyValue('--comment-viewport-height'))===200);
  for(const id of ['editLinkConfirmBtn','editLinkCancelBtn']) {const r=await media.locator('#'+id).boundingBox();assert(r.y>=0&&r.y+r.height<=200);}
  await media.locator('#editLinkCancelBtn').click();await media.setViewportSize({width:390,height:400});
- // Media lightbox, direct link-subitem portal clicks, contextual smart actions, and 1-click field-count selection.
+ // Clicking .thumbnail toggles card selection (does NOT open lightbox); .media-open-preview-btn inside row menu opens lightbox.
  await media.evaluate(()=>{window.locatedActions=[];sendURLToNative=(action,params)=>{window.locatedActions.push([action,params.noteId]);};});
  await media.locator('.comment-card[data-index="3"] .thumbnail').click();
+ assert.equal(await media.locator('#mediaPreviewModal.show').count(),0);
+ assert.deepEqual(await media.evaluate(()=>[...state.selectedIndices]),[3]);
+ await media.evaluate(()=>{clearSelection();});
+ await media.locator('.comment-card[data-index="3"] summary').click();
+ await media.locator('.comment-card[data-index="3"] .media-open-preview-btn').click();
  assert.equal(await media.locator('#mediaPreviewModal.show').count(),1);
  assert.equal(await media.locator('#mediaPreviewProofBtn').isVisible(),true);
  await media.setViewportSize({width:600,height:200});

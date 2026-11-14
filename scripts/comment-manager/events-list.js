@@ -382,7 +382,11 @@ function getLongPressDelay(event, baseMs) {
         const direction = button.dataset.direction === 'up' ? 'up' : 'down';
         quickMoveLongPressState.consumeClick = true;
         if (!Number.isNaN(commentIndex)) {
-          quickMoveSingleCommentToEdge(commentIndex, direction);
+          if (typeof triggerRowQuickMoveToEdge === 'function') {
+            triggerRowQuickMoveToEdge(commentIndex, direction);
+          } else {
+            quickMoveSingleCommentToEdge(commentIndex, direction);
+          }
         }
         scheduleQuickMoveConsumeReset();
         resetQuickMoveLongPress({ keepConsumeClick: true });
@@ -419,7 +423,11 @@ function getLongPressDelay(event, baseMs) {
         quickMoveLongPressState.consumeClick = true;
         scheduleQuickMoveConsumeReset();
         if (!Number.isNaN(commentIndex)) {
-          quickMoveSingleComment(commentIndex, direction);
+          if (typeof triggerRowQuickMove === 'function') {
+            triggerRowQuickMove(commentIndex, direction);
+          } else {
+            quickMoveSingleComment(commentIndex, direction);
+          }
         }
         return;
       }
@@ -742,21 +750,26 @@ function getLongPressDelay(event, baseMs) {
       const field = getFieldByHeaderElement(fieldHeader);
       if (!field) return true;
 
+      clearFieldHeaderClickTimer();
       const isCustomField = (typeof field.index === 'number' && field.index >= 0);
-      if (!isCustomField) {
-        selectFieldComments(field);
+      if (state.selectionMode === 'range' && isCustomField) {
+        stopDelegatedEvent(event);
+        handleRangeSelectField(field);
         return true;
       }
 
-      clearFieldHeaderClickTimer();
-      fieldHeaderClickTimer = setTimeout(() => {
-        fieldHeaderClickTimer = null;
-        if (state.selectionMode === 'range') {
-          handleRangeSelectField(field);
+      stopDelegatedEvent(event);
+      const fieldId = fieldHeader.dataset.fieldId || (field.uid || (typeof getFieldUID === 'function' ? getFieldUID(field) : ''));
+      if (fieldId && state.collapsedFields) {
+        if (state.collapsedFields.has(fieldId)) {
+          state.collapsedFields.delete(fieldId);
         } else {
-          toggleFieldSelection(field);
+          state.collapsedFields.add(fieldId);
         }
-      }, 220);
+        if (typeof applyCommentFilters === 'function') {
+          applyCommentFilters();
+        }
+      }
       return true;
     }
 
@@ -824,7 +837,11 @@ function getLongPressDelay(event, baseMs) {
       const commentIndex = parseInt(quickMoveBtn.dataset.index, 10);
       const direction = quickMoveBtn.dataset.direction === 'up' ? 'up' : 'down';
       if (!Number.isNaN(commentIndex)) {
-        quickMoveSingleComment(commentIndex, direction);
+        if (typeof triggerRowQuickMove === 'function') {
+          triggerRowQuickMove(commentIndex, direction);
+        } else {
+          quickMoveSingleComment(commentIndex, direction);
+        }
       }
       return true;
     }
@@ -1022,14 +1039,47 @@ function getLongPressDelay(event, baseMs) {
       const commentIndex = parseInt(button.dataset.index, 10);
       if (Number.isNaN(commentIndex)) return true;
       const action = button.dataset.rowMove;
-      if (action === 'up' || action === 'down') quickMoveSingleComment(commentIndex, action);
+      if (action === 'up' || action === 'down') {
+        if (typeof triggerRowQuickMove === 'function') triggerRowQuickMove(commentIndex, action);
+        else quickMoveSingleComment(commentIndex, action);
+      }
       else if (action === 'field-top' || action === 'field-bottom') moveSingleCommentToFieldEdge(commentIndex, action === 'field-top' ? 'top' : 'bottom');
       else if (action === 'destination') openMoveDestinationForComment(commentIndex);
       return true;
     }
 
+    function handleMediaOpenPreviewButtonTarget(target, card, event) {
+      const previewBtn = target.closest('.media-open-preview-btn');
+      if (!previewBtn) return false;
+      stopDelegatedEvent(event);
+      closeContainingRowMenu(previewBtn, { focusSummary: false });
+      const commentIndex = parseCommentIndexFromCard(card);
+      if (!Number.isNaN(commentIndex) && typeof openMediaPreviewModal === 'function') {
+        const thumb = card && card.querySelector ? card.querySelector('.thumbnail') : null;
+        openMediaPreviewModal(commentIndex, 0, thumb || previewBtn);
+      }
+      return true;
+    }
+
+    function handleRowDeleteSingleButtonTarget(target, event) {
+      const removeBtn = target.closest('.row-delete-single-btn');
+      if (!removeBtn) return false;
+      stopDelegatedEvent(event);
+      closeContainingRowMenu(removeBtn, { focusSummary: false });
+      const commentIndex = parseInt(removeBtn.dataset.index, 10);
+      if (Number.isNaN(commentIndex)) return true;
+      replaceSelection([commentIndex]);
+      updateUI();
+      if (typeof handleNormalDelete === 'function') {
+        handleNormalDelete();
+      }
+      return true;
+    }
+
     function handleCommentCardActionClick(target, card, event) {
       if (handleRowMoveButtonTarget(target, event)) return true;
+      if (handleMediaOpenPreviewButtonTarget(target, card, event)) return true;
+      if (handleRowDeleteSingleButtonTarget(target, event)) return true;
       if (handleExpandButtonTarget(target, card, event)) return true;
       if (handleMarginNoteLinkTarget(target, event)) return true;
       if (handleLocateButtonTarget(target, event)) return true;
@@ -1037,10 +1087,20 @@ function getLongPressDelay(event, baseMs) {
       if (handleUpdateButtonTarget(target, event)) return true;
       if (handleEditButtonTarget(target, event)) return true;
       if (handleIndexedCommentActionButton(target, '.copy-comment-btn', event, copyCommentText)) return true;
+      if (handleIndexedCommentActionButton(target, '.row-copy-comment-btn', event, copyCommentText)) return true;
       if (handleIndexedCommentActionButton(target, '.pin-comment-btn', event, pinCommentText)) return true;
-      if (handleMediaThumbnailTarget(target, card, event)) return true;
       if (handleLinkPortalTarget(target, card, event)) return true;
       return false;
+    }
+
+    function hasActiveUserTextSelection() {
+      const getter = (typeof window !== 'undefined' && window && typeof window.getSelection === 'function')
+        ? () => window.getSelection()
+        : ((typeof document !== 'undefined' && document && typeof document.getSelection === 'function') ? () => document.getSelection() : null);
+      if (!getter) return false;
+      const selection = getter();
+      if (!selection || selection.isCollapsed === true) return false;
+      return String(selection.toString ? selection.toString() : '').trim().length > 0;
     }
 
     function handleCommentCardSelectionClick(target, card, event) {
@@ -1057,18 +1117,24 @@ function getLongPressDelay(event, baseMs) {
       if (
         state.selectionMode === 'manual'
         && !state.moveMode
-        && target.closest('.comment-header')
-        && !target.closest('button, summary, label, input, a, .comment-row-menu, .comment-order-controls, .comment-select-hit')
+        && !target.closest('button, summary, label, input, a, .mn-link, .external-link, .link-subitem, .link-target, .comment-row-menu, .comment-order-controls, .comment-select-hit, .comment-drag-handle')
       ) {
         if (event && event.shiftKey && state.selectionAnchor != null && typeof getVisibleCommentIndices === 'function') {
           const indices = getVisibleCommentIndices();
           const a = indices.indexOf(state.selectionAnchor);
           const b = indices.indexOf(commentIndex);
           if (a >= 0 && b >= 0) {
+            if (typeof window !== 'undefined' && window && typeof window.getSelection === 'function') {
+              const sel = window.getSelection();
+              if (sel && typeof sel.removeAllRanges === 'function') sel.removeAllRanges();
+            }
             indices.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((i) => state.selectedIndices.add(i));
             updateUI();
             return true;
           }
+        }
+        if (hasActiveUserTextSelection()) {
+          return false;
         }
         toggleSelection(commentIndex);
         state.selectionAnchor = commentIndex;
@@ -1128,12 +1194,6 @@ function getLongPressDelay(event, baseMs) {
 
       const card = target.closest('.comment-card');
       if (!card || !dom.commentsList || !dom.commentsList.contains(card)) return;
-
-      const thumbnail = target.closest('.thumbnail[role="button"]');
-      if (thumbnail) {
-        handleMediaThumbnailTarget(thumbnail, card, event);
-        return;
-      }
 
       const portal = target.closest('.link-subitem[role="button"], .link-target[role="button"]');
       if (portal) {

@@ -11,6 +11,8 @@
 JSB.newAddon = function(mainPath){
   const knowledgeBaseRuntimeOwners = new Set()
   function disconnectKnowledgeBaseScene(owner) {
+    if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(owner)
+    if (owner._mnkbPinnerDeliveries) owner._mnkbPinnerDeliveries.clear()
     knowledgeBaseRuntimeOwners.delete(owner)
     if (typeof MNKnowledgeBaseInstance !== 'undefined' && MNKnowledgeBaseInstance === owner) {
       global.MNKnowledgeBaseInstance = Array.from(knowledgeBaseRuntimeOwners).pop()
@@ -31,7 +33,7 @@ JSB.newAddon = function(mainPath){
     }
     try {
       MNUtil.removeObservers(owner, [
-        'AddonBroadcast', 'MNKBResearchCommand', 'ProcessNewExcerpt',
+        'AddonBroadcast', 'MNKBResearchCommand', 'MNKBChapterPinnerReply', 'ProcessNewExcerpt',
         'UITextViewTextDidBeginEditingNotification', 'UITextViewTextDidEndEditingNotification', 'PopupMenuOnNote',
       ])
     } catch (error) { MNUtil.showHUD(error) }
@@ -58,6 +60,15 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseOrganizationRuntime');
   JSB.require('KnowledgeBaseResearchCore');
   JSB.require('KnowledgeBaseTitleRename');
+  JSB.require('KnowledgeBasePlanCore');
+  JSB.require('KnowledgeBasePlanDigest');
+  JSB.require('KnowledgeBaseNativeReferences');
+  JSB.require('KnowledgeBasePlanRuntime');
+  JSB.require('KnowledgeBasePlanCreate');
+  JSB.require('KnowledgeBasePlanIndexRecovery');
+  JSB.require('KnowledgeBasePlanEntry');
+  JSB.require('KnowledgeBaseScopedPlan');
+  JSB.require('KnowledgeBaseChapterPrep');
   KnowledgeBaseResearchCore.trace('addon.loaded')
   JSB.require('toolbarUsageExport');
   JSB.require('KnowledgeBaseCommentMove');
@@ -228,6 +239,22 @@ JSB.newAddon = function(mainPath){
    * MarginNote 支持多窗口，每个窗口都有独立的插件实例
    */
   {
+    queryCardCommandsForNote: function(noteid) { return KnowledgeBasePlanEntry.commands(self, noteid); },
+    runCardCommandForNote: function(commandID, noteid) {
+      return commandID === 'mnkbOrganizationIdentity'
+        ? KnowledgeBasePlanEntry.runIdentity(self, noteid)
+        : KnowledgeBasePlanEntry.run(self, commandID, noteid);
+    },
+    exportOrganizationSnapshot: async function(button) {
+      try {
+        await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.shareSnapshot(self));
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'exportOrganizationSnapshot'); MNUtil.showHUD(String(error.message || error)); }
+    },
+    importOrganizationPlan: async function(button) {
+      try {
+        await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.importPlan(self));
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'importOrganizationPlan'); MNUtil.showHUD(String(error.message || error)); }
+    },
     /**
      * 窗口初始化方法 - 每当有新窗口打开时调用
      * 
@@ -245,6 +272,7 @@ JSB.newAddon = function(mainPath){
     },
     sceneWillConnect: function() {
       knowledgeBaseRuntimeOwners.add(self)
+      MNUtil.addObserver(self, 'onChapterPinnerReply:', 'MNKBChapterPinnerReply')
       try { KnowledgeBaseTitleRename.connect(self) } catch(error) { KnowledgeBaseTitleRename.fail(self, error) }
       var researchInitStage = 'observer.register'
       KnowledgeBaseResearchCore.trace('scene.connect.started')
@@ -352,6 +380,9 @@ JSB.newAddon = function(mainPath){
      * - 释放一些临时资源
      */
     sceneWillResignActive: function() {
+      if (typeof KnowledgeBasePlanEntry !== 'undefined') {
+        KnowledgeBasePlanEntry.cancelPending(self, { preserveActiveFilePicker: true })
+      }
       KnowledgeBaseTitleRename.clear(self)
       // 示例中为空实现
     },
@@ -380,6 +411,7 @@ JSB.newAddon = function(mainPath){
      * @param {String} notebookid 笔记本的唯一标识符
      */
     notebookWillOpen: function(notebookid) {
+      if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(self)
       KnowledgeBaseTitleRename.clear(self)
       try { KnowledgeBaseResearchCore.getRuntime().connect(self) }
       catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'notebookWillOpen') }
@@ -397,6 +429,7 @@ JSB.newAddon = function(mainPath){
      * @param {String} notebookid 笔记本的唯一标识符
      */
     notebookWillClose: function(notebookid) {
+      if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(self)
       KnowledgeBaseTitleRename.clear(self)
       try {
         self.readingCollectionStopped = true
@@ -549,6 +582,10 @@ JSB.newAddon = function(mainPath){
      * @param {{userInfo:{noteid:String}}} sender
      * @returns
      */
+    onChapterPinnerReply: function(sender) {
+      KnowledgeBaseChapterPrep.handlePinnerReply(self, sender)
+    },
+
     onResearchCoreCommand: async function(sender) {
       try {
         await KnowledgeBaseResearchCore.handleNotification(self, sender)
@@ -2012,6 +2049,9 @@ JSB.newAddon = function(mainPath){
      * 适用于 iOS/iPadOS 平台，当用户切换到其他应用时触发
      */
     applicationDidEnterBackground: function() {
+      if (typeof KnowledgeBasePlanEntry !== 'undefined') {
+        Array.from(knowledgeBaseRuntimeOwners).forEach(owner => KnowledgeBasePlanEntry.cancelPending(owner))
+      }
       // 示例中为空实现
     },
     
@@ -3287,14 +3327,15 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.getQuickAccessMenuItems = function() {
     return [
+      this.indentedTableItem('🔍 打开知识库搜索', 'openSearchWebView:'),
+      this.indentedTableItem('🧭 问题研究工作台', 'openQuestionResearchWorkbench:'),
+      this.menuSeparator(),
+      this.indentedTableItem('📥 导入章节预备 / 整理计划', 'importOrganizationPlan:'),
+      this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
+      this.menuSeparator(),
       this.indentedTableItem('🔄 索引主知识库', 'updateSearchIndex:'),
       this.indentedTableItem('📚 索引文献归类知识库', 'updateLiteratureClassificationIndex:'),
       this.indentedTableItem('➕ 补充索引选中子脑图', 'supplementSelectedSubtreeIndex:'),
-      this.menuSeparator(),
-      this.indentedTableItem('🌐 可视化搜索', 'openSearchWebView:'),
-      this.indentedTableItem('🧭 问题研究工作台', 'openQuestionResearchWorkbench:'),
-      this.menuSeparator(),
-      this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
     ]
   }
 
@@ -3302,17 +3343,18 @@ JSB.newAddon = function(mainPath){
     const currentMode = this.getSupportedExcerptOCRMode()
 
     return [
-      this.indentedTableItem('📖 快速阅读', 'readingFollowModeToggled:', undefined, !!KnowledgeBaseConfig.config.readingFollowMode),
-      this.indentedTableItem('⚙️ 阅读设置', 'openReadingSettingsMenu:', button),
+      this.indentedTableItem('📖 快速阅读跟随', 'readingFollowModeToggled:', undefined, !!KnowledgeBaseConfig.config.readingFollowMode),
+      this.indentedTableItem('⚙️ 摘录 OCR 快捷设置', 'openReadingSettingsMenu:', button),
       this.menuSeparator(),
-      this.indentedTableItem('❌ 关闭摘录 OCR', 'setExcerptOCRMode:', 0, currentMode === 0),
-      this.nestedTableItem('📝 直接 OCR', 'setExcerptOCRMode:', 1, currentMode === 1),
-      this.nestedTableItem('🔤 Markdown 格式', 'setExcerptOCRMode:', 2, currentMode === 2),
-      this.indentedTableItem('🤖 卡片预处理', 'preProcessModeToggled:', undefined, !!KnowledgeBaseConfig.config.preProcessMode),
-      this.indentedTableItem('🔤 前缀模式', 'prefixModeToggled:', undefined, !!KnowledgeBaseConfig.config.prefixMode),
-      this.indentedTableItem('📥 Inbox 自动移动', 'classAutoMoveModeToggled:', undefined, !!this.classAutoMoveMode),
+      this.indentedTableItem('⏹️ 摘录 OCR：关闭', 'setExcerptOCRMode:', 0, currentMode === 0),
+      this.indentedTableItem('📝 摘录 OCR：纯文本 / Unicode', 'setExcerptOCRMode:', 1, currentMode === 1),
+      this.indentedTableItem('✨ 摘录 OCR：Markdown 公式', 'setExcerptOCRMode:', 2, currentMode === 2),
       this.menuSeparator(),
-      this.indentedTableItem('📌 Inbox 自动 Pin', 'classAutoPinModeToggled:', undefined, !!KnowledgeBaseConfig.config.classAutoPinMode),
+      this.indentedTableItem('🤖 制卡自动预处理', 'preProcessModeToggled:', undefined, !!KnowledgeBaseConfig.config.preProcessMode),
+      this.indentedTableItem('🏷️ 标题自动补前缀', 'prefixModeToggled:', undefined, !!KnowledgeBaseConfig.config.prefixMode),
+      this.indentedTableItem('📥 新卡自动归入 Inbox', 'classAutoMoveModeToggled:', undefined, !!this.classAutoMoveMode),
+      this.indentedTableItem('📌 新卡自动加入 Pin', 'classAutoPinModeToggled:', undefined, !!KnowledgeBaseConfig.config.classAutoPinMode),
+      this.menuSeparator(),
       this.indentedTableItem('🎬 演示模式', 'demoModeToggled:', undefined, !!KnowledgeBaseConfig.config.demoMode),
     ]
   }
@@ -3321,16 +3363,16 @@ JSB.newAddon = function(mainPath){
     this.checkPopover()
 
     const commandTable = [
-      this.menuGroupTitle('常用操作'),
+      this.menuGroupTitle('检索与工作流'),
       ...this.getQuickAccessMenuItems(),
       this.menuSeparator(),
-      this.menuGroupTitle('自动化'),
+      this.menuGroupTitle('阅读与制卡自动化'),
       ...this.getAutomationMenuItems(button),
       this.menuSeparator(),
       this.menuGroupTitle('设置与维护'),
-      this.indentedTableItem('🤫 OCR 过程 HUD', 'ocrProgressHUDToggled:', undefined, !!KnowledgeBaseConfig.getConfig('ocrProgressHUDEnabled')),
-      this.indentedTableItem('⚙️ 模型设置', 'openModelSettingsMenu:', button),
-      this.indentedTableItem('🧰 维护与调试', 'openMaintenanceMenu:', button),
+      this.indentedTableItem('💬 显示 OCR 进度提示', 'ocrProgressHUDToggled:', undefined, !!KnowledgeBaseConfig.getConfig('ocrProgressHUDEnabled')),
+      this.indentedTableItem('🧠 OCR 与 AI 模型设置', 'openModelSettingsMenu:', button),
+      this.indentedTableItem('🧰 索引维护与诊断工具', 'openMaintenanceMenu:', button),
     ]
 
     this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
@@ -3340,11 +3382,11 @@ JSB.newAddon = function(mainPath){
     this.checkPopover()
     const mode = this.getSupportedExcerptOCRMode()
     const commandTable = [
-      this.tableItem('🔤 Markdown 格式', 'setExcerptOCRMode:', 2, mode === 2),
-      this.tableItem('📝 直接 OCR', 'setExcerptOCRMode:', 1, mode === 1),
-      this.tableItem('❌ 关闭摘录 OCR', 'setExcerptOCRMode:', 0, mode === 0),
+      this.tableItem('✨ 摘录 OCR：Markdown 公式', 'setExcerptOCRMode:', 2, mode === 2),
+      this.tableItem('📝 摘录 OCR：纯文本 / Unicode', 'setExcerptOCRMode:', 1, mode === 1),
+      this.tableItem('⏹️ 摘录 OCR：关闭', 'setExcerptOCRMode:', 0, mode === 0),
       this.menuSeparator(),
-      this.tableItem('⚙️ Markdown OCR 模型', 'excerptOCRModelSettingForMode2:', button),
+      this.tableItem('⚙️ 配置 Markdown OCR 模型', 'excerptOCRModelSettingForMode2:', button),
     ]
     this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
   }
@@ -3411,14 +3453,14 @@ JSB.newAddon = function(mainPath){
       this.tableItem('📤 导出工具栏使用统计', 'exportToolbarUsage:'),
       this.tableItem(KBToolbarUsage.toggleTitle(), 'toggleToolbarUsage:', button),
       this.menuSeparator(),
-      this.tableItem('🧭 卡点定位（极简）', 'diagnoseIntermediateIndex:', button),
+      this.tableItem('🧭 诊断过程索引卡点', 'diagnoseIntermediateIndex:', button),
       this.tableItem('🧯 跳过卡点继续索引', 'skipLastIntermediateIndexCheckpointAndIndex:'),
       this.menuSeparator(),
-      this.tableItem('🛡️ 循环引用防护', 'openCircularProtectionMenu:', button),
+      this.tableItem('🛡️ 循环引用防护设置', 'openCircularProtectionMenu:', button),
       this.tableItem('🧪 高级调试选项', 'openIntermediateIndexDebugMenu:', button),
     ]
 
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 320, 0)
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 340, 0)
   }
 
   MNKnowledgeBaseClass.prototype.getSelectedNotes = function() {
@@ -8554,6 +8596,11 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype._refreshSearchCardIndex = async function(noteId, options = {}) {
+    // Organization jobs may wait in this queue while the active database changes.
+    if ((options.expectedDbFolder && MNUtil.dbFolder !== options.expectedDbFolder) ||
+        (options.expectedNotebookId && (String(MNUtil.currentNotebookId) !== options.expectedNotebookId || this.window !== MNUtil.currentWindow))) {
+      return { success: false, error: '索引任务所属的学习集或数据库已切换' }
+    }
     const rawId = noteId === undefined || noteId === null ? '' : String(noteId).trim()
     const {
       showErrorHUD = true,
@@ -8621,11 +8668,28 @@ JSB.newAddon = function(mainPath){
         mode: 'light',
         showErrorHUD: false,
         usageScore: previousUsageScore,
+        buildOptions: { skipRenewLinks: options.allowCardMutation !== true },
       })
     } else {
       incrementalResult = {
         success: false,
         error: '过程知识库索引器未就绪',
+      }
+    }
+    // A confirmed empty entry must retire its previous searchable version.
+    if (incrementalResult?.skipped === true && ['empty-content', 'empty-search'].includes(incrementalResult.reason)) {
+      const removed = await this.removeSearchCardIndex(indexedNoteId, {
+        showHUD: false,
+        refreshRequestId,
+        indexSource: resolvedIndexSource,
+        reason: `refreshSearchCardIndex.${incrementalResult.reason}`,
+      })
+      return {
+        ...removed,
+        success: !!(removed && removed.success),
+        skipped: true,
+        reason: incrementalResult.reason,
+        indexSource: resolvedIndexSource,
       }
     }
     if (!incrementalResult || incrementalResult.success !== true || !incrementalResult.entry) {

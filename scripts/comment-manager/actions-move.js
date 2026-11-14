@@ -179,7 +179,7 @@
 	      };
 	    }
 
-	    function moveSelectionBySteps(direction, steps = 1) {
+	    function moveSelectionBySteps(direction, steps = 1, options = {}) {
 	      const noteId = requireNoteId();
 	      if (!noteId) return false;
 
@@ -189,13 +189,39 @@
 	        return false;
 	      }
 
+	      const moveDirection = direction === 'up' ? 'up' : 'down';
+	      const distance = Math.max(1, Math.trunc(Number(steps) || 1));
+
 	      if (!block.contiguous) {
-	        showToast('上/下微调仅支持连续选择，请先连续选中');
-	        return false;
+	        if (typeof KnowledgeBaseCommentMove === 'undefined' || typeof KnowledgeBaseCommentMove.planStep !== 'function') {
+	          showToast('当前环境暂不支持非连续同步移动');
+	          return false;
+	        }
+	        let plan;
+	        try {
+	          plan = KnowledgeBaseCommentMove.planStep(state.comments.length, block.indices, moveDirection, distance);
+	        } catch (error) {
+	          showToast(error.message || '移动计算失败');
+	          return false;
+	        }
+	        if (!plan || !plan.changed) {
+	          showToast(moveDirection === 'up' ? '已经在最顶部' : '已经在最底部');
+	          return false;
+	        }
+	        if (state.moveMode) {
+	          exitMoveMode();
+	        }
+	        const submitted = typeof submitCommentStepMove === 'function'
+	          ? submitCommentStepMove(plan.selected, moveDirection, distance, options)
+	          : Bridge.moveComments(noteId, plan.selected, 0, {
+	            ...options,
+	            stepDirection: moveDirection,
+	            steps: distance,
+	          });
+	        return !!submitted;
 	      }
 
-	      const moveDirection = direction === 'up' ? 'up' : 'down';
-	      const resolved = resolveContiguousMoveTarget(block, moveDirection, steps);
+	      const resolved = resolveContiguousMoveTarget(block, moveDirection, distance);
 	      if (resolved.moved <= 0 || Number.isNaN(resolved.targetIndex)) {
 	        showToast(moveDirection === 'up' ? '已经在最顶部' : '已经在最底部');
 	        return false;
@@ -205,10 +231,8 @@
 	        exitMoveMode();
 	      }
 
-	      const submitted = submitCommentMove(block.indices, resolved.targetIndex);
+	      const submitted = submitCommentMove(block.indices, resolved.targetIndex, options);
 	      if (!submitted) return false;
-
-
 
 	      return true;
 	    }
@@ -286,6 +310,38 @@
 
 	    }
 
+    function triggerRowQuickMove(commentIndex, direction) {
+      const normalizedIndex = normalizeCommentIndex(commentIndex);
+      if (Number.isNaN(normalizedIndex)) {
+        showToast('评论索引无效');
+        return false;
+      }
+      if (state.selectedIndices && state.selectedIndices.has(normalizedIndex) && state.selectedIndices.size > 1) {
+        return moveSelectionBySteps(direction, 1, { preferredOriginalIndex: normalizedIndex });
+      }
+      return quickMoveSingleComment(normalizedIndex, direction);
+    }
+
+    function triggerRowQuickMoveToEdge(commentIndex, direction) {
+      const normalizedIndex = normalizeCommentIndex(commentIndex);
+      if (Number.isNaN(normalizedIndex)) {
+        showToast('评论索引无效');
+        return false;
+      }
+      if (state.selectedIndices && state.selectedIndices.has(normalizedIndex) && state.selectedIndices.size > 1) {
+        const moveDirection = direction === 'up' ? 'up' : 'down';
+        const sorted = getUniqueSortedIndices(state.selectedIndices);
+        const targetIndex = moveDirection === 'up' ? 0 : getAppendTargetIndex();
+        if (state.moveMode) exitMoveMode();
+        const submitted = submitCommentMove(sorted, targetIndex, { preferredOriginalIndex: normalizedIndex });
+        if (!submitted) {
+          showToast(moveDirection === 'up' ? '已经在最顶部' : '已经在最底部');
+        }
+        return !!submitted;
+      }
+      return quickMoveSingleCommentToEdge(normalizedIndex, direction);
+    }
+
     function quickMoveSingleCommentToEdge(commentIndex, direction) {
       const normalizedIndex = normalizeCommentIndex(commentIndex);
       if (Number.isNaN(normalizedIndex)) {
@@ -325,6 +381,14 @@
     }
 
     function closeTopLayerOnEscape() {
+      if (dom.deleteConfirmPopover && !dom.deleteConfirmPopover.hidden) {
+        if (typeof closeDeleteConfirmPopover === 'function') {
+          closeDeleteConfirmPopover({ restoreFocus: true });
+        } else {
+          dom.deleteConfirmPopover.hidden = true;
+        }
+        return true;
+      }
       if (dom.confirmModal && dom.confirmModal.classList.contains('show')) {
         closeConfirmModal({ invokeCancel: true });
         return true;

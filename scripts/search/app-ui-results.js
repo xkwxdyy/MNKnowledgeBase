@@ -508,15 +508,202 @@ function applyTrustedMarkedText(element, trustedHtml, fallbackText = '') {
   element.appendChild(fragment);
 }
 
-function setCardTitleContent(element, card) {
+function splitHierarchySegments(raw) {
+  return String(raw || '')
+    .split(/\s*(?:｜|>>|≫|›)\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function shortInspectorCrumbLabel(node) {
+  if (!node || typeof node !== 'object') return '';
+  if (node.type === '归类' && node.content) {
+    const parts = String(node.content).split(/\s*｜\s*/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  const raw = String(node.title || '').trim();
+  if (!raw) return normalizeUntitledCardPreviewText(node) || '';
+  const stripped = raw.replace(/^【[^】>≫：:]{1,10}】\s*/, '').trim();
+  let m = stripped.match(/^“([^”]+)”：“([^”]+)”\s*相关\s*(.+)$/);
+  if (m) return m[2].trim();
+  m = stripped.match(/^“([^”]+)”\s*相关\s*(.+)$/);
+  if (m) {
+    const segs = m[1].split(/\s*｜\s*/).map((s) => s.trim()).filter(Boolean);
+    return segs[segs.length - 1] || m[1].trim();
+  }
+  m = raw.match(/^【[^】]+】\s*(?:;\s*)?(.+)$/s);
+  if (m) {
+    const first = m[1].split(/\s*;\s*/)[0].trim();
+    if (first) return first;
+  }
+  return raw.replace(/^【|】$/g, '').split(/\s*;\s*/)[0].trim();
+}
+
+function parseCardDisplay(card) {
+  const sourceCard = (typeof getCardRenderSource === 'function' ? getCardRenderSource(card) : null) || card || {};
+  const fullTitle = String(sourceCard.title || card?.title || '').trim();
+  const explicitPrefixSegs = splitHierarchySegments(sourceCard.prefix || card?.prefix || '');
+
+  let primaryTitle = '';
+  let aliases = [];
+  let liftedSegments = [];
+
+  // 1. 双段归类格式：（可选【归类】）“上级”：“当前主题”相关 子类型（仅按全角 ｜ / >> / › 切分，绝不误切 |μ|）
+  let match = fullTitle.match(/^(?:【[^】>≫：:]{1,10}】\s*)?“([^”]+)”：“([^”]+)”\s*相关\s*(.+)$/);
+  if (match) {
+    liftedSegments = splitHierarchySegments(match[1]);
+    primaryTitle = `“${match[2].trim()}”相关${match[3].trim()}`;
+  } else if ((match = fullTitle.match(/^(?:【[^】>≫：:]{1,10}】\s*)?“([^”]+)”\s*相关\s*(.+)$/))) {
+    // 2. 单段归类格式：（可选【归类】）“前段｜当前主题”相关 子类型
+    const innerSegs = match[1].split(/\s*｜\s*/).map((s) => s.trim()).filter(Boolean);
+    if (innerSegs.length > 1) {
+      liftedSegments = innerSegs.slice(0, -1);
+      primaryTitle = `“${innerSegs[innerSegs.length - 1]}”相关${match[2].trim()}`;
+    } else {
+      primaryTitle = `“${match[1].trim()}”相关${match[2].trim()}`;
+    }
+  } else if ((match = fullTitle.match(/^【([^】>≫：:]{1,10}?)\s*(?:>>|≫|：|:)\s*([^】]+)】(.*)$/s))) {
+    // 3. 标准带前缀格式：【类型 >> 前缀1｜前缀2】主内容; 词条1; 词条2
+    const innerPrefix = match[2].trim();
+    const afterBracket = match[3].trim();
+    if (afterBracket) {
+      liftedSegments = splitHierarchySegments(innerPrefix);
+      const cleanBody = afterBracket.replace(/^;\s*/, '').trim();
+      const semiParts = cleanBody.split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean);
+      primaryTitle = semiParts[0] || cleanBody;
+      aliases = semiParts.slice(1);
+    } else {
+      // 真实边界：】后为空（如【命题：复测度 μ 关于测度 ν 绝对连续…】），保留括号内主文作标题
+      const innerSegs = innerPrefix.split(/\s*｜\s*/).map((s) => s.trim()).filter(Boolean);
+      if (innerSegs.length > 1) {
+        liftedSegments = innerSegs.slice(0, -1);
+        primaryTitle = innerSegs[innerSegs.length - 1];
+      } else {
+        primaryTitle = innerPrefix;
+      }
+    }
+  } else if ((match = fullTitle.match(/^【([^】]+)】(.*)$/s))) {
+    // 4. 无前缀方括号格式：【参考文献】; 标题正文
+    const cleanBody = match[2].trim().replace(/^;\s*/, '').trim();
+    if (cleanBody) {
+      const semiParts = cleanBody.split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean);
+      primaryTitle = semiParts[0] || cleanBody;
+      aliases = semiParts.slice(1);
+    } else {
+      primaryTitle = match[1].trim() || fullTitle;
+    }
+  } else if (fullTitle) {
+    // 5. 普通标题（支持分号词条拆分）
+    const semiParts = fullTitle.split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean);
+    primaryTitle = semiParts[0] || fullTitle;
+    aliases = semiParts.slice(1);
+  }
+
+  let pathSegments = [];
+  if (liftedSegments.length > 0) {
+    pathSegments = liftedSegments;
+  } else if (explicitPrefixSegs.length > 0) {
+    pathSegments = explicitPrefixSegs;
+  } else if (typeof traceInspectorAncestors === 'function') {
+    const ancestors = traceInspectorAncestors(sourceCard);
+    if (ancestors.length > 0) {
+      pathSegments = ancestors.map(shortInspectorCrumbLabel).filter(Boolean);
+    }
+  }
+
+  return {
+    fullTitle,
+    primaryTitle: primaryTitle || fullTitle,
+    aliases,
+    pathSegments,
+    excerptArea: String(sourceCard.excerptArea || '').trim(),
+  };
+}
+
+function createCardPathElement(pathSegments) {
+  if (!Array.isArray(pathSegments) || pathSegments.length === 0) return null;
+  const pathEl = document.createElement('span');
+  pathEl.className = 'card-path';
+  pathEl.title = pathSegments.join(' › ');
+
+  if (pathSegments.length === 1) {
+    const leaf = document.createElement('strong');
+    leaf.className = 'card-path__leaf';
+    leaf.textContent = pathSegments[0];
+    pathEl.appendChild(leaf);
+    return pathEl;
+  }
+
+  const head = document.createElement('span');
+  head.className = 'card-path__head';
+  head.textContent = pathSegments.length === 2 ? pathSegments[0] : `${pathSegments[0]} › …`;
+  const sep = document.createElement('span');
+  sep.className = 'card-path__sep';
+  sep.setAttribute('aria-hidden', 'true');
+  sep.textContent = '›';
+  const leaf = document.createElement('strong');
+  leaf.className = 'card-path__leaf';
+  leaf.textContent = pathSegments[pathSegments.length - 1];
+  pathEl.append(head, sep, leaf);
+  return pathEl;
+}
+
+function createCardAliasesElement(aliases, highlightTokens) {
+  if (!Array.isArray(aliases) || aliases.length === 0) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'card-aliases';
+  aliases.slice(0, 4).forEach((alias) => {
+    const chip = document.createElement('span');
+    chip.className = 'card-alias-chip';
+    if (Array.isArray(highlightTokens) && highlightTokens.length > 0) {
+      const html = highlightTextWithTokens(alias, highlightTokens);
+      applyTrustedMarkedText(chip, html, alias);
+    } else {
+      chip.textContent = alias;
+    }
+    wrap.appendChild(chip);
+  });
+  return wrap;
+}
+
+function createCardExcerptElement(card, parsed, highlightTokens) {
+  const aiReason = String(card?.__mnkbAISearch?.reason || '').trim();
+  const text = aiReason || parsed.excerptArea;
+  if (!text || text === parsed.primaryTitle || text === parsed.fullTitle) return null;
+  const box = document.createElement('div');
+  box.className = aiReason ? 'card-excerpt card-excerpt--ai' : 'card-excerpt';
+  if (aiReason) {
+    box.textContent = aiReason;
+    box.title = aiReason;
+    return box;
+  }
+  const snippetTokens = Array.isArray(highlightTokens)
+    ? highlightTokens.map((t) => String(t || '').toLowerCase())
+    : [];
+  const displayText = typeof extractSnippet === 'function' && snippetTokens.length > 0
+    ? extractSnippet(text, snippetTokens)
+    : (text.length > 120 ? `${text.slice(0, 120)}…` : text);
+  const trustedHtml = Array.isArray(highlightTokens) && highlightTokens.length > 0
+    ? highlightTextWithTokens(displayText, highlightTokens)
+    : '';
+  applyTrustedMarkedText(box, trustedHtml, displayText);
+  return box;
+}
+
+function setCardTitleContent(element, card, parsedInput = null) {
   if (!element) return;
-  const rawTitle = card && card.title ? String(card.title) : '';
+  const parsed = parsedInput || parseCardDisplay(card);
+  const rawTitle = parsed.primaryTitle || (card && card.title ? String(card.title) : '');
   const highlightTokens = Array.isArray(card?.__mnkbHighlightTokens)
     ? card.__mnkbHighlightTokens
     : [];
+  const canReuseTitleHtml = !highlightTokens.length
+    && card
+    && typeof card.titleHtml === 'string'
+    && rawTitle === String(card.title || '');
   const trustedHtml = highlightTokens.length > 0
     ? highlightTextWithTokens(rawTitle, highlightTokens)
-    : (card && typeof card.titleHtml === 'string' ? card.titleHtml : '');
+    : (canReuseTitleHtml ? card.titleHtml : '');
 
   if (!trustedHtml || trustedHtml === escapeHtml(rawTitle)) {
     element.textContent = rawTitle;
@@ -645,14 +832,19 @@ function setCardActionsVisible(element, visible, card = null) {
   element.classList.add('has-card-actions');
 }
 
-function createCardTitleElement(card) {
+function createCardTitleElement(card, parsedInput = null) {
+  const parsed = parsedInput || parseCardDisplay(card);
   const title = document.createElement('button');
   title.type = 'button';
   title.className = 'card-title card-select-btn';
   title.disabled = !normalizeCardId(card && card.id);
-  setCardTitleContent(title, card);
+  setCardTitleContent(title, card, parsed);
   if (!title.textContent.trim()) title.textContent = '未命名卡片';
-  title.setAttribute('aria-label', `选择卡片：${title.textContent}`);
+  const fullLabel = parsed.fullTitle || title.textContent;
+  if (parsed.fullTitle && parsed.fullTitle !== title.textContent) {
+    title.title = parsed.fullTitle;
+  }
+  title.setAttribute('aria-label', `选择卡片：${fullLabel}`);
   return title;
 }
 
@@ -709,6 +901,7 @@ function createUntitledCardPreviewElement(card) {
 
 function createCardMetaElement(card, color) {
   const intermediate = isUntemplatedCard(card);
+  const parsed = arguments[2] || parseCardDisplay(card);
 
   const meta = document.createElement('div');
   meta.className = 'card-meta';
@@ -719,18 +912,18 @@ function createCardMetaElement(card, color) {
   typeBadge.textContent = card.type || '未知类型';
   meta.appendChild(typeBadge);
 
-  if (intermediate) {
-    const stateBadge = document.createElement('span');
-    stateBadge.className = 'intermediate-badge';
-    stateBadge.textContent = '中间卡片';
-    meta.appendChild(stateBadge);
-  }
-
   if (card.type === '归类' && card.classificationSubtype) {
     const subBadge = document.createElement('span');
     subBadge.className = 'classification-subtype';
     subBadge.textContent = card.classificationSubtype;
     meta.appendChild(subBadge);
+  }
+
+  if (intermediate) {
+    const stateBadge = document.createElement('span');
+    stateBadge.className = 'intermediate-badge';
+    stateBadge.textContent = '中间卡片';
+    meta.appendChild(stateBadge);
   }
 
   if (card.__mnkbAISearch?.roleLabel) {
@@ -740,12 +933,9 @@ function createCardMetaElement(card, color) {
     meta.appendChild(roleBadge);
   }
 
-  if (card.__mnkbAISearch?.reason) {
-    const reason = document.createElement('span');
-    reason.className = 'ai-card-reason';
-    reason.textContent = card.__mnkbAISearch.reason;
-    reason.title = card.__mnkbAISearch.reason;
-    meta.appendChild(reason);
+  const pathEl = createCardPathElement(parsed.pathSegments);
+  if (pathEl) {
+    meta.appendChild(pathEl);
   }
 
   return meta;
@@ -758,15 +948,30 @@ function createCardElement(card) {
     element.className = 'card';
 
     const color = initializeCardElement(element, card);
-    if (shouldShowUntitledCardPreview(card)) {
-      element.appendChild(createUntitledCardPreviewElement(card));
-    } else {
-      element.appendChild(createCardTitleElement(card));
-    }
-    const meta = createCardMetaElement(card, color);
+    const parsed = parseCardDisplay(card);
+    const highlightTokens = Array.isArray(card?.__mnkbHighlightTokens)
+      ? card.__mnkbHighlightTokens
+      : [];
+
+    const meta = createCardMetaElement(card, color, parsed);
     if (meta) {
       element.appendChild(meta);
     }
+
+    if (shouldShowUntitledCardPreview(card)) {
+      element.appendChild(createUntitledCardPreviewElement(card));
+    } else {
+      element.appendChild(createCardTitleElement(card, parsed));
+      const aliasesEl = createCardAliasesElement(parsed.aliases, highlightTokens);
+      if (aliasesEl) {
+        element.appendChild(aliasesEl);
+      }
+      const excerptEl = createCardExcerptElement(card, parsed, highlightTokens);
+      if (excerptEl) {
+        element.appendChild(excerptEl);
+      }
+    }
+
     const isSelected = normalizeCardId(state.selectedCardId) === normalizeCardId(card && card.id);
     setCardActionsVisible(element, isSelected, card);
 
@@ -851,6 +1056,12 @@ function updateSearchCount(count, options = {}) {
     : waiting ? '等待数据'
     : state.aiCardSearch?.active ? `${total} 张相关卡片` : `${total} 条结果`;
   dom.searchCount.title = pending || failed || waiting ? '' : `共 ${total} 条结果，已加载 ${Math.min(count, total)} 条`;
+  if (dom.filtersLiveCount) {
+    dom.filtersLiveCount.textContent = pending ? '正在筛选…'
+      : failed ? '搜索未完成'
+      : waiting ? '等待数据'
+      : `匹配 ${total} 条结果`;
+  }
   dom.results?.setAttribute('aria-busy', pending ? 'true' : 'false');
   if (dom.loadMoreBtn) dom.loadMoreBtn.disabled = pending || !!state.isLoadingMore;
   updateSearchEmptyState({ pending, failed, waiting, total });
@@ -992,14 +1203,16 @@ function renderWorkbenchHeader(title, subtitle, color, card, childCount) {
   const titleEl = getWorkbenchElement('workbenchCardTitle');
   const badgesEl = getWorkbenchElement('workbenchCardBadges');
   const header = dom.sidebar?.querySelector?.('.sidebar-header');
+  const parsed = card ? parseCardDisplay(card) : null;
   if (color) {
     header?.style.setProperty('--selected-card-color', color);
   } else {
     header?.style.removeProperty('--selected-card-color');
   }
   if (titleEl) {
-    titleEl.textContent = title || '卡片详情与知识整理';
-    titleEl.title = title || '';
+    const cleanTitle = (parsed && parsed.primaryTitle) || title || '卡片详情与知识整理';
+    titleEl.textContent = cleanTitle;
+    titleEl.title = (parsed && parsed.fullTitle) || title || '';
   }
   if (badgesEl) {
     badgesEl.textContent = '';
@@ -1058,22 +1271,37 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
   }
 
   const resolvedCard = card || (state.selectedCardId ? getCardById(state.selectedCardId) : null);
+  const parsed = resolvedCard ? parseCardDisplay(resolvedCard) : null;
   if (inspectorChildrenOwnerId !== resolvedCard?.id) {
     inspectorChildrenOwnerId = resolvedCard?.id;
     inspectorChildrenVisibleCount = 8;
   }
   const children = resolvedCard ? collectInspectorDirectChildren(resolvedCard) : [];
   renderWorkbenchHeader(title, subtitle, color, resolvedCard, children.length);
-  dom.selectedCardInfo.setAttribute('aria-label', `目标卡片 A：${title}`);
+  dom.selectedCardInfo.setAttribute('aria-label', `目标卡片 A：${parsed?.primaryTitle || title}`);
 
   if (resolvedCard) {
     // 1. 最常用的定位、链接与局部搜索放在最上方，打开即可操作。
     dom.selectedCardInfo.appendChild(createInspectorQuickActions(resolvedCard));
 
+    // 1b. 若卡片标题经过解构，提供完整原始标题以便精确核对/复制。
+    if (parsed && parsed.fullTitle && parsed.fullTitle !== parsed.primaryTitle) {
+      const rawBox = document.createElement('div');
+      rawBox.className = 'inspector-raw-title';
+      const rawLabel = document.createElement('span');
+      rawLabel.className = 'inspector-raw-title__label';
+      rawLabel.textContent = '原始标题';
+      const rawText = document.createElement('span');
+      rawText.className = 'inspector-raw-title__text';
+      rawText.textContent = parsed.fullTitle;
+      rawBox.append(rawLabel, rawText);
+      dom.selectedCardInfo.appendChild(rawBox);
+    }
+
     // 2. 所属上级脉络（可点击切换目标卡片 A）
     const ancestors = traceInspectorAncestors(resolvedCard);
-    const prefixText = String(resolvedCard.prefix || '').trim();
-    if (ancestors.length > 0 || prefixText) {
+    const pathSegments = parsed ? parsed.pathSegments : splitHierarchySegments(resolvedCard.prefix || '');
+    if (ancestors.length > 0 || pathSegments.length > 0) {
       const hierarchySection = createInspectorSection('所属上级脉络', 'inspector-section--hierarchy');
       const trail = document.createElement('div');
       trail.className = 'inspector-breadcrumb-trail';
@@ -1096,15 +1324,15 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
         dot.style.background = resolveTypeColor(anc);
         const chipLabel = document.createElement('span');
         chipLabel.className = 'inspector-breadcrumb-chip__label';
-        chipLabel.textContent = anc.title || '(无标题)';
+        chipLabel.textContent = shortInspectorCrumbLabel(anc) || anc.title || '(无标题)';
         chip.append(dot, chipLabel);
         trail.appendChild(chip);
       });
 
-      if (prefixText && (ancestors.length === 0 || !ancestors.some((a) => prefixText.includes(a.title || '')))) {
+      if (ancestors.length === 0 && pathSegments.length > 0) {
         const prefixSpan = document.createElement('span');
         prefixSpan.className = 'inspector-prefix-context';
-        prefixSpan.textContent = prefixText;
+        prefixSpan.textContent = pathSegments.join(' › ');
         trail.appendChild(prefixSpan);
       }
 
@@ -1124,7 +1352,9 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
       || resolvedCard.searchText
       || '',
     ).trim();
-    const cleanExcerpt = rawExcerpt && rawExcerpt !== String(resolvedCard.title || '').trim()
+    const cleanExcerpt = rawExcerpt
+      && rawExcerpt !== String(resolvedCard.title || '').trim()
+      && rawExcerpt !== String(parsed?.primaryTitle || '').trim()
       ? rawExcerpt
       : '';
 
@@ -1170,36 +1400,40 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
       dom.selectedCardInfo.appendChild(contentSection);
     }
 
-    // 4. 关联词条与关键词：点击即以该词重新搜索。
+    // 4. 关联词条、定理别名与关键词：点击即以该词重新搜索。
+    const aliasWords = Array.isArray(parsed?.aliases) ? parsed.aliases : [];
     const linkWords = Array.isArray(resolvedCard.titleLinkWords)
       ? resolvedCard.titleLinkWords.map((w) => String(w || '').trim()).filter(Boolean)
       : [];
     const keywords = Array.isArray(resolvedCard.keywords)
       ? resolvedCard.keywords.map((w) => String(w || '').trim()).filter(Boolean)
       : [];
-    if (linkWords.length > 0 || keywords.length > 0) {
+    if (aliasWords.length > 0 || linkWords.length > 0 || keywords.length > 0) {
       const termsSection = createInspectorSection('关联词条与关键词 · 点击搜索', 'inspector-section--terms');
       const termsWrap = document.createElement('div');
       termsWrap.className = 'inspector-terms-wrap';
+      const seenTerms = new Set();
       const appendTerm = (word, kind) => {
+        const normalizedWord = String(word || '').trim();
+        if (!normalizedWord || seenTerms.has(normalizedWord)) return;
+        seenTerms.add(normalizedWord);
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = `inspector-term-pill inspector-term-pill--${kind}`;
-        pill.dataset.inspectorSearchTerm = word;
-        pill.title = `搜索“${word}”`;
+        pill.dataset.inspectorSearchTerm = normalizedWord;
+        pill.title = `搜索“${normalizedWord}”`;
         const mark = document.createElement('span');
         mark.className = 'inspector-term-pill__mark';
         mark.setAttribute('aria-hidden', 'true');
         mark.textContent = kind === 'link' ? '词条' : '#';
         const label = document.createElement('span');
-        label.textContent = word;
+        label.textContent = normalizedWord;
         pill.append(mark, label);
         termsWrap.appendChild(pill);
       };
+      aliasWords.slice(0, 8).forEach((word) => appendTerm(word, 'link'));
       linkWords.slice(0, 12).forEach((word) => appendTerm(word, 'link'));
-      keywords.slice(0, 14).forEach((word) => {
-        if (!linkWords.includes(word)) appendTerm(word, 'keyword');
-      });
+      keywords.slice(0, 14).forEach((word) => appendTerm(word, 'keyword'));
 
       termsSection.appendChild(termsWrap);
       dom.selectedCardInfo.appendChild(termsSection);
@@ -1218,8 +1452,10 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
         chip.type = 'button';
         chip.className = 'inspector-child-chip';
         chip.dataset.inspectorSelectId = normalizeCardId(child.id);
-        const childTitle = child.title || normalizeUntitledCardPreviewText(child) || '(无标题)';
-        chip.title = `查看子卡片：${childTitle}`;
+        const childParsed = parseCardDisplay(child);
+        const childFullTitle = child.title || normalizeUntitledCardPreviewText(child) || '(无标题)';
+        const childCleanTitle = childParsed.primaryTitle || normalizeUntitledCardPreviewText(child) || '(无标题)';
+        chip.title = `查看子卡片：${childFullTitle}`;
         const dot = document.createElement('span');
         dot.className = 'inspector-type-dot';
         dot.style.background = resolveTypeColor(child);
@@ -1228,7 +1464,7 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
         typeSpan.textContent = child.type || '卡片';
         const titleSpan = document.createElement('span');
         titleSpan.className = 'inspector-child-title';
-        titleSpan.textContent = childTitle;
+        titleSpan.textContent = childCleanTitle;
         chip.append(dot, typeSpan, titleSpan);
         childGrid.appendChild(chip);
       });
@@ -1310,15 +1546,16 @@ function updateSelectionInfo() {
 }
 
 function updateLocalSearchSidebarState() {
-  const button = dom.selectedCardInfo?.querySelector('[data-inspector-action="local-search"]');
-  if (!button) return;
   const cardId = normalizeCardId(state.selectedCardId);
   const isRoot = !!cardId && String(state.localSearchRootId || '') === cardId;
-  if (button.disabled === isRoot) return;
-  button.disabled = isRoot;
-  button.title = isRoot ? '当前已在以此卡为根的局部搜索中' : '以此卡为根，只搜索它的子孙卡片';
-  const label = button.querySelector('span');
-  if (label) label.textContent = isRoot ? '已是搜索根' : '局部搜索';
+  const button = dom.selectedCardInfo?.querySelector?.('[data-inspector-action="local-search"]');
+  if (button && button.disabled !== isRoot) {
+    button.disabled = isRoot;
+    button.title = isRoot ? '当前已在以此卡为根的局部搜索中' : '以此卡为根，只搜索它的子孙卡片';
+    const label = button.querySelector('span');
+    if (label) label.textContent = isRoot ? '已是搜索根' : '局部搜索';
+  }
+  syncBottomDock();
 }
 
 // 上一张 / 下一张沿当前搜索结果顺序切换；钻取到结果外的卡片时，以最近一次结果位置为锚点。
@@ -1349,22 +1586,93 @@ function getWorkbenchStepTarget(delta) {
   return nextId && nextId !== state.selectedCardId ? nextId : null;
 }
 
+function syncBottomDock() {
+  const dock = dom.bottomDock || getWorkbenchElement('bottomDock');
+  if (!dock) return;
+  const cardId = normalizeCardId(state.selectedCardId);
+  if (!cardId) {
+    dock.hidden = true;
+    dock.style?.removeProperty?.('--selected-card-color');
+    return;
+  }
+  dock.hidden = false;
+  const selected = (typeof getCardById === 'function' ? getCardById(cardId) : null)
+    || (typeof getAIRecommendationById === 'function' ? getAIRecommendationById(cardId) : null);
+  const color = selected && typeof resolveTypeColor === 'function' ? resolveTypeColor(selected) : '';
+  if (color) {
+    dock.style?.setProperty?.('--selected-card-color', color);
+  } else {
+    dock.style?.removeProperty?.('--selected-card-color');
+  }
+  const parsed = selected ? parseCardDisplay(selected) : null;
+  const displayTitle = selected
+    ? (parsed?.primaryTitle || normalizeUntitledCardPreviewText(selected) || selected.title || '(无标题)')
+    : '已选 1 项';
+  const typeText = selected
+    ? (selected.type === '归类' && selected.classificationSubtype
+      ? `${selected.type}·${selected.classificationSubtype}`
+      : (selected.type || '卡片'))
+    : '';
+
+  const typeEl = dom.dockCardType || getWorkbenchElement('dockCardType');
+  if (typeEl) {
+    typeEl.textContent = typeText;
+    typeEl.hidden = !typeText;
+  }
+  const titleEl = dom.dockCardTitle || getWorkbenchElement('dockCardTitle');
+  if (titleEl) {
+    titleEl.textContent = displayTitle;
+  }
+  const titleBtn = getWorkbenchElement('dockTitleBtn');
+  if (titleBtn) {
+    titleBtn.title = parsed?.fullTitle
+      ? `展开目标卡片脉络详情：${parsed.fullTitle}`
+      : `展开目标卡片脉络详情：${displayTitle}`;
+  }
+
+  const total = Array.isArray(state.filteredCards) ? state.filteredCards.length : 0;
+  const index = getWorkbenchResultIndex(cardId);
+  const stepper = getWorkbenchElement('dockStepper');
+  if (stepper) stepper.hidden = total === 0;
+  const posEl = dom.dockPosition || getWorkbenchElement('dockPosition');
+  if (posEl) {
+    posEl.textContent = !total ? '0/0' : (index >= 0 ? `${index + 1}/${total}` : `—/${total}`);
+  }
+  const prevBtn = dom.dockPrevBtn || getWorkbenchElement('dockPrevBtn');
+  if (prevBtn) prevBtn.disabled = !getWorkbenchStepTarget(-1);
+  const nextBtn = dom.dockNextBtn || getWorkbenchElement('dockNextBtn');
+  if (nextBtn) nextBtn.disabled = !getWorkbenchStepTarget(1);
+
+  const localBtn = dock.querySelector?.('[data-dock-action="local-search"]');
+  if (localBtn) {
+    const isRoot = String(state.localSearchRootId || '') === cardId;
+    const existsInIndex = !!(typeof getCardById === 'function' && getCardById(cardId));
+    localBtn.disabled = isRoot || !existsInIndex;
+    localBtn.classList?.toggle?.('is-active', isRoot);
+    localBtn.title = isRoot ? '当前已在以此卡为根的局部搜索中' : '以此卡为根局部搜索子孙卡片';
+    const span = localBtn.querySelector?.('span');
+    if (span) span.textContent = isRoot ? '已限定' : '子树';
+  }
+}
+
 function syncWorkbenchNav() {
   const position = getWorkbenchElement('workbenchPosition');
   const prev = getWorkbenchElement('workbenchPrevBtn');
   const next = getWorkbenchElement('workbenchNextBtn');
-  if (!position || !prev || !next) return;
   const total = Array.isArray(state.filteredCards) ? state.filteredCards.length : 0;
   const index = getWorkbenchResultIndex(state.selectedCardId);
   if (index >= 0) workbenchResultAnchor = index;
   if (workbenchResultAnchor >= total) workbenchResultAnchor = total - 1;
-  position.textContent = !state.selectedCardId || !total
-    ? `${total ? '—' : 0} / ${total}`
-    : index >= 0 ? `${index + 1} / ${total}` : `结果外 · ${total}`;
-  position.title = index >= 0 || !state.selectedCardId ? '' : '当前卡片不在搜索结果中；上一张返回原结果位置';
-  prev.disabled = !getWorkbenchStepTarget(-1);
-  next.disabled = !getWorkbenchStepTarget(1);
-  getWorkbenchElement('workbenchNav')?.toggleAttribute('hidden', total === 0);
+  if (position && prev && next) {
+    position.textContent = !state.selectedCardId || !total
+      ? `${total ? '—' : 0}/${total}`
+      : index >= 0 ? `${index + 1}/${total}` : `外·${total}`;
+    position.title = index >= 0 || !state.selectedCardId ? '' : '当前卡片不在搜索结果中；上一张返回原结果位置';
+    prev.disabled = !getWorkbenchStepTarget(-1);
+    next.disabled = !getWorkbenchStepTarget(1);
+    getWorkbenchElement('workbenchNav')?.toggleAttribute('hidden', total === 0);
+  }
+  syncBottomDock();
 }
 
 function updateActionButtonsState() {

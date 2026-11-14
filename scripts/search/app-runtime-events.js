@@ -6,12 +6,20 @@ function bindCheckboxChange(element, onChange) {
   });
 }
 
+function syncClearSearchInputButton() {
+  if (dom.clearSearchInputBtn) {
+    dom.clearSearchInputBtn.hidden = !(dom.searchInput && dom.searchInput.value);
+  }
+}
+window.syncClearSearchInputButton = syncClearSearchInputButton;
+
 function attachSearchBoxListeners() {
   document.getElementById('searchSourceBar')?.addEventListener('click', event => {
     const button = event.target.closest('button[data-search-source]');
     if (button) toggleSearchSource(button.dataset.searchSource);
   });
   dom.searchInput.addEventListener('input', () => {
+    syncClearSearchInputButton();
     syncSearchUsageRoundFromInput(dom.searchInput.value);
     if (state.aiCardSearch?.active && dom.searchInput.value.trim() !== state.aiCardSearch.query) {
       bumpSearchExecutionRevision('aiSearchInputChanged');
@@ -19,6 +27,14 @@ function attachSearchBoxListeners() {
   }, { passive: true });
   dom.searchInput.addEventListener('input', debouncedInputHandler, { passive: true });
   dom.searchInput.addEventListener('focus', handleSearchInputFocus);
+  dom.clearSearchInputBtn?.addEventListener('click', () => {
+    if (!dom.searchInput) return;
+    dom.searchInput.value = '';
+    syncClearSearchInputButton();
+    dom.searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    focusSearchInput({ bypassSuppression: true, ensure: true });
+  });
+  syncClearSearchInputButton();
   dom.excludeInput?.addEventListener('input', debouncedExclusionInputHandler, { passive: true });
   dom.excludeInput?.addEventListener('input', () => {
     if (state.aiCardSearch?.active) bumpSearchExecutionRevision('aiSearchExclusionChanged');
@@ -375,11 +391,64 @@ function attachLayoutToggleListeners() {
     isFilterPanelManuallySet = true;
     applyFilterPanelState(!isFilterPanelCollapsed);
   });
+  dom.filtersDoneBtn?.addEventListener('click', () => {
+    dismissFilterPanel({ persist: true, restoreToggleFocus: true });
+  });
 
   dom.sidebarPanelBtn?.addEventListener('click', toggleSidebarPanel);
   dom.sidebarToggle?.addEventListener('click', toggleSidebar);
   dom.sidebarOverlay?.addEventListener('click', closeSidebar);
   document.getElementById('sidebarCloseBtn')?.addEventListener('click', closeSidebar);
+  document.querySelectorAll('[data-workbench-tab]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (typeof setWorkbenchTab === 'function') {
+        setWorkbenchTab(button.dataset.workbenchTab);
+      }
+    });
+  });
+  const toggleWorkbenchTallDetent = () => {
+    if (typeof setWorkbenchDetent === 'function') {
+      setWorkbenchDetent(state.workbenchDetent === 'tall' ? 'half' : 'tall');
+    }
+  };
+  dom.workbenchTallBtn?.addEventListener('click', toggleWorkbenchTallDetent);
+  document.getElementById('sidebarGrabber')?.addEventListener('dblclick', toggleWorkbenchTallDetent);
+
+  const toggleDockInspectSheet = () => {
+    if (dom.sidebar?.classList.contains('show') && state.workbenchTab === 'inspect') {
+      closeSidebar();
+    } else {
+      openSidebar({ tab: 'inspect' });
+    }
+  };
+  document.getElementById('dockTitleBtn')?.addEventListener('click', toggleDockInspectSheet);
+  dom.dockInspectBtn?.addEventListener('click', toggleDockInspectSheet);
+  dom.dockOrganizeBtn?.addEventListener('click', () => {
+    if (dom.sidebar?.classList.contains('show')
+      && (state.workbenchTab === 'organize' || state.workbenchTab === 'all')) {
+      closeSidebar();
+    } else {
+      openSidebar({ tab: 'organize' });
+    }
+  });
+  dom.dockPrevBtn?.addEventListener('click', () => {
+    if (typeof stepWorkbenchSelection === 'function') stepWorkbenchSelection(-1);
+  });
+  dom.dockNextBtn?.addEventListener('click', () => {
+    if (typeof stepWorkbenchSelection === 'function') stepWorkbenchSelection(1);
+  });
+  dom.dockDeselectBtn?.addEventListener('click', () => {
+    if (typeof resetWorkbenchHistory === 'function') resetWorkbenchHistory();
+    clearSelection();
+  });
+  dom.bottomDock?.addEventListener('click', (event) => {
+    const actionBtn = event.target.closest?.('[data-dock-action]');
+    if (!actionBtn || actionBtn.disabled) return;
+    const cardId = normalizeCardId(state.selectedCardId);
+    if (!cardId) return;
+    handleCardAction(actionBtn.dataset.dockAction, cardId, actionBtn);
+  });
+
   setupSidebarOperationInteractions();
   document.addEventListener('click', handleFilterPanelOutsideClick, { capture: true });
   document.addEventListener('keydown', handleFilterPanelEscape);
@@ -501,6 +570,7 @@ function handleClearFilters() {
   focusSearchInput({ bypassSuppression: true, ensure: true });
 
   dom.searchInput.value = '';
+  syncClearSearchInputButton();
   syncSearchUsageRoundFromInput('');
   if (dom.excludeInput) dom.excludeInput.value = '';
   state.userInput = '';

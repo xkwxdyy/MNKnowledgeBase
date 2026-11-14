@@ -31,14 +31,8 @@ const result = postProcessOCRResult(
   `定理 8.2（${theoremName}） ${theoremBody}\n${displayedFormula}`,
 );
 
-assert.ok(
-  result.endsWith(`; ${theoremName}`),
-  'the parenthetical theorem name must be moved to the end of the title',
-);
-assert.ok(
-  result.indexOf(displayedFormula) < result.indexOf(theoremName),
-  'a multiline formula must remain in the theorem body before its parenthetical name',
-);
+assert.strictEqual(result, `${theoremBody}\n${displayedFormula}`, 'the parenthetical theorem name must be removed while preserving the complete body');
+assert.ok(!result.includes(theoremName), 'a theorem name must not become a trailing title variant');
 
 const lemmaBody = '若 A_λ≥0 且 A_λ→A（SOT）, 则 A≥0';
 const lemmaName = '正算子的强极限仍为正';
@@ -49,7 +43,7 @@ const lemmaName = '正算子的强极限仍为正';
 ].forEach(input => {
   assert.strictEqual(
     postProcessOCRResult(input),
-    `${lemmaBody}; ${lemmaName}`,
+    lemmaBody,
     `lemma heading markers and numbers must be removed without changing the body: ${input}`,
   );
 });

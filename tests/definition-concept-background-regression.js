@@ -142,6 +142,7 @@ function harness(options={}) {
   const start=source.indexOf('  static '+method+'('),end=source.indexOf('    this.assertMakeCardTemplateAvailable',start);let continuation;
   const ctx={KnowledgeBaseDefinitionConcept:{getRuntime:()=>({deferMakeCard:(note,fn)=>{continuation=fn;return true;}})}};vm.createContext(ctx);
   vm.runInContext('this.Owner = class Owner {'+source.slice(start,end)+'throw Error("must defer before template checks");}}',ctx);
+  ctx.Owner.withImportedTemplateRepair=()=>({handled:false});
   const args=[];const note={noteId:'pending'};assert.equal(ctx.Owner[method](note,false,true),note);ctx.Owner[method]=(...values)=>args.push(values);continuation({noteId:'converted',title:'紧算子; compact operator'});assert.equal(args[0][0].noteId,'converted');assert.equal(args[0].at(-1).silent,true);if(method==='makeNote')assert.equal(args[0][3],false);
  }
 }

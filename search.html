@@ -27,36 +27,38 @@
         <button id="refreshBtn" class="btn quick-btn" type="button" title="刷新搜索列表" aria-label="刷新搜索列表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
         <button id="clearBtn" class="btn quick-btn" type="button" title="清空搜索与筛选条件" aria-label="清空搜索与筛选条件"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg></button>
       </div>
-      <div class="search-input-wrap">
-        <div class="search-input-caption">
-          <label for="searchInput">搜索知识库</label>
-          <div id="searchCount" class="search-count" role="status" aria-live="polite" aria-atomic="true">等待数据</div>
+      <div class="topbar-primary-col">
+        <div class="search-input-wrap">
+          <label for="searchInput" class="sr-only">搜索知识库</label>
+          <svg class="ui-icon search-input-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="searchInput" class="search-input" placeholder="输入关键词，双引号保持词组完整" aria-label="搜索知识库" aria-controls="searchHistoryDropdown" aria-expanded="false" aria-haspopup="dialog" autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <button id="clearSearchInputBtn" class="search-input-clear" type="button" title="清空关键词" aria-label="清空关键词" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
+          <div id="searchHistoryDropdown" class="search-history-dropdown" role="dialog" aria-label="搜索历史" hidden></div>
         </div>
-        <input id="searchInput" class="search-input" placeholder="输入关键词，双引号保持词组完整" aria-label="搜索知识库" aria-controls="searchHistoryDropdown" aria-expanded="false" aria-haspopup="dialog" autocomplete="off" autocapitalize="none" spellcheck="false" />
-        <div id="searchHistoryDropdown" class="search-history-dropdown" role="dialog" aria-label="搜索历史" hidden></div>
+        <div class="topbar-actions">
+          <span id="indexModeBadge" class="index-mode-badge"></span>
+          <button id="aiCardSearchBtn" class="btn ai-card-search-btn" type="button" title="按数学术语义项查找最相关的知识点卡片">AI 找卡片</button>
+          <button id="autoCloseModeBtn" class="btn auto-close-btn" type="button" aria-pressed="true" title="当前：操作后关闭窗口&#10;点击切换为：保持窗口打开"><svg class="ui-icon" data-mode-icon="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 9v8H9"/></svg><svg class="ui-icon" data-mode-icon="keep" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m15 4 5 5-3.5 3.5 1 4.5-4.5-4.5-4.5 4.5 1-4.5L6 9l5-5 2.5 2.5Z"/><path d="M12 16v5"/></svg><span class="auto-close-btn__label">操作后关闭</span></button>
+          <button id="sidebarPanelBtn" class="btn sidebar-panel-btn" type="button" aria-controls="sidebar" aria-expanded="false" aria-pressed="false" title="打开卡片详情与整理悬浮窗"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/><path d="m9 10 3-3 3 3"/></svg><span class="sidebar-panel-btn__label">操作</span></button>
+          <button id="aiRecommendBtn" class="btn" type="button" title="AI 推荐归类/定义卡片" style="display: none;">🤖 推荐</button>
+        </div>
       </div>
     </div>
-    <div class="topbar-actions">
-      <button id="aiCardSearchBtn" class="btn ai-card-search-btn" type="button" title="按数学术语义项查找最相关的知识点卡片">AI 找卡片</button>
-      <span id="indexModeBadge" class="index-mode-badge"></span>
-      <button id="autoCloseModeBtn" class="btn auto-close-btn" type="button" aria-pressed="true" title="当前：操作后关闭窗口&#10;点击切换为：保持窗口打开"><svg class="ui-icon" data-mode-icon="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 9v8H9"/></svg><svg class="ui-icon" data-mode-icon="keep" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m15 4 5 5-3.5 3.5 1 4.5-4.5-4.5-4.5 4.5 1-4.5L6 9l5-5 2.5 2.5Z"/><path d="M12 16v5"/></svg><span class="auto-close-btn__label">操作后关闭</span></button>
-      <button id="sidebarPanelBtn" class="btn sidebar-panel-btn" type="button" aria-controls="sidebar" aria-expanded="false" aria-pressed="false" title="打开卡片详情与整理悬浮窗"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m14 10 2 2-2 2"/></svg><span>操作</span></button>
-      <button id="aiRecommendBtn" class="btn" type="button" title="AI 推荐归类/定义卡片" style="display: none;">🤖 推荐</button>
+    <div class="topbar-subrow">
+      <div id="searchSourceBar" class="search-source-bar" role="group" aria-label="搜索来源">
+        <button type="button" class="pill active" data-search-source="main" aria-pressed="true" title="主知识库">主库</button>
+        <button type="button" class="pill" data-search-source="intermediate" aria-pressed="false" title="过程知识库">过程</button>
+        <button type="button" class="pill" data-search-source="literature-classification" aria-pressed="false" title="文献归类">文献</button>
+        <button type="button" class="pill" data-search-source="history-card" aria-pressed="false" title="历史卡片">历史</button>
+        <button type="button" class="pill" data-search-source="all" aria-pressed="false" title="全部来源">全部</button>
+      </div>
+      <div id="searchCount" class="search-count" role="status" aria-live="polite" aria-atomic="true">等待数据</div>
     </div>
     <div id="activeSearchFilters" class="active-search-filters" role="group" aria-label="当前筛选条件" hidden>
       <span class="active-search-filters__label">筛选</span>
       <div id="activeSearchFilterList" class="active-search-filters__list"></div>
       <button class="active-search-filters__clear" type="button" data-search-recovery="filters">清除筛选</button>
     </div>
-  </div>
-
-  <div id="searchSourceBar" class="search-source-bar" role="group" aria-label="搜索来源">
-    <span class="search-source-label">来源</span>
-    <button type="button" class="pill active" data-search-source="main" aria-pressed="true">主知识库</button>
-    <button type="button" class="pill" data-search-source="intermediate" aria-pressed="false">过程知识库</button>
-    <button type="button" class="pill" data-search-source="literature-classification" aria-pressed="false">文献归类</button>
-    <button type="button" class="pill" data-search-source="history-card" aria-pressed="false">历史卡片</button>
-    <button type="button" class="pill" data-search-source="all" aria-pressed="false">全部来源</button>
   </div>
 
   <!-- 局部搜索横幅 -->
@@ -159,6 +161,13 @@
         </div>
       </div>
     </div>
+    <div class="filters-panel__footer">
+      <span id="filtersLiveCount" class="filters-panel__live-count" aria-live="polite">实时筛选结果</span>
+      <div class="filters-panel__footer-actions">
+        <button id="filtersResetAllBtn" class="btn ghost filters-panel__reset-btn" type="button" data-search-recovery="filters">重置筛选</button>
+        <button id="filtersDoneBtn" class="btn primary filters-panel__done-btn" type="button">收起筛选</button>
+      </div>
+    </div>
   </div>
 
   <!-- Sidebar 遮罩层 (仅移动端) -->
@@ -170,9 +179,32 @@
   </button>
 
   <div class="main-layout">
-    <!-- 卡片详情与知识整理悬浮窗 -->
-    <aside class="sidebar" id="sidebar" aria-label="卡片详情与知识整理悬浮窗">
+    <!-- 卡片详情与知识整理底部抽屉（iPad 单纵轴三段式工作台，零右侧边栏） -->
+    <aside class="sidebar" id="sidebar" data-detent="half" data-workbench-view="all" aria-label="卡片详情与知识整理悬浮窗">
       <div class="sidebar-header">
+        <div class="sidebar-grabber" id="sidebarGrabber" aria-hidden="true"></div>
+        <div class="sidebar-toolbar">
+          <div class="workbench-tabs" role="group" aria-label="工作台视图">
+            <button type="button" class="workbench-tab" data-workbench-tab="organize" aria-pressed="false">整理 B→A</button>
+            <button type="button" class="workbench-tab" data-workbench-tab="inspect" aria-pressed="false">脉络</button>
+            <button type="button" class="workbench-tab is-active" data-workbench-tab="all" aria-pressed="true">全览</button>
+          </div>
+          <div class="sidebar-header-right">
+            <div class="workbench-nav" id="workbenchNav" role="group" aria-label="切换搜索结果" hidden>
+              <button id="workbenchPrevBtn" class="workbench-nav__btn" type="button" aria-label="上一张结果" title="上一张结果（←）" aria-keyshortcuts="ArrowLeft">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+              </button>
+              <span id="workbenchPosition" class="workbench-nav__position" aria-live="polite" aria-atomic="true">0 / 0</span>
+              <button id="workbenchNextBtn" class="workbench-nav__btn" type="button" aria-label="下一张结果" title="下一张结果（→）" aria-keyshortcuts="ArrowRight">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </button>
+            </div>
+            <button id="workbenchTallBtn" class="workbench-detent-btn" type="button" aria-pressed="false" title="切换半高/全高抽屉">全高</button>
+            <button id="sidebarCloseBtn" class="sidebar-close-btn" type="button" aria-label="关闭卡片详情与整理悬浮窗" title="关闭悬浮窗（Esc）">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
         <div class="sidebar-header-heading">
           <div class="sidebar-header-main">
             <button id="workbenchBackBtn" class="workbench-back-btn" type="button" hidden>
@@ -186,52 +218,11 @@
             <h2 class="sidebar-title" id="workbenchCardTitle">卡片详情与知识整理</h2>
             <div class="sidebar-section-hint" id="sidebarWorkflowHint">先在搜索结果中单击选定目标卡片 A，即可检视脉络并与脑图选卡 B 协同整理。</div>
           </div>
-          <div class="sidebar-header-right">
-            <div class="workbench-nav" id="workbenchNav" role="group" aria-label="切换搜索结果" hidden>
-              <button id="workbenchPrevBtn" class="workbench-nav__btn" type="button" aria-label="上一张结果" title="上一张结果（←）" aria-keyshortcuts="ArrowLeft">
-                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
-              </button>
-              <span id="workbenchPosition" class="workbench-nav__position" aria-live="polite" aria-atomic="true">0 / 0</span>
-              <button id="workbenchNextBtn" class="workbench-nav__btn" type="button" aria-label="下一张结果" title="下一张结果（→）" aria-keyshortcuts="ArrowRight">
-                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-              </button>
-            </div>
-            <button id="sidebarCloseBtn" class="sidebar-close-btn" type="button" aria-label="关闭卡片详情与整理悬浮窗" title="关闭悬浮窗（Esc）">
-              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-            </button>
-          </div>
         </div>
       </div>
 
       <div class="sidebar-workbench-grid">
-        <!-- 左栏：目标卡片 A 深度透视与脉络检视 -->
-        <div class="sidebar-inspector-col">
-          <div class="sidebar-col-kicker">
-            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
-            <span>卡片详情 · 上下级脉络</span>
-          </div>
-
-          <div class="selected-card-info empty" id="selectedCardInfo">未选中目标卡片 · 点击搜索结果卡片作为目标 A</div>
-
-          <div class="sidebar-empty-guide" id="sidebarEmptyGuide">
-            <span class="sidebar-empty-guide__number">A</span>
-            <div class="sidebar-empty-guide__body">
-              <strong>尚未选定目标卡片 A</strong>
-              <span>关闭悬浮窗并在结果中单击卡片即可选定；再次点击、双击已选卡片或点右上角<strong>操作</strong>，在此检视上下级脉络、摘录与关联词条。</span>
-            </div>
-          </div>
-
-          <div class="ai-recommendation" id="aiRecommendPanel" style="display: none;">
-            <div class="ai-recommendation__header">
-              <div class="ai-recommendation__title">AI 推荐</div>
-              <button class="ai-recommendation__clear" id="aiRecommendClearBtn" type="button">清除</button>
-            </div>
-            <div class="ai-recommendation__debug" id="aiRecommendDebug"></div>
-            <div class="ai-recommendation__list" id="aiRecommendList"></div>
-          </div>
-        </div>
-
-        <!-- 右栏：待整理卡片 B → 目标卡片 A 整理工作台 -->
+        <!-- 整理工作台：待整理卡片 B → 目标卡片 A -->
         <div class="sidebar-operations-col">
           <div class="sidebar-col-kicker">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10a2 2 0 0 1 2 2v10"/><path d="M4 10v8a2 2 0 0 0 2 2h8"/><path d="m15 9-6 6M9 9h6v6"/></svg>
@@ -536,12 +527,39 @@
         </div>
           </details>
         </div>
+
+        <!-- 脉络详情：目标卡片 A 深度透视与上下级钻取 -->
+        <div class="sidebar-inspector-col">
+          <div class="sidebar-col-kicker">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
+            <span>卡片详情 · 上下级脉络</span>
+          </div>
+
+          <div class="selected-card-info empty" id="selectedCardInfo">未选中目标卡片 · 点击搜索结果卡片作为目标 A</div>
+
+          <div class="sidebar-empty-guide" id="sidebarEmptyGuide">
+            <span class="sidebar-empty-guide__number">A</span>
+            <div class="sidebar-empty-guide__body">
+              <strong>尚未选定目标卡片 A</strong>
+              <span>关闭悬浮窗并在结果中单击卡片即可选定；再次点击已选卡片或点底部<strong>脉络 / 整理</strong>，在此检视上下级脉络、摘录与关联词条。</span>
+            </div>
+          </div>
+
+          <div class="ai-recommendation" id="aiRecommendPanel" style="display: none;">
+            <div class="ai-recommendation__header">
+              <div class="ai-recommendation__title">AI 推荐</div>
+              <button class="ai-recommendation__clear" id="aiRecommendClearBtn" type="button">清除</button>
+            </div>
+            <div class="ai-recommendation__debug" id="aiRecommendDebug"></div>
+            <div class="ai-recommendation__list" id="aiRecommendList"></div>
+          </div>
+        </div>
       </div>
     </aside>
 
     <div class="sidebar-resize-handle" id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度"></div>
 
-    <!-- 右侧卡片区域 -->
+    <!-- 主结果区（单纵轴流式布局） -->
     <div class="container">
       <section id="searchEmptyState" class="search-empty-state" aria-labelledby="searchEmptyTitle" hidden>
         <div class="search-empty-state__mark" aria-hidden="true"></div>
@@ -569,6 +587,55 @@
 
   </div>
 
+  <!-- 底部常驻已选目标卡片工作栏（Detent 1：选卡即显，一键定位/展开半高整理或脉络） -->
+  <div id="bottomDock" class="bottom-dock" role="region" aria-label="已选目标卡片工作栏" hidden>
+    <div class="bottom-dock__summary">
+      <span class="bottom-dock__role" id="dockRoleBadge">已选中</span>
+      <button id="dockTitleBtn" class="bottom-dock__title-btn" type="button" title="展开目标卡片脉络详情">
+        <span id="dockCardType" class="bottom-dock__type"></span>
+        <span id="dockCardTitle" class="bottom-dock__title">未选中卡片</span>
+      </button>
+      <div class="bottom-dock__stepper" id="dockStepper" role="group" aria-label="切换结果">
+        <button id="dockPrevBtn" class="bottom-dock__step-btn" type="button" aria-label="上一张结果" title="上一张结果">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+        </button>
+        <span id="dockPosition" class="bottom-dock__pos">0/0</span>
+        <button id="dockNextBtn" class="bottom-dock__step-btn" type="button" aria-label="下一张结果" title="下一张结果">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
+      <button id="dockDeselectBtn" class="bottom-dock__deselect" type="button" title="取消选定目标 A" aria-label="取消选定目标 A">
+        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+      </button>
+    </div>
+    <div class="bottom-dock__actions">
+      <div class="bottom-dock__quick" role="group" aria-label="常用定位与子树范围">
+        <button type="button" class="bottom-dock__icon-btn" data-dock-action="focus-mindmap" title="在主脑图中定位目标卡片 A" aria-label="在主脑图中定位">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="3"/><path d="M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z"/></svg>
+          <span>脑图</span>
+        </button>
+        <button type="button" class="bottom-dock__icon-btn" data-dock-action="focus-doc" title="在文档中定位第一条摘录" aria-label="在文档中定位">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+          <span>文档</span>
+        </button>
+        <button type="button" class="bottom-dock__icon-btn" data-dock-action="local-search" title="以此卡为根局部搜索子孙卡片" aria-label="以此卡为根局部搜索">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg>
+          <span>子树</span>
+        </button>
+      </div>
+      <div class="bottom-dock__sheets">
+        <button id="dockInspectBtn" class="bottom-dock__sheet-btn" type="button" aria-controls="sidebar">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
+          <span>脉络</span>
+        </button>
+        <button id="dockOrganizeBtn" class="bottom-dock__sheet-btn bottom-dock__sheet-btn--primary" type="button" aria-controls="sidebar">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10a2 2 0 0 1 2 2v10"/><path d="M4 10v8a2 2 0 0 0 2 2h8"/><path d="m15 9-6 6M9 9h6v6"/></svg>
+          <span>整理 B→A</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <!-- 返回顶部按钮 -->
@@ -593,7 +660,7 @@
   <script src="./scripts/search/app-ui.js"></script>
   <script src="./scripts/search/app-ui-bridge.js"></script>
   <script src="./scripts/search/app.js"></script>
-  <dialog id="organizationDialog" aria-label="整理方案审阅"><div id="organizationDialogBody"></div></dialog>
+  <dialog id="organizationDialog" closedby="any" aria-label="整理方案审阅"><div id="organizationDialogBody"></div></dialog>
   <script src="./KnowledgeBaseOrganization.js"></script>
   <script src="./scripts/search/app-organization.js"></script>
 

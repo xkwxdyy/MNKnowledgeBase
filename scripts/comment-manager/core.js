@@ -430,12 +430,25 @@
 	      moveBtn: document.getElementById('moveBtn'),
 	      extractBtn: document.getElementById('extractBtn'),
 	      deleteBtn: document.getElementById('deleteBtn'),
+	      deleteConfirmPopover: document.getElementById('deleteConfirmPopover'),
+	      deletePopoverTitle: document.getElementById('deletePopoverTitle'),
+	      deleteNormalOptionBtn: document.getElementById('deleteNormalOptionBtn'),
+	      deleteBidirectionalOptionBtn: document.getElementById('deleteBidirectionalOptionBtn'),
+	      deleteBidirectionalHint: document.getElementById('deleteBidirectionalHint'),
 	      moveModeHint: document.getElementById('moveModeHint'),
 	      contextualActionGroup: document.getElementById('contextualActionGroup'),
 	      ctxMergeTextBtn: document.getElementById('ctxMergeTextBtn'),
 	      ctxMergeInlineBtn: document.getElementById('ctxMergeInlineBtn'),
 	      ctxConvertInlineBtn: document.getElementById('ctxConvertInlineBtn'),
 	      ctxUpdateLinkBtn: document.getElementById('ctxUpdateLinkBtn'),
+
+	      // 宽屏大纲侧栏与常驻筛选条
+	      outlineRail: document.getElementById('outlineRail'),
+	      outlineRailList: document.getElementById('outlineRailList'),
+	      outlineCollapseBtn: document.getElementById('outlineCollapseBtn'),
+	      outlineExpandBtn: document.getElementById('outlineExpandBtn'),
+	      workbenchStrip: document.getElementById('workbenchStrip'),
+	      typeFilterPills: document.getElementById('typeFilterPills'),
 
 		      // 右侧功能栏
 		      moveTopBtn: document.getElementById('moveTopBtn'),

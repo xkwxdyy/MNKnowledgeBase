@@ -432,14 +432,25 @@ function makeClassList(initial = []) {
     { cIdx: 1, lIdx: 0, text: '参考资料', url: 'https://example.com/ref' },
   ]);
 
-  // 4c. Clicking .thumbnail opens media preview lightbox
+  // 4c. Clicking .thumbnail toggles card selection without opening lightbox; .media-open-preview-btn opens lightbox
   const thumbNode = { dataset: { mediaIndex: '1' } };
   listCtx.handleCommentsListClick({
     target: fakeTarget({ '.thumbnail': thumbNode }, 2),
     preventDefault() {},
     stopPropagation() {},
   });
-  assert.deepStrictEqual(mediaModalCalls, [{ cIdx: 2, mIdx: 1 }]);
+  assert.strictEqual(mediaModalCalls.length, 0, 'clicking .thumbnail must not open media preview modal');
+  assert.deepStrictEqual(Array.from(state.selectedIndices), [2], 'clicking .thumbnail selects the comment card');
+  state.selectedIndices.clear();
+  state.selectionAnchor = null;
+
+  const previewOpenBtn = { dataset: { index: '2' } };
+  listCtx.handleCommentsListClick({
+    target: fakeTarget({ '.media-open-preview-btn': previewOpenBtn }, 2),
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepStrictEqual(mediaModalCalls, [{ cIdx: 2, mIdx: 0 }], '.media-open-preview-btn opens media preview modal');
 
   // 4d. Clicking .field-count selects field children immediately in 1 click
   const fieldHeaderNode = { dataset: { fieldId: 'field-10' } };
@@ -450,29 +461,35 @@ function makeClassList(initial = []) {
   });
   assert.strictEqual(selectedFieldCalls, 1);
 
-  // 4e. Clicking .comment-header toggles selection & Shift-clicks range; .comment-preview does NOT select
+  // 4e. Whole-card click (.comment-preview & .comment-header) toggles selection & Shift-clicks range, unless dragging text
+  let simulatedSelectionText = '选中的公式与文本';
+  listCtx.window.getSelection = () => ({
+    isCollapsed: simulatedSelectionText.length === 0,
+    toString: () => simulatedSelectionText,
+  });
   listCtx.handleCommentsListClick({
     target: fakeTarget({ '.comment-preview': {} }, 0),
     preventDefault() {},
     stopPropagation() {},
   });
-  assert.strictEqual(state.selectedIndices.size, 0, '.comment-preview click must never select card');
+  assert.strictEqual(state.selectedIndices.size, 0, 'active text drag selection must not toggle card selection');
 
+  simulatedSelectionText = '';
   listCtx.handleCommentsListClick({
-    target: fakeTarget({ '.comment-header': {} }, 0),
+    target: fakeTarget({ '.comment-preview': {} }, 0),
     shiftKey: false,
     preventDefault() {},
     stopPropagation() {},
   });
-  assert.deepStrictEqual(Array.from(state.selectedIndices), [0]);
+  assert.deepStrictEqual(Array.from(state.selectedIndices), [0], 'clicking .comment-preview selects card');
 
   listCtx.handleCommentsListClick({
-    target: fakeTarget({ '.comment-header': {} }, 2),
+    target: fakeTarget({ '.comment-preview': {} }, 2),
     shiftKey: true,
     preventDefault() {},
     stopPropagation() {},
   });
-  assert.deepStrictEqual(Array.from(state.selectedIndices).sort(), [0, 1, 2]);
+  assert.deepStrictEqual(Array.from(state.selectedIndices).sort(), [0, 1, 2], 'Shift-clicking .comment-preview selects range');
 
   // 4f. Cached .comment-preview text selection feeds #useSelectionBtn inside #editLinkModal
   assert.deepStrictEqual({ ...listCtx.getCurrentSelectionSnapshot() }, {

@@ -24,23 +24,25 @@ async function run(options = {}) {
       events.push(['select',...ids]);
       if (!options.refuse) {focus=notes.get(ids[0]);selected=[focus];}
       if(options.changed) child.comments.push({text:'concurrent edit'});
+      if(options.structureChanged) child.childNotes.push({noteId:'NEW-CHILD'});
       if(options.switched) util.currentNotebookId='OTHER';
       if(options.removed) notes.delete('B');
     }};
   if (options.ambiguousParent) util.currentNotebook.notes.push({noteId:'SECOND-PARENT',childNotes:[source]});
+  if (options.forbidInventory) Object.defineProperty(util.currentNotebook, 'notes', { get() { throw Error('selection-must-not-scan-notebook-with-explicit-target'); } });
   const context=vm.createContext({MNUtil:util,MNNote:Wrapper});
   vm.runInContext('class Guard {\n'+sourceCode()+'\n}; this.Guard=Guard;',context);
-  context.Guard.getSafeComments=n=>n.comments;
+  context.Guard.getSafeComments=n=>{if(options.unreadable)throw Error('selection-must-not-read-comments');return n.comments;};
   const before=JSON.stringify(source.comments);
   let result,error;
-  try { result=await context.Guard.prepareCardMigrationSelection([source],options.fallback?target:null); } catch(e) {error=e;}
+  try { result=await context.Guard.prepareCardMigrationSelection([source],options.fallback?target:null,{preferFallback:options.preferFallback===true}); } catch(e) {error=e;}
   assert.equal(JSON.stringify(source.comments),before,'selection guard never edits source comments');
   return {result,error,events};
 }
 function sourceCode(){return source.slice(begin,end);}
 (async()=>{
-  for(const options of [{},{descendant:true},{root:true,fallback:true},{inverseMissing:true}]) {const r=await run(options);assert.equal(r.error,undefined);assert.equal(r.result,true);assert.deepEqual(r.events[0],['select',options.root?'A':'P']);}
+  for(const options of [{},{descendant:true},{root:true,fallback:true},{inverseMissing:true},{unreadable:true},{changed:true},{root:true,fallback:true,preferFallback:true,forbidInventory:true}]) {const r=await run(options);assert.equal(r.error,undefined);assert.equal(r.result,true);assert.deepEqual(r.events[0],['select',options.root?'A':'P']);}
   const noop=await run({unselected:true});assert.equal(noop.result,false);assert.equal(noop.events.length,0);
-  for(const options of [{root:true},{refuse:true},{changed:true},{switched:true},{removed:true},{inverseMissing:true,ambiguousParent:true}]) {const r=await run(options);assert(r.error,JSON.stringify(options));}
-  console.log('migration selection guard: retained parent/target, descendant selection, no writes, no-parent refusal, stale subtree, notebook change and selection failure passed');
+  for(const options of [{root:true},{refuse:true},{structureChanged:true},{switched:true},{removed:true},{inverseMissing:true,ambiguousParent:true}]) {const r=await run(options);assert(r.error,JSON.stringify(options));}
+  console.log('migration selection guard: structure-only selection, explicit target without inventory, retained parent/target, descendant selection, no writes, stale structure and notebook guards passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

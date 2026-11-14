@@ -5,140 +5,87 @@
       node.addEventListener('click', handler);
     }
 
-    const DELETE_BUTTON_LONG_PRESS_DURATION = 500;
-    const DELETE_BUTTON_LONG_PRESS_MOVE_TOLERANCE = 10;
-
-    function extractDeleteButtonPointerPoint(event) {
-      if (!event) return null;
-      const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]);
-      if (touch) {
-        return { x: touch.clientX, y: touch.clientY };
-      }
-      if (typeof event.clientX === 'number' && typeof event.clientY === 'number') {
-        return { x: event.clientX, y: event.clientY };
-      }
-      return null;
-    }
-
-    function createDeleteButtonGestureState() {
-      return {
-        pressTimer: null,
-        pointerId: null,
-        startPoint: null,
-      };
-    }
-
-    function suppressDeleteButtonPressDefaults(node, event) {
-      if (!event) return;
-      if (event.cancelable !== false) {
-        event.preventDefault();
-      }
-      event.stopPropagation();
-      if (node && node.setPointerCapture && typeof event.pointerId === 'number') {
-        try {
-          node.setPointerCapture(event.pointerId);
-        } catch (_) {
-          // Some WebViews throw if capture is already released.
+    function closeDeleteConfirmPopover(options = {}) {
+      const { restoreFocus = false } = options;
+      if (!dom.deleteConfirmPopover || dom.deleteConfirmPopover.hidden) return false;
+      dom.deleteConfirmPopover.hidden = true;
+      if (dom.deleteBtn) {
+        dom.deleteBtn.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && typeof dom.deleteBtn.focus === 'function') {
+          dom.deleteBtn.focus({ preventScroll: true });
         }
       }
-      if (window.getSelection) {
-        const selection = window.getSelection();
-        if (selection && selection.removeAllRanges) selection.removeAllRanges();
-      }
+      return true;
     }
 
-    function releaseDeleteButtonPressCapture(node, event) {
-      if (!event) return;
-      if (event.cancelable !== false) {
-        event.preventDefault();
-      }
-      event.stopPropagation();
-      if (node && node.releasePointerCapture && typeof event.pointerId === 'number') {
-        try {
-          node.releasePointerCapture(event.pointerId);
-        } catch (_) {
-          // Pointer capture may already be released after cancel/leave.
-        }
-      }
-      if (window.getSelection) {
-        const selection = window.getSelection();
-        if (selection && selection.removeAllRanges) selection.removeAllRanges();
-      }
-    }
-
-    function resetDeleteButtonPressState(gestureState) {
-      if (gestureState.pressTimer !== null) {
-        clearTimeout(gestureState.pressTimer);
-        gestureState.pressTimer = null;
-      }
-      gestureState.pointerId = null;
-      gestureState.startPoint = null;
-    }
-
-    function startDeleteButtonPress(gestureState, node, event) {
-      suppressDeleteButtonPressDefaults(node, event);
-      resetDeleteButtonPressState(gestureState);
-      gestureState.startPoint = extractDeleteButtonPointerPoint(event);
-      gestureState.pointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
-      gestureState.pressTimer = setTimeout(() => {
+    function openDeleteConfirmPopover() {
+      if (!dom.deleteConfirmPopover) {
         handleNormalDelete();
-        resetDeleteButtonPressState(gestureState);
-      }, DELETE_BUTTON_LONG_PRESS_DURATION);
-    }
-
-    function endDeleteButtonPress(gestureState, node, event) {
-      releaseDeleteButtonPressCapture(node, event);
-      if (gestureState.pressTimer !== null) {
-        clearTimeout(gestureState.pressTimer);
-        gestureState.pressTimer = null;
-        handleBidirectionalDelete();
+        return false;
       }
-      gestureState.pointerId = null;
-      gestureState.startPoint = null;
-    }
-
-    function moveDeleteButtonPress(gestureState, event) {
-      if (gestureState.pressTimer === null || !gestureState.startPoint) return;
-      suppressDeleteButtonPressDefaults(null, event);
-      if (typeof event.pointerId === 'number' && gestureState.pointerId !== null && event.pointerId !== gestureState.pointerId) return;
-      const point = extractDeleteButtonPointerPoint(event);
-      if (!point) return;
-      if (Math.hypot(point.x - gestureState.startPoint.x, point.y - gestureState.startPoint.y) > DELETE_BUTTON_LONG_PRESS_MOVE_TOLERANCE) {
-        resetDeleteButtonPressState(gestureState);
+      const sorted = getUniqueSortedIndices(state.selectedIndices);
+      if (sorted.length === 0) {
+        showToast('请先选择评论');
+        return false;
       }
+      const { linkIndices } = typeof classifyDeleteIndices === 'function'
+        ? classifyDeleteIndices(sorted)
+        : { linkIndices: [] };
+      if (dom.deletePopoverTitle) {
+        dom.deletePopoverTitle.textContent = `移除已选 ${sorted.length} 条评论`;
+      }
+      if (dom.deleteBidirectionalHint) {
+        dom.deleteBidirectionalHint.textContent = linkIndices.length > 0
+          ? `含 ${linkIndices.length} 条链接评论，同步清理目标卡片反向链接`
+          : '当前选择不含双向链接评论，效果等同仅移除';
+      }
+      dom.deleteConfirmPopover.hidden = false;
+      if (dom.deleteBtn) {
+        dom.deleteBtn.setAttribute('aria-expanded', 'true');
+      }
+      if (dom.deleteNormalOptionBtn && typeof dom.deleteNormalOptionBtn.focus === 'function') {
+        requestAnimationFrame(() => {
+          if (dom.deleteConfirmPopover && !dom.deleteConfirmPopover.hidden) {
+            dom.deleteNormalOptionBtn.focus({ preventScroll: true });
+          }
+        });
+      }
+      return true;
     }
 
-    function bindDeleteButtonPointerGestures(node, gestureState) {
-      node.addEventListener('pointerdown', (event) => startDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('pointerup', (event) => endDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('pointercancel', () => resetDeleteButtonPressState(gestureState));
-      node.addEventListener('pointermove', (event) => moveDeleteButtonPress(gestureState, event));
-      node.addEventListener('contextmenu', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('selectstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('dragstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-    }
-
-    function bindDeleteButtonFallbackGestures(node, gestureState) {
-      node.addEventListener('mousedown', (event) => startDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('mouseup', (event) => endDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('mouseleave', () => resetDeleteButtonPressState(gestureState));
-      node.addEventListener('touchstart', (event) => startDeleteButtonPress(gestureState, node, event), { passive: false });
-      node.addEventListener('touchend', (event) => endDeleteButtonPress(gestureState, node, event), { passive: false });
-      node.addEventListener('touchcancel', () => resetDeleteButtonPressState(gestureState), { passive: true });
-      node.addEventListener('touchmove', (event) => moveDeleteButtonPress(gestureState, event), { passive: false });
-      node.addEventListener('contextmenu', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('selectstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('dragstart', (event) => suppressDeleteButtonPressDefaults(node, event));
+    function toggleDeleteConfirmPopover(event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      if (!dom.deleteConfirmPopover) {
+        handleNormalDelete();
+        return;
+      }
+      if (!dom.deleteConfirmPopover.hidden) {
+        closeDeleteConfirmPopover({ restoreFocus: true });
+        return;
+      }
+      openDeleteConfirmPopover();
     }
 
     function attachDeleteButtonGestureHandlers() {
       if (!dom.deleteBtn) return;
-      const gestureState = createDeleteButtonGestureState();
-      if (window.PointerEvent) {
-        bindDeleteButtonPointerGestures(dom.deleteBtn, gestureState);
-        return;
+      dom.deleteBtn.addEventListener('click', toggleDeleteConfirmPopover);
+      if (dom.deleteNormalOptionBtn) {
+        dom.deleteNormalOptionBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          closeDeleteConfirmPopover({ restoreFocus: false });
+          handleNormalDelete();
+        });
       }
-      bindDeleteButtonFallbackGestures(dom.deleteBtn, gestureState);
+      if (dom.deleteBidirectionalOptionBtn) {
+        dom.deleteBidirectionalOptionBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          closeDeleteConfirmPopover({ restoreFocus: false });
+          handleBidirectionalDelete();
+        });
+      }
     }
 
     function getCommentManagerClickBindings() {
@@ -424,6 +371,9 @@
       }
       if (dom.fieldNavList) {
         dom.fieldNavList.addEventListener('click', handleFieldNavClick);
+      }
+      if (dom.outlineRailList && typeof handleOutlineRailClick === 'function') {
+        dom.outlineRailList.addEventListener('click', handleOutlineRailClick);
       }
       if (dom.mergeMaterialList) {
         dom.mergeMaterialList.addEventListener('click', handleMergeMaterialClick);

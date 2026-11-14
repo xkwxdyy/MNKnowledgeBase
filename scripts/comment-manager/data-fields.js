@@ -380,15 +380,29 @@
 	      return { button, countNode };
 	    }
 
+	    let outlineFieldButtonMap = new Map();
+	    let outlineFieldCountMap = new Map();
+	    let outlineFieldSelectBtnMap = new Map();
+	    let outlineAnchorButtonMap = new Map();
+	    let activeOutlineFieldButton = null;
+	    let activeOutlineAnchorButton = null;
+
 	    function resetFieldNavigatorView() {
       dom.fieldNavList.innerHTML = '';
+      if (dom.outlineRailList) dom.outlineRailList.innerHTML = '';
       fieldNavButtonMap = new Map();
       fieldNavCountNodeMap = new Map();
       htmlMDAnchorNavButtonMap = new Map();
+      outlineFieldButtonMap = new Map();
+      outlineFieldCountMap = new Map();
+      outlineFieldSelectBtnMap = new Map();
+      outlineAnchorButtonMap = new Map();
       fieldNavStructureKey = '';
       fieldNavCountSignature = '';
       activeFieldNavButton = null;
       activeHtmlMDAnchorButton = null;
+      activeOutlineFieldButton = null;
+      activeOutlineAnchorButton = null;
     }
 
     function appendFieldNavigatorBoundaryButton(fieldId, icon, title, countText) {
@@ -406,6 +420,39 @@
       dom.fieldNavList.appendChild(item.button);
       fieldNavButtonMap.set(fieldId, item.button);
       fieldNavCountNodeMap.set(fieldId, item.countNode);
+
+      if (dom.outlineRailList) {
+        const cleanTitle = String(title).replace(/[：:]+$/g, '') || '摘录';
+        const row = document.createElement('div');
+        row.className = 'outline-field-row';
+
+        const navBtn = document.createElement('button');
+        navBtn.type = 'button';
+        navBtn.className = 'outline-nav-btn';
+        navBtn.dataset.fieldId = fieldId;
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'outline-nav-title';
+        nameSpan.textContent = cleanTitle;
+        const countSpan = document.createElement('span');
+        countSpan.className = 'outline-nav-count';
+        countSpan.textContent = String(count);
+        navBtn.append(nameSpan, countSpan);
+
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'outline-select-btn';
+        selectBtn.dataset.selectFieldId = fieldId;
+        selectBtn.title = `全选/取消「${cleanTitle}」下的评论`;
+        selectBtn.setAttribute('aria-label', `全选 ${cleanTitle} 评论`);
+        selectBtn.textContent = '选';
+        selectBtn.disabled = count === 0;
+
+        row.append(navBtn, selectBtn);
+        dom.outlineRailList.appendChild(row);
+        outlineFieldButtonMap.set(fieldId, navBtn);
+        outlineFieldCountMap.set(fieldId, countSpan);
+        outlineFieldSelectBtnMap.set(fieldId, selectBtn);
+      }
     }
 
     function truncateHtmlMDAnchorTitle(title) {
@@ -417,14 +464,34 @@
     function appendHtmlMDAnchorNavigatorButton(anchor) {
       if (!anchor || !anchor.uid) return;
       const title = truncateHtmlMDAnchorTitle(anchor.title || anchor.type || 'HtmlMD');
+      const depth = Math.max(1, Math.min(5, Number(anchor.depth) || 1));
       const item = createFieldNavigatorButton(anchor.uid, '', title, `#${anchor.index}`, {
         anchorId: anchor.uid,
-        depth: anchor.depth || 1,
+        depth,
         className: 'tool-btn field-nav-btn htmlmd-nav-btn',
       });
       item.button.title = `${anchor.title || title} (#${anchor.index})`;
       dom.fieldNavList.appendChild(item.button);
       htmlMDAnchorNavButtonMap.set(anchor.uid, item.button);
+
+      if (dom.outlineRailList) {
+        const anchorBtn = document.createElement('button');
+        anchorBtn.type = 'button';
+        anchorBtn.className = 'outline-nav-btn outline-anchor-btn';
+        anchorBtn.dataset.anchorId = anchor.uid;
+        anchorBtn.dataset.depth = String(depth);
+        anchorBtn.style.setProperty('--htmlmd-depth', String(depth));
+        anchorBtn.title = `${anchor.title || title} (#${anchor.index})`;
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'outline-nav-title';
+        nameSpan.textContent = title;
+        const countSpan = document.createElement('span');
+        countSpan.className = 'outline-nav-count';
+        countSpan.textContent = `#${anchor.index}`;
+        anchorBtn.append(nameSpan, countSpan);
+        dom.outlineRailList.appendChild(anchorBtn);
+        outlineAnchorButtonMap.set(anchor.uid, anchorBtn);
+      }
     }
 
     function rebuildFieldNavigatorButtons(fields, nextStructureKey) {
@@ -444,13 +511,19 @@
     function updateFieldNavigatorCounts(fields, nextCountSignature) {
       fields.forEach((field) => {
         const fieldId = field.uid || getFieldUID(field);
-        const countNode = fieldNavCountNodeMap.get(fieldId);
-        if (!countNode) return;
-
         const count = Array.isArray(field.comments) ? field.comments.length : 0;
         const nextText = String(count);
-        if (countNode.textContent !== nextText) {
+        const countNode = fieldNavCountNodeMap.get(fieldId);
+        if (countNode && countNode.textContent !== nextText) {
           countNode.textContent = nextText;
+        }
+        const outlineCountNode = outlineFieldCountMap.get(fieldId);
+        if (outlineCountNode && outlineCountNode.textContent !== nextText) {
+          outlineCountNode.textContent = nextText;
+        }
+        const outlineSelectBtn = outlineFieldSelectBtnMap.get(fieldId);
+        if (outlineSelectBtn) {
+          outlineSelectBtn.disabled = count === 0;
         }
       });
       fieldNavCountSignature = nextCountSignature;
@@ -509,6 +582,28 @@
 	      }
 
 	      scrollToField(fieldId);
+	    }
+
+	    function handleOutlineRailClick(event) {
+	      if (!dom.outlineRailList) return;
+	      const selectBtn = event.target.closest('[data-select-field-id]');
+	      if (selectBtn && dom.outlineRailList.contains(selectBtn)) {
+	        const fieldId = selectBtn.dataset.selectFieldId;
+	        const field = fieldId && fieldLookupById ? fieldLookupById.get(fieldId) : null;
+	        if (field && typeof selectFieldComments === 'function') {
+	          selectFieldComments(field);
+	        }
+	        return;
+	      }
+	      const navBtn = event.target.closest('.outline-nav-btn');
+	      if (!navBtn || !dom.outlineRailList.contains(navBtn)) return;
+	      if (navBtn.dataset.anchorId) {
+	        scrollToHtmlMDAnchor(navBtn.dataset.anchorId);
+	        return;
+	      }
+	      if (navBtn.dataset.fieldId) {
+	        scrollToField(navBtn.dataset.fieldId);
+	      }
 	    }
 
 	    function scrollToTop() {
@@ -604,6 +699,15 @@
       }
 
       activeHtmlMDAnchorButton = nextActiveButton || null;
+
+      const nextOutlineAnchor = outlineAnchorButtonMap ? outlineAnchorButtonMap.get(anchorId) : null;
+      if (activeOutlineAnchorButton && activeOutlineAnchorButton !== nextOutlineAnchor) {
+        activeOutlineAnchorButton.classList.remove('active');
+      }
+      if (nextOutlineAnchor) {
+        nextOutlineAnchor.classList.add('active');
+      }
+      activeOutlineAnchorButton = nextOutlineAnchor || null;
     }
 
     function flashHtmlMDAnchorCard(card) {
@@ -685,6 +789,19 @@
             activeHtmlMDAnchorButton.classList.remove('active');
             activeHtmlMDAnchorButton = null;
           }
+	      }
+
+	      const nextOutlineFieldBtn = outlineFieldButtonMap ? outlineFieldButtonMap.get(fieldId) : null;
+	      if (activeOutlineFieldButton && activeOutlineFieldButton !== nextOutlineFieldBtn) {
+	        activeOutlineFieldButton.classList.remove('active');
+	      }
+	      if (nextOutlineFieldBtn) {
+	        nextOutlineFieldBtn.classList.add('active');
+	      }
+	      activeOutlineFieldButton = nextOutlineFieldBtn || null;
+	      if (activeOutlineAnchorButton) {
+	        activeOutlineAnchorButton.classList.remove('active');
+	        activeOutlineAnchorButton = null;
 	      }
 
 	      if (dom.currentField) {
@@ -896,6 +1013,11 @@
           if (countNode.textContent !== nextText) {
             countNode.textContent = nextText;
           }
+        }
+        const outlineSelectBtn = outlineFieldSelectBtnMap && outlineFieldSelectBtnMap.get(fieldId);
+        if (outlineSelectBtn) {
+          outlineSelectBtn.classList.toggle('is-selected', allSelected);
+          outlineSelectBtn.classList.toggle('is-partial', partial);
         }
       });
     }

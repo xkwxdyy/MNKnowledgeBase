@@ -682,6 +682,122 @@ const kbOCRConfig = {
    */
   theoremCleanupEnabledTypes: ['命题', '反例', '例子'],
 
+  statementKinds: '(?:Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark|Exercise|Problem|Property|Formula|Conclusion|Result|Proof|Assumption|Conjecture|Question|定理|引理|推论|命题|定义|例子|反例|注释|注记|备注|性质|公式|结论|结果|证明|假设|猜想|练习|习题|问题|例|题|注)',
+  statementNumber: '(?:[A-Z](?:\\.\\d+)+|\\d+(?:\\.\\d+)*|(?:[①-⑳㉑-㉟㊱-㊿]\\s*)+)',
+
+  closingParenthesis(text, start) {
+    let depth = 0
+    for (let i = start; i < text.length; i++) {
+      if (text[i] === '(' || text[i] === '（') depth++
+      if (text[i] === ')' || text[i] === '）') {
+        depth--
+        if (depth === 0) return i
+      }
+    }
+    return -1
+  },
+
+  // Keep formulas, TeX groups and bibliography contents out of prose replacements.
+  mapOCRProse(value, transform, protectTuples = false) {
+    const protectedParts = []
+    const token = part => '\uE000' + (protectedParts.push(part) - 1) + '\uE001'
+    let text = String(value).replace(/\$\$[\s\S]*?\$\$|\$(?:\\.|[^$])*\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\[\s*\d+[^\]\n]*\]|\.{3}/g, token)
+    const groupStart = /(?:\\[A-Za-z]+|[_^])\s*\{/g
+    let result = '', start = 0, match
+    while ((match = groupStart.exec(text))) {
+      let end = groupStart.lastIndex, depth = 1
+      while (end < text.length && depth) {
+        if (text[end] === '\\' && /[{}]/.test(text[end + 1] || '')) { end += 2; continue }
+        if (text[end] === '{') depth++
+        if (text[end] === '}') depth--
+        end++
+      }
+      if (depth) continue
+      result += text.slice(start, match.index) + token(text.slice(match.index, end))
+      start = end
+      groupStart.lastIndex = end
+    }
+    text = result + text.slice(start)
+    if (protectTuples) text = text.replace(/[([][A-Za-z0-9α-ωΑ-Ω∞_+*/.,;:\s-]*[,;:][A-Za-z0-9α-ωΑ-Ω∞_+*/.,;:\s-]*[)\]）]/g, part => token(part.replace(/）/g, ')')))
+    let output = transform(text, protectedParts)
+    for (let i = protectedParts.length - 1; i >= 0; i--) output = output.split('\uE000' + i + '\uE001').join(protectedParts[i])
+    return output
+  },
+
+  isOCRHeadingLabel(value) {
+    const text = value.trim()
+    if (/\[[^\]]*\d|\uE000/.test(text) && !/[\u4e00-\u9fff]/.test(text)) return false
+    if (/[=<>≤≥≠∈∉]|^(?:若|当|仅|只|其中|即|在|设|令|假设|对于|且|则|if\b|for\b|where\b|when\b)/i.test(text)) return false
+    if (/^(?:SOT|WOT|WOT\*|weak|strong|[A-Za-zα-ωΑ-Ω])$/i.test(text)) return false
+    return /[\u4e00-\u9fff]|[A-Z][a-z]+|[a-z]{3,}/.test(text)
+  },
+
+  isOCRSummaryLabel(value) {
+    return this.isOCRHeadingLabel(value) && /(?:定理|引理|推论|判据|分类|原理|准则|法则|定律|theorem|lemma|criterion|principle|classification)\s*$|的.+(?:仍为|仍然|保持)/i.test(value)
+  },
+
+  retainedOCRLabelContent(content, protectedParts = []) {
+    return content.split(/[;；,，]/).map(part => {
+      if (/[=<>≤≥≠∈∉]/.test(part) || /^\s*(?:仅|只|若|当|其中|在|设|令|假设|对于|if\b|for\b|where\b|when\b)/i.test(part)) return part.trim()
+      const citations = part.match(/\[\s*\d+[^\]]*\]|\uE000\d+\uE001/g) || []
+      const bibliography = citations.filter(token => token[0] === '[' || /^\[/.test(protectedParts[Number(token.slice(1, -1))] || ''))
+      return bibliography.length ? (/文献/.test(part) ? '文献 ' : '') + bibliography.join(', ') : ''
+    }).filter(Boolean).join(', ')
+  },
+
+  removeOCRHeading(value) {
+    const number = '(?:[（(]\\s*' + this.statementNumber + '\\s*[)）]|' + this.statementNumber + ')'
+    const start = String.raw`(?:设|令|若|如果|假设|假定|给定|任取|对于|存在|则|可得|Let\b|Suppose\b|Assume\b|If\b|For\b|Given\b|There\b|A\b|An\b|Every\b|Each\b|The\b)`
+    const heading = new RegExp(String.raw`^\s*(?:${number}\s*${this.statementKinds}|${this.statementKinds}\s*${number}|${this.statementKinds}(?=\s*[（(])|${this.statementKinds}(?=\s*${start}))(?=\s|[（(:：.。．]|[\u4e00-\u9fff]|$)\s*[:：.。．]?\s*`, 'i')
+    const match = value.match(heading)
+    if (!match) return value
+    let body = value.slice(match[0].length)
+    while (/^[（(]/.test(body)) {
+      const end = this.closingParenthesis(body, 0)
+      if (end < 0 || !this.isOCRHeadingLabel(body.slice(1, end))) break
+      const retained = this.mapOCRProse(body.slice(1, end), (content, parts) => this.retainedOCRLabelContent(content, parts))
+      body = body.slice(end + 1).replace(/^[\s:：.。．]+/, '')
+      if (retained) return '(' + retained + ') ' + body
+    }
+    return body
+  },
+
+  removeOCRReferences(value) {
+    return this.mapOCRProse(value, (text, protectedParts) => {
+      const number = '(?:[（(]\\s*' + this.statementNumber + '\\s*[)）]|' + this.statementNumber + ')'
+      const ref = new RegExp('(?:(?:根据|依据|参见|参照|利用|应用|见|由|according to|see|by)\\s*)?' + this.statementKinds + '\\s*' + number + '(?:\\s*(?:、|,|，|与|和|及|至|到|and\\b|or\\b|-)\\s*' + number + ')*', 'gi')
+      text = text.replace(ref, (match, offset) => offset === 0 && !/^(?:根据|依据|参见|参照|利用|应用|见|由|according to|see|by)/i.test(match) ? match : '\uE002')
+      text = text.replace(/[（(]([^()（）]*)[)）]/g, (match, content) => {
+        if (!content.includes('\uE002')) return match
+        const remainder = content.replace(/\uE002/g, '').replace(/^(?:[\s,，;；:：.。．、]+|与|和|及|或|and\b|or\b|见|参见)+|(?:[\s,，;；:：.。．、]+|与|和|及|或|and\b|or\b)+$/gi, '').trim()
+        return remainder ? match[0] + remainder + match.slice(-1) : ''
+      })
+      text = text.replace(/\uE002/g, '')
+      // A balanced metadata group may contain function parentheses and citations.
+      let start = 0
+      while (start < text.length) {
+        if (text[start] !== '(' && text[start] !== '（') { start++; continue }
+        const end = this.closingParenthesis(text, start)
+        if (end < 0) break
+        const content = text.slice(start + 1, end)
+        const locationLabel = /\b[A-Z]{1,6}-\d+\b/.test(content)
+        const trailingLabel = start > 0 && /^[\s,，;；.。．]*$/.test(text.slice(end + 1)) && this.isOCRSummaryLabel(content)
+        if ((locationLabel || trailingLabel) && !/[A-Za-z0-9_)]/.test(text[start - 1] || '')) {
+          const retained = this.retainedOCRLabelContent(content, protectedParts)
+          const replacement = retained ? '(' + retained + ')' : ''
+          text = text.slice(0, start) + replacement + text.slice(end + 1)
+          start += replacement.length
+        } else start = end + 1
+      }
+      text = text.replace(/([,，;；])\s*([^,，;；\n]{1,120})[,，;；]\s*[A-Z]{1,6}-\d+[.。．]*\s*$/g, (match, separator, label) => this.isOCRHeadingLabel(label) ? '' : separator + label)
+      text = text.replace(/[,，;；]\s*[A-Z]{1,6}-\d+[.。．]*\s*$/g, '')
+      text = text.replace(/[,，;；]\s*([^,，;；\n]{2,120}?)[.。．]*\s*$/g, (match, label) => {
+        return this.isOCRSummaryLabel(label) ? '' : match
+      })
+      return text.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([,，;；:：.。．])/g, '$1').trim()
+    })
+  },
+
   /**
    * OCR 结果后处理正则替换规则
    * ⭐ 这是用户经常手动维护的核心配置之一
@@ -748,16 +864,6 @@ const kbOCRConfig = {
       description: '等价语义上下文中将误识别的右向箭头修正为双向等价箭头'
     },
     {
-      pattern: /\s*(?:，|,)\s*/g,
-      replacement: ", ",
-      description: "统一逗号格式（中英文逗号 + 空格）"
-    },
-    {
-      pattern: /\s*:\s*/g,
-      replacement: ": ",
-      description: "统一冒号格式（冒号 + 空格）"
-    },
-    {
       pattern: /\{?(∂𝔻)\}?/g,
       replacement: "𝕋",
       requiresImage: true,
@@ -774,216 +880,15 @@ const kbOCRConfig = {
       description: '统一 OCR 输出中的横线为键盘短横线/ASCII hyphen-minus'
     },
 
-    // === 括号编号格式处理规则（最高优先级）===
-    // 处理 (2.2) Corollary. 和 （2.2）推论 等括号编号格式
-
-    // 1. 英文括号编号 + 关键词 + 名称 + 内容（有/无点号）
     {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s*\(([^)]+)\)\s*(?:[:.。]\s*|\s+)([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【括号编号-英文-有/无点】移除编号，将名称移到末尾（(2.2) Corollary. (Name) Content → Content; Name）'
-    },
-    // 2. 英文括号编号 + 关键词 + 名称（有/无点号，无内容）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s*\(([^)]+)\)\s*(?:[:.。]\s*)?$/ig,
-      replacement: '$2',
-      description: '【括号编号-英文-有/无点】仅保留名称（(2.2) Theorem (Name) → Name）'
-    },
-    // 3. 英文括号编号 + 关键词 + 内容（有/无点号）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark|Exercise|Problem)\s*(?:[:.。]\s*|\s+)(.+)/ig,
-      replacement: '$2',
-      description: '【括号编号-英文-有/无点】移除编号和关键词（(2.2) Corollary. Content → Content）'
-    },
-    // 4. 英文括号编号 + 关键词（有/无点号，兜底）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark|Exercise|Problem)\s*(?:[:.。]\s*)?$/ig,
-      replacement: '',
-      description: '【括号编号-英文-有/无点】移除整行（(2.2) Corollary → 空）'
-    },
-
-    // 5. 中文括号编号（英文括号）+ 关键词 + 名称 + 内容（有/无点号）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）]\s*(?:[:.。]\s*|\s+)([\s\S]+)/g,
-      replacement: '$3; $2',
-      description: '【括号编号-中文-英文括号-有/无点】移除编号，将名称移到末尾（(3.1) 推论 (名称) 内容 → 内容; 名称）'
-    },
-
-    // 6. 中文括号编号（英文括号）+ 关键词 + 名称（有/无点号，无内容）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）]\s*(?:[:.。]\s*)?$/g,
-      replacement: '$2',
-      description: '【括号编号-中文-英文括号-有/无点】仅保留名称（(3.1) 定理 (名称) → 名称）'
-    },
-
-    // 7. 中文括号编号（英文括号）+ 关键词 + 内容（有/无点号）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)\s*(?:[:.。]\s*|\s+)(.+)/g,
-      replacement: '$2',
-      description: '【括号编号-中文-英文括号-有/无点】移除编号和关键词（(3.1) 推论 内容 → 内容）'
-    },
-
-    // 8. 中文括号编号（英文括号）+ 关键词（有/无点号，兜底）
-    {
-      pattern: /^\(\d+(?:\.\d+)*\)\s*(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)\s*(?:[:.。]\s*)?$/g,
-      replacement: '',
-      description: '【括号编号-中文-英文括号-有/无点】移除整行（(3.1) 推论 → 空）'
-    },
-
-    // 9. 中文全角括号编号 + 关键词 + 名称 + 内容（有/无点号）
-    {
-      pattern: /^（\d+(?:\.\d+)*）\s*(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）]\s*(?:[:.。]\s*|\s+)([\s\S]+)/g,
-      replacement: '$3; $2',
-      description: '【括号编号-中文-全角括号-有/无点】移除编号，将名称移到末尾（（3.1）推论（名称）内容 → 内容; 名称）'
-    },
-
-    // 10. 中文全角括号编号 + 关键词 + 名称（有/无点号，无内容）
-    {
-      pattern: /^（\d+(?:\.\d+)*）\s*(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）]\s*(?:[:.。]\s*)?$/g,
-      replacement: '$2',
-      description: '【括号编号-中文-全角括号-有/无点】仅保留名称（（3.1）定理（名称）→ 名称）'
-    },
-
-    // 11. 中文全角括号编号 + 关键词 + 内容（有/无点号）
-    {
-      pattern: /^（\d+(?:\.\d+)*）\s*(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)\s*(?:[:.。]\s*|\s+)(.+)/g,
-      replacement: '$2',
-      description: '【括号编号-中文-全角括号-有/无点】移除编号和关键词（（3.1）推论 内容 → 内容）'
-    },
-
-    // 12. 中文全角括号编号 + 关键词（有/无点号，兜底）
-    {
-      pattern: /^（\d+(?:\.\d+)*）\s*(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)\s*(?:[:.。]\s*)?$/g,
-      replacement: '',
-      description: '【括号编号-中文-全角括号-有/无点】移除整行（（3.1）推论 → 空）'
-    },
-
-    // === 定理编号处理规则（按复杂度从高到低排列）===
-    // 兼容 OCR 提示词旧行为：定理编号可能被错误转换成连续带圈数字。
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s+(?:[①-⑳㉑-㉟㊱-㊿]\s*)+\s*\(([^)]+)\)[:：.。．]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【定理编号-带圈误转换】移除英文定理类带圈编号，将括号名称移到末尾'
+      pattern: /^[\s\S]+$/,
+      replacement: value => kbOCRConfig.removeOCRHeading(value),
+      description: '【定理编号】删除陈述标记、编号及括号名称，仅保留条件和结论'
     },
     {
-      pattern: /^(定理|引理|推论|命题|定义|例子)\s*(?:[①-⑳㉑-㉟㊱-㊿]\s*)+\s*[（(]([^)）]+)[)）][:：.。．]?\s*([\s\S]+)/g,
-      replacement: '$3; $2',
-      description: '【定理编号-带圈误转换】移除中文定理类带圈编号，将括号名称移到末尾'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s+(?:[①-⑳㉑-㉟㊱-㊿]\s*)+\s*\(([^)]+)\)[:：.。．]?\s*$/ig,
-      replacement: '$2',
-      description: '【定理编号-带圈误转换】仅保留英文定理名称'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|定义|例子)\s*(?:[①-⑳㉑-㉟㊱-㊿]\s*)+\s*[（(]([^)）]+)[)）][:：.。．]?\s*$/g,
-      replacement: '$2',
-      description: '【定理编号-带圈误转换】仅保留中文定理名称'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|例子|例|反例|注释|注|练习|习题|问题|题)\s*(?:[①-⑳㉑-㉟㊱-㊿]\s*)+[:.:]?\s*/g,
-      replacement: '',
-      description: '【定理编号-带圈误转换】移除中文定理类带圈编号'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Example|Counterexample|Remark|Exercise|Problem)\s+(?:[①-⑳㉑-㉟㊱-㊿]\s*)+[:.:]?\s*/ig,
-      replacement: '',
-      description: '【定理编号-带圈误转换】移除英文定理类带圈编号'
-    },
-
-    // 1. 处理带名称+内容的完整格式（最优先）
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s+\d+(?:\.\d+)*\s*\(([^)]+)\)[:：.。．]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '移除英文定理编号，将括号名称移到末尾'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|定义|例子)\s*\d+(?:\.\d+)*\s*[（(]([^)）]+)[)）][:：.。．]?\s*([\s\S]+)/g,
-      replacement: '$3; $2',
-      description: '移除中文定理编号，将括号名称移到末尾'
-    },
-
-    // 2. 处理仅有名称无内容的格式
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s+\d+(?:\.\d+)*\s*\(([^)]+)\)[:：.。．]?\s*$/ig,
-      replacement: '$2',
-      description: '仅保留英文定理名称（无后续内容）'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|定义|例子)\s*\d+(?:\.\d+)*\s*[（(]([^)）]+)[)）][:：.。．]?\s*$/g,
-      replacement: '$2',
-      description: '仅保留中文定理名称（无后续内容）'
-    },
-
-    // 3. 移除纯编号（兜底规则）
-    {
-      pattern: /^(定理|引理|推论|命题|例子|例|反例|注释|注|练习|习题|问题|题)\s*\d+(?:\.\d+)*[:.:]?\s*/g,
-      replacement: '',
-      description: '移除中文定理类纯编号'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Example|Counterexample|Remark|Exercise|Problem)\s+\d+(?:\.\d+)*[:.:]?\s*/ig,
-      replacement: '',
-      description: '移除英文定理类纯编号'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|定义|例子|例|反例)\s*(?=(设|令|若|如果|假设|假定|给定|任取|对于|存在|则|可得|证明|Let\b|Suppose\b|Assume\b|If\b|For\b|Given\b))/g,
-      replacement: '',
-      description: '【定理编号-无编号残留】移除行首定理类标签（推论设 B... → 设 B...）'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark)\s+(?![A-Z](?:\.\d+)+\b)(?=(Let|Suppose|Assume|If|For|Given|There|A|An|Every|Each|The)\b)/ig,
-      replacement: '',
-      description: '【定理编号-无编号残留】移除行首英文定理类标签（Corollary Suppose... → Suppose...）'
-    },
-
-    // === 定理编号前置格式处理规则 ===
-    // 1. 编号前置 + 带名称 + 有内容
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【编号前置-英文】移除编号，将名称移到末尾（4.1.3 Theorem (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）][:.:]?\s*([\s\S]+)/g,
-      replacement: '$3; $2',
-      description: '【编号前置-中文】移除编号，将名称移到末尾（4.1.3 定理 (名称) 内容 → 内容; 名称）'
-    },
-
-    // 2. 编号前置 + 带名称 + 无内容
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(Theorem|Lemma|Corollary|Proposition|Definition|Example)\s*\(([^)]+)\)[:.:]?\s*$/ig,
-      replacement: '$2',
-      description: '【编号前置-英文】仅保留名称（4.1.3 Theorem (Name) → Name）'
-    },
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(定理|引理|推论|命题|定义|例子)\s*[（(]([^)）]+)[)）][:.:]?\s*$/g,
-      replacement: '$2',
-      description: '【编号前置-中文】仅保留名称（4.1.3 定理 (名称) → 名称）'
-    },
-
-    // 3. 编号前置 + 无名称 + 有内容
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark|Exercise|Problem)[:.:]?\s+(.+)/ig,
-      replacement: '$2',
-      description: '【编号前置-英文】移除编号和关键词，保留内容（4.1.3 Theorem Content → Content）'
-    },
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)[:.:]?\s*(.+)/g,
-      replacement: '$2',
-      description: '【编号前置-中文】移除编号和关键词，保留内容（4.1.3 定理 内容 → 内容）'
-    },
-
-    // 4. 编号前置 + 无名称 + 无内容（兜底）
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(Theorem|Lemma|Corollary|Proposition|Definition|Example|Counterexample|Remark|Exercise|Problem)[:.:]?\s*$/ig,
-      replacement: '',
-      description: '【编号前置-英文】移除整行（4.1.3 Theorem → 空）'
-    },
-    {
-      pattern: /^\d+(?:\.\d+)*\s+(定理|引理|推论|命题|定义|例子|例|反例|注释|注|练习|习题|问题|题)[:.:]?\s*$/g,
-      replacement: '',
-      description: '【编号前置-中文】移除整行（4.1.3 定理 → 空）'
+      pattern: /^[\s\S]+$/,
+      replacement: value => kbOCRConfig.removeOCRReferences(value),
+      description: '删除正文编号引用与前后定位标签，保留文献及数学内容'
     },
 
     // === Question 问号强制规则 ===
@@ -1025,114 +930,11 @@ const kbOCRConfig = {
       description: '【猜想-全角括号】移除编号，保留关键词（（6.3）猜想 内容 → 猜想：内容）'
     },
 
-    // ==================== 附录编号处理（字母编号：A.1, B.2 等）====================
-
-    // 1. 括号编号格式 - 附录版本（6条规则）
-    {
-      pattern: /^(定理|引理|推论|命题|性质|公式|结论|结果)\s*[（(]\s*[A-Z](?:\.\d+)+\s*[)）]\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-括号+英文括号】移除附录编号，将括号名称移到末尾（定理（A.1）(Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|性质|公式|结论|结果)\s*[（(]\s*[A-Z](?:\.\d+)+\s*[)）][:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-括号】移除附录编号和关键词（定理(A.1)内容 → 内容）'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)\s+[A-Z](?:\.\d+)+\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-英文】移除英文定理附录编号，将括号名称移到末尾（Theorem A.1 (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)\s+[A-Z](?:\.\d+)+[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-英文无括号】移除英文定理附录编号和关键词（Theorem A.1 Content → Content）'
-    },
-    {
-      pattern: /^[（(]\s*[A-Z](?:\.\d+)+\s*[)）]\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$2; $1',
-      requiresImage: true,
-      description: '【附录-仅括号+英文括号】移除附录编号，将名称移到末尾（（A.1）(Name) Content → Content; Name）'
-    },
     {
       pattern: /^[（(]\s*[A-Z](?:\.\d+)+\s*[)）][:.:]?\s*(.+)/ig,
-      replacement: '$1',
+      replacement: value => kbOCRConfig.removeOCRHeading('定理 ' + value),
       requiresImage: true,
-      description: '【附录-仅括号】移除附录编号（（A.1）内容 → 内容）'
-    },
-
-    // 2. 定理编号处理 - 附录版本（6条规则）
-    {
-      pattern: /^(定理|引理|推论|命题|性质|公式|结论|结果)\s+[A-Z](?:\.\d+)+\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-定理编号+括号】移除附录编号，将括号名称移到末尾（定理 A.1 (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^(定理|引理|推论|命题|性质|公式|结论|结果)\s+[A-Z](?:\.\d+)+[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-定理编号】移除附录编号和关键词（定理 A.1 内容 → 内容）'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)\s+[A-Z](?:\.\d+)+\s+\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-英文定理编号+括号】移除附录编号，将括号名称移到末尾（Theorem A.1 (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)\s+[A-Z](?:\.\d+)+[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-英文定理编号】移除附录编号和关键词（Theorem A.1 Content → Content）'
-    },
-    {
-      pattern: /^(证明|Proof)\s+[A-Z](?:\.\d+)+[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-证明编号】移除附录证明编号和关键词（证明 A.1 内容 → 内容）'
-    },
-    {
-      pattern: /^(注|注记|备注|Remark|Note)\s+[A-Z](?:\.\d+)+[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-注记编号】移除附录注记编号和关键词（注 A.1 内容 → 内容）'
-    },
-
-    // 3. 编号前置格式 - 附录版本（8条规则）
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(定理|引理|推论|命题|性质|公式|结论|结果)\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-编号前置+括号】移除前置附录编号，将括号名称移到末尾（A.1 定理 (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(定理|引理|推论|命题|性质|公式|结论|结果)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-编号前置】移除前置附录编号和关键词（A.1 定理 内容 → 内容）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)\s*\(([^)]+)\)[:.:]?\s*([\s\S]+)/ig,
-      replacement: '$3; $2',
-      description: '【附录-英文编号前置+括号】移除前置附录编号，将括号名称移到末尾（A.1 Theorem (Name) Content → Content; Name）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(Theorem|Lemma|Corollary|Proposition|Property|Formula|Conclusion|Result)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-英文编号前置】移除前置附录编号和关键词（A.1 Theorem Content → Content）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(证明|Proof)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-证明编号前置】移除前置附录证明编号和关键词（A.1 证明 内容 → 内容）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(注|注记|备注|Remark|Note)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-注记编号前置】移除前置附录注记编号和关键词（A.1 注 内容 → 内容）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(假设|猜想|Assumption|Conjecture)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-假设编号前置】移除前置附录假设编号和关键词（A.1 假设 内容 → 内容）'
-    },
-    {
-      pattern: /^[A-Z](?:\.\d+)+\s+(问题|Question)[:.:]?\s*(.+)/ig,
-      replacement: '$2',
-      description: '【附录-问题编号前置】移除前置附录问题编号和关键词（A.1 问题 内容 → 内容）'
+      description: '【附录-仅括号】移除已确认的附录编号及名称'
     },
 
     {
@@ -3245,6 +3047,140 @@ class KnowledgeBaseTemplate {
     return template
   }
 
+  // Legacy JSON importers wrote these placeholders directly. Ordinary template
+  // comments also appear as HtmlComment in MNComments; type alone is not a fault.
+  static isImportedPlaceholderHeader(comment) {
+    const type = this.getSafeCommentType(comment)
+    if (type !== "HtmlNote" && type !== "HtmlComment") return false
+    const label = this.getSafeCommentText(comment)
+    return !!label && String(comment.html || "") === '<span style="font-weight:bold">' + label + '</span>'
+  }
+
+  static hasCompleteMakeCardFields(note, noteType) {
+    const type = this.types[noteType]
+    if (!type || !Array.isArray(type.fields) || !type.fields.length) return false
+    const names = (this.parseNoteComments(note).htmlCommentsTextArr || []).map(name => this.normalizeFieldName(name))
+    return JSON.stringify(names) === JSON.stringify(type.fields.map(name => this.normalizeFieldName(name)))
+  }
+
+  // Call only for newly created import cards, inside the caller's native undo
+  // group. Ordinary make/repair/replay must preserve existing card widths.
+  static setNewImportedCardWidth(note) {
+    const controller = MNUtil.studyController
+    if (!controller || typeof controller.setMindMapNodeWidths !== "function") return { applied: false, reason: "unsupported" }
+    const noteId = String(note && note.noteId || "").trim()
+    const notebookId = String(note && note.notebookId || "").trim()
+    if (!noteId || !notebookId || notebookId !== String(MNUtil.currentNotebookId || "")) throw new Error("导入卡片宽度设置的学习集不一致")
+    const result = controller.setMindMapNodeWidths([{ noteId, width: 1072 }], notebookId)
+    if (!result || result.ok !== true || Number(result.updated) !== 1 || (result.skipped && result.skipped.length)) {
+      throw new Error("导入卡片宽度设置失败，请撤销本批导入后检查")
+    }
+    return { applied: true, width: 1072 }
+  }
+
+  static getEmptyCardTemplateSpec(noteType) {
+    const type = this.types[noteType]
+    if (!type) throw new Error("无法确定制卡类型")
+    const raw = this.requireMakeCardTemplate(type.templateNoteId, noteType)
+    const template = raw.MNComments ? raw : MNNote.new(raw, false)
+    const comments = this.getSafeComments(template, false)
+    const fields = (this.parseNoteComments(template).htmlCommentsObjArr || []).map(field => {
+      const indices = this.getRawCommentIndicesForManagerIndices(template, [field.index])
+      if (indices.length !== 1) throw new Error("模板字段位置无法唯一确认")
+      const comment = comments[indices[0]]
+      if (this.isImportedPlaceholderHeader(comment)) throw new Error("配置模板含异常导入字段，请先选择正常模板")
+      return { name: this.normalizeFieldName(field.text), signature: this.getLegacyCommentContentSignature(comment) }
+    })
+    if (fields.length !== comments.length || new Set(fields.map(field => field.name)).size !== fields.length ||
+        JSON.stringify(fields.map(field => field.name)) !== JSON.stringify(type.fields.map(field => this.normalizeFieldName(field)))) {
+      throw new Error("配置模板字段与当前制卡类型不一致，未创建卡片")
+    }
+    return { templateId: String(type.templateNoteId), fields }
+  }
+
+  static withImportedTemplateRepair(note, execute, options = {}) {
+    const original = this.getSafeComments(note, false)
+    const bad = original.map((comment, index) => this.isImportedPlaceholderHeader(comment) ? index : -1).filter(index => index >= 0)
+    if (!bad.length) return { handled: false }
+    this.assertSynchronousMakeAvailable(note)
+    this.checkExcerptShellLocation(note, "repairImportedTemplate")
+    if (note.originNoteId && String(note.originNoteId) !== String(note.noteId)) throw new Error("引用卡片不能直接修补字段，请定位原卡片")
+    const noteType = options.noteType || this.getNoteType(note, true) || this.getNoteTypeByColor(note.colorIndex)
+    const type = this.types[noteType]
+    if (!type) throw new Error("无法确定异常字段所属的制卡类型，未修补")
+    const rawTemplate = this.requireMakeCardTemplate(type.templateNoteId, noteType)
+    const template = rawTemplate.MNComments ? rawTemplate : MNNote.new(rawTemplate, false)
+    const templateComments = this.getSafeComments(template, false)
+    const templateFields = this.parseNoteComments(template).htmlCommentsObjArr || []
+    const replacementIndices = bad.map(index => {
+      const label = this.normalizeFieldName(this.getSafeCommentText(original[index]))
+      const matches = templateFields.filter(field => this.normalizeFieldName(field.text) === label)
+      if (matches.length !== 1) throw new Error("异常字段无法唯一对应配置模板：" + label)
+      const positions = this.getRawCommentIndicesForManagerIndices(template, [matches[0].index])
+      if (positions.length !== 1 || this.isImportedPlaceholderHeader(templateComments[positions[0]])) throw new Error("配置模板字段不可用于修补：" + label)
+      return positions[0]
+    })
+    if (new Set(replacementIndices).size !== replacementIndices.length) throw new Error("异常字段重复，未自动删除；请先核对字段内容")
+    const signature = comment => this.getLegacyCommentContentSignature(comment)
+    const originalSignatures = original.map(signature)
+    const selected = replacementIndices.slice().sort((a, b) => a - b)
+    const templateSignatures = selected.map(index => signature(templateComments[index]))
+    let result, started = false, completed = false, callbackError = null
+    const repair = () => {
+      if (JSON.stringify(this.getSafeComments(note, false).map(signature)) !== JSON.stringify(originalSignatures)) throw new Error("卡片内容已变化，未修补")
+      if (typeof KnowledgeBaseCommentMove === "undefined") throw new Error("评论顺序组件未加载，未修补")
+      // Clone first, retain only verified template headers; never manufacture HTML.
+      started = true
+      const copy = template.clone(false)
+      const retained = this.resolveClonedCommentIndicesBySourceIndices(template, selected, copy)
+      if (retained.length !== selected.length || retained.some(index => index < 0) || new Set(retained).size !== retained.length) throw new Error("模板字段副本不完整，请撤销本次制卡")
+      copy.removeCommentsByIndexArr(Array.from({ length: copy.comments.length }, (_, index) => index).filter(index => !retained.includes(index)).reverse())
+      if (JSON.stringify(this.getSafeComments(copy, false).map(signature)) !== JSON.stringify(templateSignatures)) throw new Error("模板字段副本不一致，请撤销本次制卡")
+      copy.title = ""
+      // Use the same native merge as normal template creation. mergeInto also
+      // rewrites links and is unsuitable for a lossless header replacement.
+      note.merge(copy.note)
+      const allSignatures = originalSignatures.concat(templateSignatures)
+      const verify = order => {
+        if (JSON.stringify(this.getSafeComments(note, false).map(signature)) !== JSON.stringify(order.map(index => allSignatures[index]))) throw new Error("字段修补内容核验失败，请撤销本次制卡")
+      }
+      let order = allSignatures.map((_, index) => index)
+      verify(order)
+      // Move each real header to the old header's position. Body/link/media
+      // occurrences retain their original order and field ownership throughout.
+      bad.forEach((oldIndex, index) => {
+        const replacement = original.length + selected.indexOf(replacementIndices[index])
+        const movement = KnowledgeBaseCommentMove.plan(order.length, [order.indexOf(replacement)], order.indexOf(oldIndex))
+        note.moveCommentsByIndexArr(movement.selected, movement.target)
+        order = movement.order.map(position => order[position])
+        verify(order)
+      })
+      const obsolete = new Set(bad)
+      const remove = order.map((token, index) => obsolete.has(token) ? index : -1).filter(index => index >= 0)
+      // Only discard old headers after every copied field and all original data
+      // have survived the merge and moves with their exact occurrence counts.
+      verify(order)
+      note.removeCommentsByIndexArr(remove.sort((a, b) => b - a))
+      order = order.filter(token => !obsolete.has(token))
+      verify(order)
+      result = execute()
+      completed = true
+    }
+    const guardedRepair = () => {
+      try { repair() } catch (error) { callbackError = error; throw error }
+    }
+    try {
+      if (options.undoGrouping === false || (MNUtil._undoGroupingDepth || 0) > 0) guardedRepair()
+      else MNUtil.undoGrouping(guardedRepair, note.notebookId)
+      if (callbackError) throw callbackError
+      if (!completed) throw new Error("字段修补未执行完成")
+    } catch (error) {
+      if (started) error.requiresUndo = true
+      throw error
+    }
+    return { handled: true, result }
+  }
+
   // Read the prospective parent through a JS-only wrapper before any native move.
   static assertMakeCardTemplateAvailable(note, options = {}) {
     if (!note) throw new Error("缺少待制卡卡片")
@@ -3365,6 +3301,8 @@ class KnowledgeBaseTemplate {
   }
 
   static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {
+    const repaired = this.withImportedTemplateRepair(note, () => this.makeCard(note, addToReview, reviewEverytime, { ...options, undoGrouping: false, preserveExistingFieldContent: true, throwOnFailure: true }), options)
+    if (repaired.handled) return repaired.result
     addToReview = !!addToReview && this.shouldAutoAddToReview()
     if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
@@ -3413,6 +3351,7 @@ class KnowledgeBaseTemplate {
       const lockedNoteType = options.noteType || quickReadingPolicy.noteType || this.getNoteType(note, true) || this.getNoteTypeByColor(note && note.colorIndex)
       const sourceNoteId = String(note && note.noteId || "")
       const wasLegacy = this.isOldTemplateCard(note) || note._kbNeedsLegacyTemplate === true
+      const preserveExistingFieldContent = options.preserveExistingFieldContent === true || this.hasCompleteMakeCardFields(note, lockedNoteType)
 
       let stepStart = this._makeCardPerfNow();
       this.sanitizeNoteCommentsForMake(note)
@@ -3433,7 +3372,7 @@ class KnowledgeBaseTemplate {
       // })
 
       stepStart = this._makeCardPerfNow();
-      this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: lockedNoteType, moveTrailingContent: !wasLegacy }) // 合并模板卡片并自动移动内容
+      this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: lockedNoteType, preserveExistingFieldContent, moveTrailingContent: !wasLegacy }) // 合并模板卡片并自动移动内容
       this._recordMakeCardPerf(perf, "mergeTemplateAndAutoMoveNoteContent", stepStart);
       // KnowledgeBaseUtils.log("完成 mergeTemplateAndAutoMoveNoteContent", "makeCard", {
       //   step: "mergeTemplateAndAutoMoveNoteContent",
@@ -3441,7 +3380,7 @@ class KnowledgeBaseTemplate {
       // })
 
       stepStart = this._makeCardPerfNow();
-      this.templateMergedCardMake(note, lockedNoteType, { preserveExistingFieldContent: wasLegacy })
+      this.templateMergedCardMake(note, lockedNoteType, { preserveExistingFieldContent: wasLegacy || preserveExistingFieldContent })
       this._recordMakeCardPerf(perf, "templateMergedCardMake", stepStart);
       // KnowledgeBaseUtils.log("完成 templateMergedCardMake", "makeCard", {
       //   step: "templateMergedCardMake",
@@ -3686,6 +3625,8 @@ class KnowledgeBaseTemplate {
    * 一键制卡（支持摘录版本）
    */
   static makeNote(note, addToReview = true, reviewEverytime = true, focus = true, options = {}) {
+    const repaired = this.withImportedTemplateRepair(note, () => this.makeNote(note, addToReview, reviewEverytime, focus, { ...options, undoGrouping: false, preserveExistingFieldContent: true, throwOnFailure: true }), options)
+    if (repaired.handled) return repaired.result
     addToReview = !!addToReview && this.shouldAutoAddToReview()
     if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
@@ -3814,7 +3755,7 @@ class KnowledgeBaseTemplate {
         // 🚀 性能优化：提前获取类型，后续方法会从缓存获取，避免重复查找
         stepStart = this._makeCardPerfNow();
         const noteType = lockedNoteType || this.getNoteType(note);
-        this._recordMakeCardPerf(perf, "classification.getNoteType", stepStart, { noteType });
+        this._recordMakeCardPerf(perf, "classification.getNoteType", stepStart, { noteType, preserveExistingFieldContent: options.preserveExistingFieldContent });
         // KnowledgeBaseUtils.log("归类模式：获取卡片类型", "makeNote", {
         //   noteId: note.noteId,
         //   noteType: noteType
@@ -3825,7 +3766,7 @@ class KnowledgeBaseTemplate {
           syncContainLinks: false,
           syncIndex: false,
         })  // 传递类型，避免内部重新查找
-        this._recordMakeCardPerf(perf, "classification.changeTitle", stepStart, { noteType });
+        this._recordMakeCardPerf(perf, "classification.changeTitle", stepStart, { noteType, preserveExistingFieldContent: options.preserveExistingFieldContent });
         // KnowledgeBaseUtils.log("归类模式：完成 changeTitle", "makeNote", {
         //   noteId: note.noteId,
         //   stepDurationMs: Date.now() - classificationStartTime
@@ -3842,7 +3783,7 @@ class KnowledgeBaseTemplate {
 
         // const mergeStartTime = Date.now();
         stepStart = this._makeCardPerfNow();
-        this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType })
+        this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType, preserveExistingFieldContent: options.preserveExistingFieldContent })
         this._recordMakeCardPerf(perf, "classification.mergeTemplateAndAutoMoveNoteContent", stepStart);
         // KnowledgeBaseUtils.log("归类模式：完成 mergeTemplateAndAutoMoveNoteContent", "makeNote", {
         //   noteId: note.noteId,
@@ -3949,7 +3890,7 @@ class KnowledgeBaseTemplate {
           }
           stepStart = this._makeCardPerfNow();
           if (wasLegacy) this.ensureLegacyCardTemplate(processedNote, lockedNoteType || this.getNoteType(processedNote, true))
-          this.mergeTemplateAndAutoMoveNoteContent(processedNote, false, { noteType: lockedNoteType })
+          this.mergeTemplateAndAutoMoveNoteContent(processedNote, false, { noteType: lockedNoteType, preserveExistingFieldContent: options.preserveExistingFieldContent })
           this._recordMakeCardPerf(perf, "preProcess.mergeTemplateAndAutoMoveNoteContent", stepStart);
           stepStart = this._makeCardPerfNow();
           const applicationClassificationLinkResult = this.moveClassificationLinksFromApplicationToRelatedField(processedNote)
@@ -4027,6 +3968,7 @@ class KnowledgeBaseTemplate {
         stepStart = this._makeCardPerfNow();
         const madeNote = this.makeCard(processedNote, addToReview, reviewEverytime, {
           silent: options.silent,
+          preserveExistingFieldContent: options.preserveExistingFieldContent,
           throwOnFailure: options.throwOnFailure === true,
           noteType: lockedNoteType,
           deferFinalIndexSync: options.deferFinalIndexSync,
@@ -5662,6 +5604,9 @@ class KnowledgeBaseTemplate {
     const safeText = this.escapeMarkdownLinkText(displayText || "链接");
     const safeUrl = this.escapeMarkdownLinkUrl(noteUrl || "");
     const linkText = `[${safeText}](${safeUrl})`;
+    if ([safeText, safeUrl, linkText].some(text => /[\uD800-\uDFFF]/u.test(text))) {
+      throw new Error('native-text-malformed-utf16');
+    }
     return options.listItem === true ? `- ${linkText}` : linkText;
   }
 
@@ -5682,8 +5627,8 @@ class KnowledgeBaseTemplate {
     const b = String(textB || "");
     const max = Math.min(a.length, b.length);
     let index = 0;
-    while (index < max && a.charAt(index) === b.charAt(index)) {
-      index++;
+    while (index < max && a.codePointAt(index) === b.codePointAt(index)) {
+      index += a.codePointAt(index) > 0xFFFF ? 2 : 1;
     }
     return index;
   }
@@ -5691,7 +5636,13 @@ class KnowledgeBaseTemplate {
   static findRelativeDisplayStartFromCommonPrefix(childContent, prefixLength) {
     const text = String(childContent || "");
     if (!text || prefixLength <= 0) return 0;
-    const boundedPrefixLength = Math.min(prefixLength, text.length);
+    let boundedPrefixLength = Math.min(Math.max(0, Math.floor(prefixLength) || 0), text.length);
+    // A caller-supplied UTF-16 offset must not split a surrogate pair.
+    if (boundedPrefixLength > 0 &&
+      text.charCodeAt(boundedPrefixLength - 1) >= 0xD800 && text.charCodeAt(boundedPrefixLength - 1) <= 0xDBFF &&
+      text.charCodeAt(boundedPrefixLength) >= 0xDC00 && text.charCodeAt(boundedPrefixLength) <= 0xDFFF) {
+      boundedPrefixLength--;
+    }
     const before = text.slice(0, boundedPrefixLength);
     const separators = ["｜", "|"];
     let start = -1;
@@ -7943,12 +7894,11 @@ class KnowledgeBaseTemplate {
     const focus = MNNote.getFocusNote();
     if (focus) selected.push(focus);
     if (!selected.some(n => protectedNotes.has(String(n.noteId || "")))) return false;
-    const parents = sources.map(n => this.getCardMigrationParent(n));
-    const candidates = options.preferFallback === true ? [fallbackNote].concat(parents) : parents.concat([fallbackNote]);
-    const retained = candidates.find(n => n && n.noteId && !protectedNotes.has(String(n.noteId)) && String(n.notebookId || notebookId) === notebookId);
+    const canRetain = n => n && n.noteId && !protectedNotes.has(String(n.noteId)) && String(n.notebookId || notebookId) === notebookId;
+    const retained = options.preferFallback === true && canRetain(fallbackNote) ? fallbackNote
+      : sources.map(n => this.getCardMigrationParent(n)).concat([fallbackNote]).find(canRetain);
     if (!retained) throw new Error("当前选中来源缺少可保留的父卡片，未开始整理");
-    const fingerprint = n => JSON.stringify([n.title || n.noteTitle, n.colorIndex, n.excerptText, n.excerptPic,
-      this.getCardMigrationParent(n)?.noteId, n.groupNoteId, this.getSafeComments(n, false),
+    const fingerprint = n => JSON.stringify([String(n.noteId || ""), String(n.notebookId || ""), n.groupNoteId,
       Array.from(n.childNotes || []).map(child => String(child.noteId))]);
     const before = new Map(Array.from(protectedNotes, ([id]) => [id, fingerprint(fresh(id))]));
     const assertUnchanged = () => {
@@ -9526,6 +9476,7 @@ class KnowledgeBaseTemplate {
    */
   static mergeTemplateAndAutoMoveNoteContent(note, directly, options = {}) {
     if (options.moveTrailingContent !== false) this.moveTrailingContentToDefaultField(note, options.noteType || null)
+    if (options.preserveExistingFieldContent === true && this.hasHtmlCommentSafe(note)) return
     const lockedNoteType = options && options.noteType ? String(options.noteType) : null
     const perf = this._beginMakeCardPerf("mergeTemplateAndAutoMoveNoteContent", note, { directly: !!directly });
     let stepStart = this._makeCardPerfNow();
@@ -15631,16 +15582,30 @@ class KnowledgeBaseTemplate {
       KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, 'prompt.beforeUserInput', {
         contentInTitle,
       })
+      const rawSourceContent = titleParts && typeof titleParts.content === "string" ? titleParts.content : ""
+      const lastColonIndex = rawSourceContent.lastIndexOf("：")
+      const colonCommonPrefix = lastColonIndex > 0 ? this.normalizeTitleSpaces(rawSourceContent.slice(0, lastColonIndex).trim()) : ""
+      const colonCurrentSuffix = lastColonIndex > 0 ? this.normalizeTitleSpaces(rawSourceContent.slice(lastColonIndex + 1).trim()) : ""
+      const canSplitColonClassification = !!(
+        this.getNoteType(note) === "归类" &&
+        note && note.parentNote &&
+        colonCommonPrefix &&
+        colonCurrentSuffix
+      )
+      const promptButtons = [
+        "取消",
+        "连续向下「顺序」增加模板",  // 1
+        "增加兄弟层级模板",  // 2
+        "向上层增加模板",  // 3
+        "连续向下「倒序」增加模板",  // 4
+      ]
+      if (canSplitColonClassification) {
+        promptButtons.push("提取冒号前公共前缀建父归类并建同级分支") // 5
+      }
       let userInputRes = await MNUtil.userInput(
         "增加模板",
         "请输入标题并选择类型",
-        [
-          "取消",
-          "连续向下「顺序」增加模板",  // 1
-          "增加兄弟层级模板",  // 2
-          "向上层增加模板",  // 3
-          "连续向下「倒序」增加模板",  // 4
-        ],
+        promptButtons,
         { default: contentInTitle }
       )
       KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, 'prompt.afterUserInput', {
@@ -16031,6 +15996,93 @@ class KnowledgeBaseTemplate {
               noteId: note ? note.noteId : '',
             })
             MNUtil.showHUD(`连续向下顺序增加模板失败：${error.message || error}`);
+          }
+          break;
+        case 5:
+          try {
+            if (!canSplitColonClassification || !note || !note.parentNote) {
+              MNUtil.showHUD("当前卡片不支持按全角冒号提取公共前缀");
+              KnowledgeBaseUtils.finishPersistentDiagnosticSession(diagnosticSession, 'skipped', {
+                reason: 'colon_split_unsupported',
+                sourceNoteId: note ? note.noteId : '',
+              })
+              return;
+            }
+            noteType = titleParts.type || defaultType || "命题";
+            parentNote = note.parentNote;
+            const trimmedInput = this.normalizeTitleSpaces(String(userInputTitle || "").trim());
+            let siblingContent = "";
+            if (!trimmedInput || trimmedInput === this.normalizeTitleSpaces(rawSourceContent)) {
+              if (colonCurrentSuffix === "充分条件") {
+                siblingContent = this.normalizeTitleSpaces(`${colonCommonPrefix}：等价刻画/充要条件`);
+              } else if (colonCurrentSuffix === "等价刻画/充要条件" || colonCurrentSuffix === "充要条件") {
+                siblingContent = this.normalizeTitleSpaces(`${colonCommonPrefix}：充分条件`);
+              } else {
+                MNUtil.showHUD("请在输入框填写新同级分支名称或冒号后缀");
+                KnowledgeBaseUtils.finishPersistentDiagnosticSession(diagnosticSession, 'cancelled', {
+                  reason: 'colon_split_missing_sibling_suffix',
+                  sourceNoteId: note ? note.noteId : '',
+                })
+                return;
+              }
+            } else if (trimmedInput.includes("：")) {
+              siblingContent = trimmedInput;
+            } else {
+              const cleanSuffix = trimmedInput.replace(/^[:：]\s*/, "");
+              siblingContent = this.normalizeTitleSpaces(`${colonCommonPrefix}：${cleanSuffix}`);
+            }
+            intelligentType = this.getTypeFromInputText(siblingContent);
+            titleType = intelligentType || noteType;
+            const expectedCommonParentTitle = this.normalizeTitleSpaces(`“${colonCommonPrefix}”相关${noteType}`);
+
+            runCreation(() => {
+              let commonParentNote = null;
+              const parentParts = this.parseNoteTitle(parentNote) || {};
+              const parentIsAlreadyCommon = (
+                this.getNoteType(parentNote) === "归类" &&
+                this.normalizeTitleSpaces(parentParts.content || "") === colonCommonPrefix &&
+                (parentParts.type || noteType) === noteType
+              );
+              if (parentIsAlreadyCommon) {
+                commonParentNote = parentNote;
+              } else {
+                const siblingMatches = Array.from(parentNote.childNotes || []).filter((candidate) => (
+                  candidate &&
+                  String(candidate.noteId) !== String(note.noteId) &&
+                  this.getNoteType(candidate) === "归类" &&
+                  this.normalizeTitleSpaces(candidate.noteTitle || candidate.title || "") === expectedCommonParentTitle
+                ));
+                if (siblingMatches.length > 0) {
+                  commonParentNote = siblingMatches[0];
+                  commonParentNote.addChild(note);
+                  this.linkParentNote(note, true);
+                } else {
+                  commonParentNote = MNNote.clone(this.requireConfiguredReference(this.types["归类"].templateNoteId));
+                  commonParentNote.noteTitle = expectedCommonParentTitle;
+                  trackCreatedTemplateNote(commonParentNote);
+                  parentNote.addChild(commonParentNote);
+                  if (Number.isFinite(Number(note.indexInBrotherNotes))) {
+                    commonParentNote.moveTo(Number(note.indexInBrotherNotes) + 1);
+                  }
+                  commonParentNote.addChild(note);
+                  this.linkParentNote(commonParentNote);
+                  this.linkParentNote(note, true);
+                  KnowledgeBaseIndexer.addToIncrementalIndex(commonParentNote);
+                }
+              }
+              const siblingBranchNote = this.createClassificationNoteAsChildNote(commonParentNote, siblingContent, titleType);
+              trackCreatedTemplateNote(siblingBranchNote);
+              KnowledgeBaseIndexer.addToIncrementalIndex(siblingBranchNote);
+              lastClassificationNote = siblingBranchNote;
+            }, {
+              feature: "mnknowledgebase.addTemplate.noGlobalDBRefresh",
+              finalRefreshAfterDBChanged: true,
+            });
+          } catch (error) {
+            KnowledgeBaseUtils.persistentDiagnosticStepError(diagnosticSession, 'case5.colonSplit.error', error, {
+              noteId: note ? note.noteId : '',
+            })
+            MNUtil.showHUD(`提取冒号前公共前缀失败：${error.message || error}`);
           }
           break;
       }
@@ -23296,7 +23348,9 @@ class KnowledgeBaseTemplate {
           // })
 
         }
-        this.autoMoveNewContent(note, lockedNoteType) // 内容归位不属于可延后的正式制卡副作用
+        if (options.preserveExistingFieldContent !== true && !this.hasCompleteMakeCardFields(note, lockedNoteType || this.getNoteType(note))) {
+          this.autoMoveNewContent(note, lockedNoteType)
+        } // Complete fields already own their body; repeated make must not reassign it.
         // KnowledgeBaseUtils.log("完成 autoMoveNewContent（已合并模板）", "processNote", {
         //   step: "autoMoveNewContent",
         //   noteId: note.noteId
@@ -29226,6 +29280,8 @@ class KnowledgeBaseUtils {
       'searchDebug',    // #408, #416
       'searchPerf',     // #408, #416
       'startupPerf',    // #408, #416
+      'chapterPrep',    // chapter reading prep & MNPinner backfill diagnostics
+      'planEntry',      // organization/chapter-prep menu & receipt diagnostics
     ].some(prefix => normalizedSource === prefix || normalizedSource.indexOf(prefix + '.') === 0)
   }
 
@@ -30640,6 +30696,7 @@ class KnowledgeBaseNetwork {
 ### 下标问题
 - 下标位置、附着对象和作用范围必须依据原图确认。X1、Y2、Z3 等识别稿不能单独作为下标证据；原图是行内字符时保持行内字符。
 - 原图确认是下标时，可优先把 a_i、x_n、y_k 等写成准确的 Unicode 下标；复杂指标保留原有层级，不凭识别稿中的 _ 重新猜测原图。
+- 原图确认 B 是 M 的下标时，纯文本保留 M_{B} 或 M_B，Markdown 保留 $M_B$ 或 $M_{B}$。大写 B 没有准确的 Unicode 下标，禁止将 M_B 清洗为 MB、Mᵦ 或 M_b。识别稿中的 MB 必须回看原图确认，不能仅凭字串补出下标。
 - Unicode 下标字符集：₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓₔᵦᵧᵨᵩᵪ
 
 ### 上标问题
@@ -30786,7 +30843,7 @@ class KnowledgeBaseNetwork {
 **示例 4：数学陈述编号（禁止转换）**
 - 输入：引理 1.2.3（正算子的强极限仍为正）若 A_λ≥0 且 A_λ→A（SOT）, 则 A≥0
 - ❌ 错误：引理 ① ② ③（正算子的强极限仍为正）若 A_λ≥0 且 A_λ→A（SOT）, 则 A≥0
-- ✅ 正确：若 A_λ≥0 且 A_λ→A（SOT）, 则 A≥0; 正算子的强极限仍为正
+- ✅ 正确：若 A_λ≥0 且 A_λ→A（SOT）, 则 A≥0
 
 ### 注意事项
 - 保持序号的顺序对应关系
@@ -30819,6 +30876,19 @@ class KnowledgeBaseNetwork {
    * OCR 人名处理规则
    * 所有 OCR 提示词共享的人名处理规范
    */
+  static OCRTitleCleanupRules = `
+**标题清洗规则**：
+- 删除正文中的编号引用及引用名称，例如 (命题 1.9 与命题 1.10)、(推论 4.22)、根据定理 2.3；整理删除后多余的连接词、空括号和标点。
+- 删除陈述标记、编号以及附带的命题名称、概括性标题和教材定位标签，例如 (素数阶分类; T-01)。前置、后置、以逗号或分号连接的附注均直接删除，不把名称移到末尾；没有定位编号的标题附注也删除。
+- 标题只保留原文的条件和结论；正文中实际定义的概念、有效限定说明、函数参数、收敛方式 (SOT)、公式分组和数学数值必须保留。
+- 保留文献引用 [1]、[1, 2]、[5, p. 15, Proposition]；删除附注时也必须保留附注内的文献引用和有效说明。
+- 正文标点统一使用西文标点 , . : ; ! ? ( ) [ ] " '；逗号、冒号及句间句点后用一个空格，普通标题内的分号按现有约定改为逗号，只有明确的标题变体分隔符保留分号。
+- 删除标题末尾的句号、逗号、分号、冒号、问号和感叹号；保留公式、文献引用和引号的闭合符号。
+- 数学公式中的标点、上下标和运算符遵从原图；小数点、公式参数分隔符和数学括号不按正文标点重排。
+- 示例：定理 1.7 (素数阶分类; T-01). 设 p≥5 为素数，B 为 p 阶有限 Blaschke 积。 → 设 p≥5 为素数, B 为 p 阶有限 Blaschke 积
+- 示例：若 Aₙ≥0 且 Aₙ→A (SOT)，则 A≥0；正算子的强极限仍为正。 → 若 Aₙ≥0 且 Aₙ→A (SOT), 则 A≥0
+`
+
   static OCRNameHandlingRules = `
 **人名处理规则**：
 - ✅ 人名始终保持原文拼写：Clark, Aleksandrov, Fourier, Cauchy
@@ -30862,6 +30932,7 @@ class KnowledgeBaseNetwork {
 1. 单层下标能逐字符完整转换时，优先全部使用 Unicode 下标。
    常用可用字符：₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓₔᵦᵧᵨᵩᵪ。
 2. Unicode 无法准确表达下标时，允许保留必要的 _ 和原有公式结构，尽量用清晰的 \`_{...}\` 分组表达作用范围；不为排版强制重写或删除语义有效的内容，也不通过混搭改变下标范围。
+   原图确认的大写下标 B、H、K 等必须保留大小写和下标标记，例如 \`M_{B}\`、\`M_B\`。不得因缺少 Unicode 字符而删除 _ 后输出 \`MB\`，也不得改用小写 b 或希腊字母 β 的下标替代 B。原图同一基线的 \`MB\` 仍须保持原样。
 3. 两重及以上的嵌套下标必须保留层级与作用范围，可使用带花括号的 LaTeX 或其他同样明确的表达。若 A 的下标是 B，而 B 的下标是 C，可写成 \`A_{B_C}\`；不得用有歧义的 \`A_B_C\` 改变层级，也不得压平成连续 Unicode 下标。
 
 **下标示例**：
@@ -30957,6 +31028,7 @@ class KnowledgeBaseNetwork {
     const enableTheoremCleanup = forceTheoremHeadingCleanup || this.shouldApplyTheoremHeadingCleanup(note)
     return {
       disableTheoremHeadingCleanup: !enableTheoremCleanup,
+      normalizeTitlePunctuation: true,
     }
   }
 
@@ -30981,6 +31053,7 @@ class KnowledgeBaseNetwork {
       a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ',
       l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ',
       s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ',
+      ə: 'ₔ', β: 'ᵦ', γ: 'ᵧ', ρ: 'ᵨ', φ: 'ᵩ', χ: 'ᵪ',
     }
     const superscript = {
       '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
@@ -30990,6 +31063,10 @@ class KnowledgeBaseNetwork {
       g: 'ᵍ', h: 'ʰ', i: 'ⁱ', j: 'ʲ', k: 'ᵏ', l: 'ˡ',
       m: 'ᵐ', n: 'ⁿ', o: 'ᵒ', p: 'ᵖ', r: 'ʳ', s: 'ˢ',
       t: 'ᵗ', u: 'ᵘ', v: 'ᵛ', w: 'ʷ', x: 'ˣ', y: 'ʸ', z: 'ᶻ',
+      A: 'ᴬ', B: 'ᴮ', D: 'ᴰ', E: 'ᴱ', G: 'ᴳ', H: 'ᴴ', I: 'ᴵ',
+      J: 'ᴶ', K: 'ᴷ', L: 'ᴸ', M: 'ᴹ', N: 'ᴺ', O: 'ᴼ', P: 'ᴾ',
+      R: 'ᴿ', T: 'ᵀ', U: 'ᵁ', W: 'ᵂ',
+      α: 'ᵅ', β: 'ᵝ', γ: 'ᵞ', δ: 'ᵟ', θ: 'ᶿ', φ: 'ᵠ', χ: 'ᵡ',
     }
     const table = kind === 'subscript' ? subscript : superscript
     let converted = ''
@@ -31007,6 +31084,13 @@ class KnowledgeBaseNetwork {
       .replace(/```(?:markdown|md|latex|tex)?/gi, '')
       .replace(/```/g, '')
       .replace(/\$+/g, '')
+      .replace(/\\(?:overline|bar|closure)\s*\{\s*\\(?:operatorname|mathrm|text)\s*\{\s*span\s*\}\s*\}/gi, this.QuickReadingOverlinedSpan)
+      .replace(/\\(?:overline|bar|closure)\s*\{\s*span\s*\}/gi, this.QuickReadingOverlinedSpan)
+      .replace(/\\closure\s*\\(?:operatorname|mathrm|text)\s*\{\s*span\s*\}/gi, this.QuickReadingOverlinedSpan)
+      .replace(/\\closure\s*span\b/gi, this.QuickReadingOverlinedSpan)
+    const literals = typeof KnowledgeBaseOCRPostprocess !== 'undefined' && typeof KnowledgeBaseOCRPostprocess.protectLiterals === 'function'
+      ? KnowledgeBaseOCRPostprocess.protectLiterals(result, { unwrapText: true }) : null
+    if (literals) result = literals.text
 
     const unicodeMathCommands = {
       bigoplus: '⨁',
@@ -31083,38 +31167,29 @@ class KnowledgeBaseNetwork {
     }
 
     result = result
-      .replace(/\\(?:overline|bar|closure)\s*\{\s*\\(?:operatorname|mathrm|text)\s*\{\s*span\s*\}\s*\}/gi, this.QuickReadingOverlinedSpan)
-      .replace(/\\(?:overline|bar|closure)\s*\{\s*span\s*\}/gi, this.QuickReadingOverlinedSpan)
-      .replace(/\\closure\s*\\(?:operatorname|mathrm|text)\s*\{\s*span\s*\}/gi, this.QuickReadingOverlinedSpan)
-      .replace(/\\closure\s*span\b/gi, this.QuickReadingOverlinedSpan)
       .replace(/\\mathcal\s*\{\s*([A-Za-z])\s*\}/g, (_, letter) => calligraphic[letter] || letter)
       .replace(/\\mathbb\s*\{\s*([A-Za-z])\s*\}/g, (_, letter) => blackboardBold[letter] || letter)
       .replace(/\\(?:operatorname|mathrm|mathit|text|mathbf|mathsf)\s*\{\s*([^{}]*)\s*\}/gi, '$1')
       .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr)\s*/g, '')
       .replace(/\\(?:big|Big)(?![A-Za-z])\s*/g, '')
       .replace(/\\(?:quad|qquad|!|,|;|:)\s*/g, ' ')
-      .replace(/\\\{/g, '{')
-      .replace(/\\\}/g, '}')
 
     Object.entries(unicodeMathCommands).forEach(([command, glyph]) => {
       result = result.replace(new RegExp(`\\\\${command}(?![A-Za-z])`, 'g'), glyph)
     })
 
-    result = result
-      .replace(/\\(?:overline|bar|closure)\s*\{\s*([^{}]+?)\s*\}/gi, (_, content) => this.addCombiningOverline(content))
-      .replace(/([A-Za-z0-9₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ])\s*_\s*([A-Za-z0-9])/g, (_, base, script) => `${base}${this.normalizeQuickReadingScript(script, 'subscript')}`)
-      .replace(/([A-Za-z0-9₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ])\s*\^\s*([A-Za-z0-9])/g, (_, base, script) => `${base}${this.normalizeQuickReadingScript(script, 'superscript')}`)
-
-    for (let round = 0; round < 3; round += 1) {
-      const normalized = result
-        .replace(/([^\s])\s*_\s*\{([^{}]*)\}/g, (_, base, script) => `${base}${this.normalizeQuickReadingScript(script, 'subscript')}`)
-        .replace(/([^\s])\s*\^\s*\{([^{}]*)\}/g, (_, base, script) => `${base}${this.normalizeQuickReadingScript(script, 'superscript')}`)
-      if (normalized === result) break
-      result = normalized
+    result = result.replace(/\\(?:overline|bar|closure)\s*\{\s*([^{}]+?)\s*\}/gi,
+      (whole, content) => Array.from(content).length === 1 ? this.addCombiningOverline(content) : whole)
+    if (typeof KnowledgeBaseOCRPostprocess !== 'undefined') {
+      result = KnowledgeBaseOCRPostprocess.normalizeScripts(result, this.normalizeQuickReadingScript.bind(this))
     }
+    const scripts = typeof KnowledgeBaseOCRPostprocess !== 'undefined' && typeof KnowledgeBaseOCRPostprocess.protectLiterals === 'function'
+      ? KnowledgeBaseOCRPostprocess.protectLiterals(result, { scripts: true, textCommands: false }) : null
+    if (scripts) result = scripts.text
 
-    return result
-      .replace(/\\([A-Za-z]+)/g, '$1')
+    result = result
+      .replace(/\\\{/g, '{')
+      .replace(/\\\}/g, '}')
       .replace(/'/g, '′')
       .replace(/\{\s+/g, '{')
       .replace(/\s+\}/g, '}')
@@ -31123,6 +31198,8 @@ class KnowledgeBaseNetwork {
       .replace(/\s+/g, ' ')
       .replace(/^[\s。．.、,，;；:：]+/, '')
       .trim()
+    if (scripts) result = scripts.restore(result)
+    return literals ? literals.restore(result) : result
   }
 
   static normalizeOCRTitleMarkdownFormula(formula) {
@@ -31171,16 +31248,12 @@ class KnowledgeBaseNetwork {
   static postProcessOCRResult(ocrResult, options = {}) {
     if (!ocrResult) return ocrResult
 
-    let result = ocrResult
+    const literals = typeof KnowledgeBaseOCRPostprocess !== 'undefined' && typeof KnowledgeBaseOCRPostprocess.protectLiterals === 'function'
+      ? KnowledgeBaseOCRPostprocess.protectLiterals(ocrResult, { textCommands: false }) : null
+    let result = literals ? literals.text : ocrResult
     const fixedMath = typeof KnowledgeBaseOCRPostprocess !== 'undefined' && KnowledgeBaseOCRPostprocess.enabled()
 
     const normalizeTitlePunctuation = options && options.normalizeTitlePunctuation === true
-    if (normalizeTitlePunctuation) {
-      // Remove semicolons supplied by OCR before deterministic rules add any
-      // title-link separators of their own.
-      result = this.normalizeOCRTitlePunctuation(result, options)
-    }
-
     const disableTheoremHeadingCleanup = options && options.disableTheoremHeadingCleanup === true
     let rules = disableTheoremHeadingCleanup
       ? this.OCRPostProcessingRules.filter(rule => !this.isTheoremHeadingCleanupRule(rule))
@@ -31229,38 +31302,39 @@ class KnowledgeBaseNetwork {
 
     if (options && options.quickReadingPlainText === true && !fixedMath) {
       result = this.normalizeQuickReadingPlainOCRResult(result)
-    }
-    if (fixedMath) {
+    } else if (typeof KnowledgeBaseOCRPostprocess !== 'undefined') {
+      // Script typography does not require the optional image-correction service.
       result = KnowledgeBaseOCRPostprocess.normalizeScripts(result, this.normalizeQuickReadingScript.bind(this))
     }
 
     if (normalizeTitlePunctuation) {
-      result = this.normalizeOCRTitlePunctuation(result, {
-        ...options,
-        preserveTitleLinkSeparator: true,
-      })
+      result = this.normalizeOCRTitlePunctuation(result, options)
     }
 
-    return result
+    return literals ? literals.restore(result) : result
   }
 
-  /**
-   * Normalize OCR text before it is written as a card title.
-   * MarginNote treats semicolons as title-link separators, so ordinary titles
-   * must not inherit them from an OCR model response.
-   */
+  /** Normalize prose punctuation without changing formula or bibliography syntax. */
   static normalizeOCRTitlePunctuation(title, options = {}) {
     let result = String(title || '').trim()
     if (!result) return ''
-
-    const preserveTitleLinkSeparator = options && options.preserveTitleLinkSeparator === true
-    const circledNumbers = '①-⑳㉑-㉟㊱-㊿'
-    result = result.replace(new RegExp(`[，,;；:：。.!！？?、…]+\\s*(?=[${circledNumbers}])`, 'gu'), '')
-    if (!preserveTitleLinkSeparator) {
-      result = result.replace(/[;；]+/g, ', ')
-    }
-    result = result.replace(/^[\s,，;；:：。.!！？?、…]+|[\s,，;；:：。.!！？?、…]+$/gu, '')
-    return result.replace(/,\s*,+/g, ', ').trim()
+    return kbOCRConfig.mapOCRProse(result, text => {
+      const marks = { '（': '(', '）': ')', '，': ',', '、': ',', '；': ';', '：': ':', '。': '.', '．': '.', '！': '!', '？': '?', '“': '"', '”': '"', '‘': "'", '’': "'", '【': '[', '】': ']' }
+      text = text.replace(/[（），、；：。．！？“”‘’【】]/g, mark => marks[mark])
+      // Ordinary semicolons would create unintended MarginNote title variants.
+      if (!options.preserveTitleLinkSeparator) text = text.replace(/;/g, ',')
+      text = text.replace(/[,;:.!?]+\s*(?=[①-⑳㉑-㉟㊱-㊿])/gu, '')
+      text = text.replace(/\s*([,;:!?])\s*/g, '$1 ')
+      text = text.replace(/\s*\.\s*/g, (match, offset, whole) => {
+        const before = whole.slice(0, offset).trimEnd().slice(-1)
+        const after = whole.slice(offset + match.length).trimStart().slice(0, 1)
+        return /\d/.test(after) && (!before || /[0-9=<>≤≥+*/(\[-]/.test(before)) ? '.' : '. '
+      })
+      text = text.replace(/([^\s(])\((SOT|WOT)\)/g, '$1 ($2)').replace(/([\u4e00-\u9fff])\(/g, '$1 (').replace(/\)\s*(?=[\u4e00-\u9fff])/g, ') ')
+      return text.replace(/([([])\s+/g, '$1').replace(/\s+([)\]])/g, '$1')
+        .replace(/(?:[,;:!?]\s*){2,}/g, match => match.trim().slice(-1) + ' ')
+        .replace(/^[\s,;:.!?、…]+|[\s,;:.!?、…]+$/g, '').replace(/[ \t]{2,}/g, ' ').trim()
+    }, true)
   }
 
   static get OCRDirectlyPrompt() {
@@ -31330,8 +31404,8 @@ ${this.OCRScriptFallbackRules}
 - 标题首尾不要有句号、逗号、冒号、问号等标点；带圈数字前不要有标点。
 - 只有调用方明确要求标题连接词/标题变体时，才使用分号分隔变体。
 
-**定理名称格式**（普通标题使用冒号或逗号）：
-    示例：如果……, 则范数一致有界: 一致有界原理, uniformly bounded principle
+**命题标题格式**：
+    示例：若满足原文条件, 则范数一致有界（标题不附加命题名称或定位标签）
 
 ${this.OCRNameHandlingRules}
 
@@ -31363,7 +31437,7 @@ ${this.OCRTerminologyMapping}
 **示例 1：定理编号**
 - 输入图片：Theorem 2.24 (Cauchy Criterion): A sequence converges if...
 - ❌ 错误：定理 2.24 (Cauchy 准则): 序列收敛当且仅当...
-- ✅ 正确：序列收敛当且仅当...: Cauchy 准则, Cauchy Criterion
+- ✅ 正确：序列收敛当且仅当...
 
 **示例 2：推论编号**
 - 输入图片：推论 1.12: 若 f 连续，则...
@@ -31382,12 +31456,14 @@ ${this.OCRTerminologyMapping}
 
 **⚠️ 特别注意**：
 - 编号包括单个数字（如 "定理 1"）和带小数点的数字（如 "定理 2.24"）
-- 需要移除标记词 + 编号，但保留括号中的定理名称（如 "Cauchy 准则"）
+- 删除标记词、编号和括号中的定理名称（如 "Cauchy 准则"），只保留条件和结论
 - 标记可能在开头或内容前，都要识别并移除
 
 ${this.OCRCorrectionRules}
 
 ${this.OCRNumberingRules}
+
+${this.OCRTitleCleanupRules}
 
 ## 最终检查清单
 1. 所有下标、上标是否做到了“优先使用准确 Unicode，必要时保留 _ 和 ^，并保持指标层级与作用范围”
@@ -31440,6 +31516,7 @@ $公式内容$
 ### 1. 基本符号
 - 上标：x^2, x^{n+1}
 - 下标：x_1, x_{i,j}
+- 原图确认的上下标必须保留标记及大小写。大写 B 作为下标时输出 $M_B$ 或 $M_{B}$，禁止清洗为 MB、Mᵦ 或 M_b；不能因缺少 Unicode 下标而删除 _。同一基线的 MB 仍保持 MB，不凭文本补出下标。
 - 分数：\\frac{a}{b}
 - 根式：\\sqrt{2}, \\sqrt[3]{8}
 - 希腊字母：\\alpha, \\beta, \\gamma, \\delta, \\epsilon, \\theta, \\lambda, \\pi, \\sigma
@@ -31508,12 +31585,14 @@ ${this.OCRPiecewiseRules}
 ${this.OCRNameHandlingRules}
 
 **标记移除示例**：
-- Theorem 1.1 (Strong Law): If ... → 强大数定律：若 ...（移除 "Theorem 1.1"）
+- Theorem 1.1 (Strong Law): If ... → 若 ...（删除陈述标记、编号和附注名称）
 - Example 2.3: Let f be ... → 设 $f$ 为 ...（移除 "Example 2.3"）
 - 推论 1.12: 若 f 连续 → 若 $f$ 连续（移除 "推论 1.12"）
 - 练习 1.2: 证明... → 证明...（移除 "练习 1.2"）
 
 ${this.OCRNumberingRules}
+
+${this.OCRTitleCleanupRules}
 `
 
   static OCRExtractConceptPrompt = `
@@ -31816,6 +31895,8 @@ ${this.OCRCorrectionRules}
 
 ${this.OCRNumberingRules}
 
+${this.OCRTitleCleanupRules}
+
 ## 最终检查清单
 1. 所有下标、上标是否做到了“优先使用准确 Unicode，必要时保留 _ 和 ^，并保持指标层级与作用范围”
 2. 数学符号是否准确（特别注意乘号、属于符号等）
@@ -31889,6 +31970,7 @@ $公式内容$
 ### 1. 基本符号
 - 上标：x^2, x^{n+1}
 - 下标：x_1, x_{i,j}
+- 原图确认的上下标必须保留标记及大小写。大写 B 作为下标时输出 $M_B$ 或 $M_{B}$，禁止清洗为 MB、Mᵦ 或 M_b；不能因缺少 Unicode 下标而删除 _。同一基线的 MB 仍保持 MB，不凭文本补出下标。
 - 分数：\\frac{a}{b}
 - 根式：\\sqrt{2}, \\sqrt[3]{8}
 - 希腊字母：\\alpha, \\beta, \\gamma, \\delta, \\epsilon, \\theta, \\lambda, \\pi, \\sigma
@@ -31957,13 +32039,15 @@ ${this.OCRPiecewiseRules}
 ${this.OCRNameHandlingRules}
 
 **标记移除示例**：
-- Theorem 1.1 (Strong Law): If ... → 强大数定律：若 ...（移除 "Theorem 1.1"）
+- Theorem 1.1 (Strong Law): If ... → 若 ...（删除陈述标记、编号和附注名称）
 - Example 2.3: Let f be ... → 设 $f$ 为 ...（移除 "Example 2.3"）
 - Definition 2.5: A function f is continuous if ... → 若 ..., 则函数 $f$ 是连续的（移除 "Definition 2.5"）
 - 推论 1.12: 若 f 连续 → 若 $f$ 连续（移除 "推论 1.12"）
 - 练习 1.2: 证明... → 证明...（移除 "练习 1.2"）
 
 ${this.OCRNumberingRules}
+
+${this.OCRTitleCleanupRules}
 `
 
   static OCRExtractConceptNoTransPrompt = `
@@ -32507,7 +32591,10 @@ ${this.OCRNumberingRules}
       MNUtil.showHUD('❌ ' + formatViolation + '，请切换对应 OCR 模式或模型', 2)
       return false
     }
-    result = this.postProcessOCRResult(result, this.buildOCRPostProcessOptions(note))
+    result = this.postProcessOCRResult(result, {
+      ...this.buildOCRPostProcessOptions(note),
+      normalizeMarkdownTitle: mode === 2,
+    })
     if (!result) {
       MNUtil.showHUD('直接 OCR 失败', 1)
       return false
@@ -32520,7 +32607,6 @@ ${this.OCRNumberingRules}
     }
 
     MNUtil.copy(finalText)
-    MNUtil.showHUD('✅ 已复制到剪贴板\n\n' + finalText, 1)
     KnowledgeBaseUtils.log('Direct OCR copied to clipboard', 'OCRDirectlyToClipboard', {
       mode,
       needTranslation,

@@ -354,17 +354,26 @@ function syncWorkbenchBackButton() {
   const previous = previousId ? getCardById(previousId) : null;
   button.hidden = !previousId;
   if (!previousId) return;
-  const previousTitle = previous ? (previous.title || normalizeUntitledCardPreviewText(previous) || '(无标题)') : '上一张卡片';
+  const parsedPrevious = previous && typeof parseCardDisplay === 'function' ? parseCardDisplay(previous) : null;
+  const previousShortTitle = previous
+    ? (parsedPrevious?.primaryTitle || previous.title || normalizeUntitledCardPreviewText(previous) || '(无标题)')
+    : '上一张卡片';
+  const previousFullTitle = previous
+    ? (previous.title || normalizeUntitledCardPreviewText(previous) || '(无标题)')
+    : '上一张卡片';
   const label = button.querySelector('.workbench-back-btn__label');
-  if (label) label.textContent = `返回：${previousTitle}`;
-  button.title = `返回上一张查看的卡片：${previousTitle}`;
-  button.setAttribute('aria-label', `返回上一张查看的卡片：${previousTitle}`);
+  if (label) label.textContent = `返回：${previousShortTitle}`;
+  button.title = `返回上一张查看的卡片：${previousFullTitle}`;
+  button.setAttribute('aria-label', `返回上一张查看的卡片：${previousFullTitle}`);
 }
 
 function resetWorkbenchScroll() {
   dom.sidebar?.querySelectorAll?.('.sidebar-inspector-col').forEach((column) => {
     if (column.scrollTop) column.scrollTop = 0;
   });
+  if (state.workbenchTab === 'inspect' && dom.sidebar?.scrollTop) {
+    dom.sidebar.scrollTop = 0;
+  }
 }
 
 function selectWorkbenchCard(nextId, { pushHistory = false } = {}) {

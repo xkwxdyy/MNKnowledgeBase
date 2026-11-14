@@ -374,7 +374,17 @@
       })),
 
       moveComments(noteId, indexArr, targetIndex, options = {}) {
-        return bridgeInvoke('moveComments', buildNativeIndexPayload(noteId, indexArr, { targetIndex }), {
+        const extra = {
+          targetIndex: Number.isFinite(Number(targetIndex)) ? Number(targetIndex) : 0,
+        };
+        if (options && options.stepDirection) {
+          extra.stepDirection = options.stepDirection === 'up' ? 'up' : 'down';
+          extra.steps = Math.max(1, Math.trunc(Number(options.steps) || 1));
+        }
+        if (options && Number.isInteger(options.preferredOriginalIndex) && options.preferredOriginalIndex >= 0) {
+          extra.preferredOriginalIndex = options.preferredOriginalIndex;
+        }
+        return bridgeInvoke('moveComments', buildNativeIndexPayload(noteId, indexArr, extra), {
           errorPrefix: '移动',
           preserveSelection: options.preserveSelection === true,
         });

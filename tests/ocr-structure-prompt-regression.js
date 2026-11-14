@@ -63,7 +63,7 @@ for (const value of [
 ]) assert.match(Network.getOCRResultFormatViolation(value, 1), /直接 OCR/,
   'accent fallback must not relax unrelated direct-mode formula boundaries');
 
-for (const value of ['φ≠ϕ; Φ', 'Σ=∑ₙ₌₁^{N}a_n', '(A.1) φ≠ϕ', '(A.1) (Identity) Σ=∑a_n', 'kernel of T', 'let T be bounded']) {
+for (const value of ['φ≠ϕ; Φ', 'Σ=∑ₙ₌₁ᴺaₙ', '(A.1) φ≠ϕ', '(A.1) (Identity) Σ=∑aₙ', 'kernel of T', 'let T be bounded']) {
   assert.equal(Network.postProcessOCRResult(value), value,
     'image-corrected symbol distinctions and uncertain equation labels must survive deterministic cleanup');
 }
@@ -82,7 +82,7 @@ assert.equal(Network.postProcessOCRResult('Theorem A bounded operator exists'), 
   'an actual article A must still allow a heading label without a number to be removed');
 fixedMath = false;
 assert.equal(Network.postProcessOCRResult('φ≠ϕ'), 'ϕ≠ϕ', 'legacy phi cleanup must remain unchanged');
-assert.equal(Network.postProcessOCRResult('Σ=∑a_n'), 'Σ=Σa_n', 'legacy summation glyph cleanup must remain unchanged');
+assert.equal(Network.postProcessOCRResult('Σ=∑a_n'), 'Σ=Σaₙ', 'legacy summation glyph cleanup must retain the shared script formatting');
 assert.equal(Network.postProcessOCRResult('(A.1) body'), 'body', 'legacy appendix cleanup must remain unchanged');
 assert.equal(Network.postProcessOCRResult('Theorem A.1 Let T be bounded'), 'Let T be bounded');
 assert.equal(Network.postProcessOCRResult('Theorem A bounded operator exists'), 'A bounded operator exists');

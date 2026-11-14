@@ -14,6 +14,7 @@ function isCardInCurrentFilteredResults(cardId) {
 function resetFiltersForLocate() {
   if (dom.searchInput) {
     dom.searchInput.value = '';
+    if (typeof syncClearSearchInputButton === 'function') syncClearSearchInputButton();
     syncSearchUsageRoundFromInput('');
   }
   if (dom.excludeInput) {
