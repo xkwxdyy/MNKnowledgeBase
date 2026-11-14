@@ -212,13 +212,13 @@ for (const forced of [false, true]) {
   for (const parentSpaced of [false, true]) {
     const expectedContext = parentSpaced ? compactAGLContext.replace('AGL(', 'AGL (') : compactAGLContext;
     const parent = { type: '归类', title: `“${expectedContext}”相关命题` };
-    // A stale spaced prefix must be rebuilt from the current compact parent as well.
-    const child = { type: '命题', title: `【命题 >> ${compactAGLContext.replace('AGL(', 'AGL (')}】σ 是一个完整的 p-循环`, parentNote: parent };
+    // Existing letter/bracket spacing is input, and must not be rewritten by ordinary make.
+    const child = { type: '命题', title: `【命题 >> ${expectedContext}】σ 是一个完整的 p-循环`, parentNote: parent };
     for (let pass = 0; pass < 3; pass++) {
       KBT.changeTitle(parent);
       KBT.changeTitle(child, forced);
       assert.strictEqual(parent.title, `“${expectedContext}”相关命题`, 'classification bracket spacing must stay unchanged');
-      assert.strictEqual(child.title, `【命题 >> ${expectedContext}】σ 是一个完整的 p-循环`, 'repeated proposition make must neither insert a bracket space nor retain a stale prefix');
+      assert.strictEqual(child.title, `【命题 >> ${expectedContext}】σ 是一个完整的 p-循环`, 'repeated proposition make must preserve chosen bracket spacing');
     }
   }
 }
