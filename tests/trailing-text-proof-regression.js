@@ -2,6 +2,8 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'utils.js'),'utf8'),end=source.indexOf('\nclass KnowledgeBaseIndexer');
 const context={console,Map,Set,Array,Object,String,Number,Boolean,RegExp,Date,Math,MNUtil:{log(){},showHUD(){}},KnowledgeBaseUtils:{log(){},addErrorLog(e){throw e}},HtmlMarkdownUtils:{isHtmlMDComment(){return false}}};context.global=context;vm.createContext(context);vm.runInContext(source.slice(0,end)+'\nthis.T=KnowledgeBaseTemplate',context);const T=context.T;
+// Isolate legacy host/performance adapters; the real trailing mover and entry point remain under test.
+Object.assign(T, { _beginMakeCardPerf: () => null, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, sanitizeNoteCommentsForMake() {}, autoGetNewContentToMoveIndexArr: () => [], mergeTemplate: () => true });
 const quoted='[ind (σ_ν)=ramB (ν)](marginnote4app://note/00000000-0000-4000-8000-000000000001) ⇒[≥1](marginnote4app://note/00000000-0000-4000-8000-000000000002)';
 assert.equal(T.isStandaloneMarkdownMarginNoteLinkText(quoted),false);
 for(const text of ['- []()','- [应用](marginnote4app://note/APP)','- [A](marginnote4app://note/A)\n- [B](marginnote4app://note/B)'])assert.equal(T.isLinkOnlyBulletCommentText(text),true,text);

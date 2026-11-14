@@ -3,6 +3,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'utils.js'),'utf8');
 function method(name){const a=source.indexOf('  static '+name+'(');assert(a>=0,name);let b=source.indexOf('\n  static ',a+12);return source.slice(a,b<0?undefined:b).replace(/^  static /,'static ');}
 const test=vm.createContext({});vm.runInContext('class T{'+method('isLinkOnlyBulletCommentText')+method('moveTrailingContentToDefaultField')+method('mergeTemplateAndAutoMoveNoteContent')+'};this.T=T',test);const T=test.T;
+// Isolate legacy host/performance adapters; the real trailing mover and entry point remain under test.
+Object.assign(T, { _beginMakeCardPerf: () => null, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, sanitizeNoteCommentsForMake() {}, autoGetNewContentToMoveIndexArr: () => [], mergeTemplate: () => true });
 for(const kind of ['drawingComment','imageCommentWithDrawing','mergedImageCommentWithDrawing']){
  const proof={type:'HtmlComment',text:'证明'},application={type:'HtmlComment',text:'应用'},link={type:'linkComment',text:'原有应用链接'},drawing={type:kind,hash:'ink-byte-identity'};
  const note={comments:[proof,{type:'HtmlComment',text:'相关思考'},application,link,drawing]};
