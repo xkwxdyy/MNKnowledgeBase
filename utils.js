@@ -8497,7 +8497,10 @@ class KnowledgeBaseTemplate {
             if (!forced && noteTitleParts.prefixContent) {
               // 如果现有前缀包含新前缀内容，则保留现有前缀
               // 例如：现有前缀 "AB" 包含新前缀 "A"，则不更新
-              if (this.normalizeTitleSpaces(noteTitleParts.prefixContent).includes(this.normalizeTitleSpaces(newPrefixContent))) {
+              const comparePrefix = value => this.normalizeTitleSpaces(value)
+                .replace(/([A-Za-z]) +(?=[(\[{])/g, '$1')
+                .replace(/([)\]}]) +(?=[A-Za-z])/g, '$1');
+              if (comparePrefix(noteTitleParts.prefixContent).includes(comparePrefix(newPrefixContent))) {
                 shouldUpdatePrefix = false;
               }
             }

@@ -227,6 +227,13 @@ const preservedParent = { type: '归类', title: `“${compactAGLContext}”相�
 const preserved = { type: '命题', title: `【命题 >> ${compactAGLContext.replace('AGL(1, p)', 'AGL(1,p)')}｜额外条件 b=1】结论`, parentNote: preservedParent };
 KBT.changeTitle(preserved);
 assert(preserved.title.includes('｜额外条件 b=1】'), 'formatting-only prefix differences must preserve extra conditions');
+for (const [oldCall, parentCall] of [['AGL (1,p)', 'AGL(1, p)'], ['AGL(1,p)', 'AGL (1, p)']]) {
+  const parent = { type: '归类', title: `“${compactAGLContext.replace('AGL(1, p)', parentCall)}”相关命题` };
+  const child = { type: '命题', title: `【命题 >> ${compactAGLContext.replace('AGL(1, p)', oldCall)}｜额外条件 b=1】结论`, parentNote: parent };
+  KBT.changeTitle(child);
+  assert(child.title.includes('｜额外条件 b=1】'), 'legacy bracket-space differences must preserve additional conditions');
+  assert(child.title.includes(oldCall.replace('1,p', '1, p')), 'comparison must not overwrite the chosen bracket spacing');
+}
 const oldTitle = preserved.title;
 KBT.changeTitle(preserved);
 assert.strictEqual(preserved.title, oldTitle, 'preserved context must remain stable across repeated make');
