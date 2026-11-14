@@ -19,6 +19,7 @@ async function run() {
   assert.equal(made.madeCard, true); assert.equal(made.addedToReview, false)
   await testResearchMarkdownReceiver()
   await testReceiverChoice()
+  await testReceiverNotificationProtocol()
   await testReceiverTitleAndColor()
   console.log('Broad proposition targets accept all types with OCR/conversion only; typed targets still make full cards')
 }
@@ -213,4 +214,59 @@ async function testReceiverTitleAndColor() {
   const author = h.add('author'); author.title = '【作者】姓名'; author.colorIndex = 2
   await assert.rejects(h.command('setReceiver', {noteId: author.noteId}), /receiver-must-be-classification-or-proposition/)
   console.log('Receiver type resolution: explicit titles take precedence over colors; colorIndex 2 falls back to definition: ok')
+}
+
+
+// Exercise the real notification decoder, then route through the same core runtime.
+async function testReceiverNotificationProtocol() {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
+  const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
+  const source = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8')
+  assert.equal(source.split('  var runtime\n').length, 2)
+  const dictionary = fields => ({ objectForKey: key => fields[key] })
+  for (const encoding of ['json', 'native']) for (const mode of [1, 2]) {
+    const h = harness(), replies = [], options = []
+    h.deps.ocr = async (_, note, settings) => { options.push(settings) }
+    const context = { module: {exports: {}}, __runtime: h.service, console: {log() {}},
+      MNUtil: {postNotification: (_, info) => replies.push(JSON.parse(info.json))} }
+    vm.createContext(context)
+    vm.runInContext(source.replace('  var runtime\n', '  var runtime = __runtime\n'), context)
+    let sequence = 0
+    async function send(command, payload = {}) {
+      const request = {version: 1, requestId: 'wire-' + (++sequence), command, notebookId: 'study', payload}
+      const raw = encoding === 'json' ? JSON.stringify(request) : dictionary({...request,
+        version: {integerValue: () => 1}, payload: dictionary({...payload,
+          ...(payload.ocrMode === undefined ? {} : {ocrMode: {integerValue: () => payload.ocrMode}})})})
+      await context.module.exports.handleNotification(h.main, {userInfo: dictionary({window: h.main.window, json: raw})})
+      const reply = replies.at(-1)
+      assert.equal(reply.requestId, request.requestId)
+      return reply
+    }
+    h.add('active-project'); h.add('proof-target')
+    assert.equal((await send('registerProject', {anchorNoteId: 'active-project'})).ok, true)
+    assert.equal((await send('startProject', {projectId: 'active-project'})).ok, true)
+    const prepare = (await send('setReceiver', {noteId: 'proof-target'})).result
+    assert.equal(prepare.requiresOCRMode, true)
+    const confirmed = await send('setReceiver', {noteId: 'proof-target', receiverChoiceId: prepare.receiverChoiceId, ocrMode: mode})
+    assert.equal(confirmed.ok, true)
+    assert.equal(confirmed.result.requiresOCRMode, undefined, 'Confirmation must not restart the choice handshake')
+    assert.equal(confirmed.result.receiver.active, true)
+    assert.equal(confirmed.result.receiver.ocrMode, mode)
+    const routed = await h.service.processExcerpt(h.main, h.add('proof-excerpt', '定义'))
+    assert.equal(routed.route, 'receiver')
+    assert.equal(routed.targetNoteId, 'proof-target')
+    assert.equal(routed.madeCard, false)
+    assert.equal(options.at(-1).ocrMode, mode)
+    const invalid = (await send('setReceiver', {noteId: 'proof-target'})).result
+    const rejected = await send('setReceiver', {noteId: 'proof-target', receiverChoiceId: invalid.receiverChoiceId, ocrMode: 3})
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.error.code, 'invalid-ocr-mode')
+    await send('stopReceiver')
+    const stale = await send('setReceiver', {noteId: 'proof-target', receiverChoiceId: invalid.receiverChoiceId, ocrMode: mode})
+    assert.equal(stale.ok, false)
+    assert.equal(stale.error.code, 'context-changed')
+    const fallback = await h.service.processExcerpt(h.main, h.add('after-stop'))
+    assert.equal(fallback.route, 'project')
+    assert.equal(options.at(-1).ocrMode, undefined)
+  }
 }

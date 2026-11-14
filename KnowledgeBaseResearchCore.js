@@ -82,10 +82,13 @@ var KnowledgeBaseResearchCore = (function () {
     }
     if (!source || (typeof source !== 'object' && typeof source !== 'function')) throw new Error('invalid-request')
     var payload = value(source, 'payload'), normalizedPayload = {}
-    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput']) {
+    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput', 'receiverChoiceId']) {
       var item = value(payload, key)
       if (item !== undefined && item !== null) normalizedPayload[key] = typeof item === 'string' ? item : String(item)
     }
+    // Preserve the two-phase receiver confirmation across JSON and native dictionaries.
+    var ocrMode = value(payload, 'ocrMode')
+    if (ocrMode !== undefined && ocrMode !== null) normalizedPayload.ocrMode = protocolVersion(ocrMode)
     var receive = value(payload, 'receive')
     if (receive !== undefined && receive !== null) normalizedPayload.receive = typeof receive === 'object' && value(receive, 'boolValue') !== undefined ? bool(receive) : receive
     return { version: protocolVersion(value(source, 'version')), requestId: text(value(source, 'requestId')), command: text(value(source, 'command')), notebookId: text(value(source, 'notebookId')), clientVersion: text(value(source, 'clientVersion')), payload: normalizedPayload }
