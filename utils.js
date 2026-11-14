@@ -32676,7 +32676,7 @@ ${this.OCRNumberingRules}
       if (researchOCR) fallbackModel = ocrModel === KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK ? '' : KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK
 	    const timeoutSeconds = quickReadingPlainText
 	      ? Math.max(1, Number(KnowledgeBaseConfig.getConfig('quickReadingOCRTimeoutSeconds')) || 12)
-	      : (mode === 1 ? Math.max(0, Number(options && options.timeoutSeconds) || 0) : 0)
+	      : Math.max(1, Number(options && options.timeoutSeconds) || 30)
 
       const ocrDiagnostic = options && options.ocrDiagnosticTarget || {}
       this.logOCRStage('ocr.started', { provider: ocrModel, timeoutSeconds })
@@ -32805,6 +32805,21 @@ ${this.OCRNumberingRules}
       return false
     }
   }
+  static classifyOCRFailure(response) {
+    const error = response && (response.error || (response.data && response.data.error))
+    const status = Number(response && (response.statusCode || response.status) || 0)
+    // Inspect provider text only to classify; never emit bodies, URLs, keys or card content.
+    const text = String(typeof error === 'string' ? error : error && [error.code, error.type, error.message].join(' ') || '')
+    if (status === 401 || /invalid[_ -]?(?:api[_ -]?)?key|unauthori[sz]ed|authentication/i.test(text)) return 'authentication'
+    if (/insufficient[_ -]?(?:quota|balance)|余额|额度不足/i.test(text)) return 'quota'
+    if (status === 429 || /rate[_ -]?limit|too many requests/i.test(text)) return 'rate-limit'
+    if (/model[_ -]?not[_ -]?found|unknown model|invalid model|model.*(?:not available|does not exist)/i.test(text)) return 'model-unavailable'
+    if (status === 403) return 'access-denied'
+    if (status === 400 || status === 422) return 'invalid-request'
+    if (status >= 500) return 'provider-unavailable'
+    return error ? 'provider-error' : 'invalid-response'
+  }
+
   static logOCRStage(stage, details = {}) {
     try {
       if (typeof MNUtil === 'undefined' || typeof MNUtil.log !== 'function') return
@@ -32813,7 +32828,7 @@ ${this.OCRNumberingRules}
         const item = String(details[key] || '')
         if (/^[A-Za-z0-9_.-]{1,100}$/.test(item)) data[key] = item
       }
-      for (const key of ['durationMs', 'timeoutSeconds', 'matchesBefore', 'matchesAfter']) {
+      for (const key of ['durationMs', 'timeoutSeconds', 'matchesBefore', 'matchesAfter', 'statusCode']) {
         if (Number.isFinite(details[key])) data[key] = Math.max(0, details[key])
       }
       for (const key of ['success', 'timedOut', 'correctionFallback', 'changed']) {
@@ -32833,7 +32848,7 @@ ${this.OCRNumberingRules}
         pending,
         MNUtil.delay(seconds).then(() => { throw new Error('timeout') }),
       ]) : await pending
-      this.logOCRStage('network.finished', { provider, durationMs: Date.now() - started, success: !!result })
+      this.logOCRStage('network.finished', { provider, durationMs: Date.now() - started, success: !!result && !result.error && !(Number(result.statusCode || result.status) >= 400) })
       return result
     } catch (error) {
       this.logOCRStage('network.failed', { provider, durationMs: Date.now() - started, timedOut: !!(error && error.message === 'timeout'), reason: error && error.message === 'timeout' ? 'timeout' : 'transport-error' })
@@ -32849,7 +32864,7 @@ ${this.OCRNumberingRules}
     }
     const fixedMath = !researchOCR && typeof KnowledgeBaseOCRPostprocess !== 'undefined' && KnowledgeBaseOCRPostprocess.enabled()
     const diagnosticTarget = options && options.ocrDiagnosticTarget
-    const timeoutSeconds = Math.max(0, Number(options && options.timeoutSeconds) || 0)
+    const timeoutSeconds = Math.max(1, Number(options && options.timeoutSeconds) || 30)
     const fallbackSource = researchOCR
       ? (source === KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK ? '' : KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK)
       : String(options && options.fallbackSource || '').trim()
@@ -33242,7 +33257,7 @@ ${this.OCRNumberingRules}
         (typeof MNConnection.sendRequestDev === 'function' || typeof MNConnection.sendRequest === 'function')
       let res = await this.waitForOCRNetwork(
         () => useSharedRequest
-          ? this.sendSharedRequest(request)
+          ? this.sendSharedRequest(request, true)
           : ocrNetwork.sendRequest(request,"ChatGPTVision",false,!isDoubao18),
         requestTimeoutSeconds, source,
       )
@@ -33259,10 +33274,12 @@ ${this.OCRNumberingRules}
           requestDurationMs >= Math.max(0, requestTimeoutSeconds * 1000 - 250)
         const timedOut = /timed?\s*out|timeout|超时/i.test(errorText) ||
           (!errorText && reachedTimeout)
+        const failureReason = timedOut ? 'timeout' : this.classifyOCRFailure(res)
+        this.logOCRStage('ocr.provider-failed', { provider: source, reason: failureReason, statusCode: Number(res && (res.statusCode || res.status) || 0), durationMs: requestDurationMs })
         updateAttemptDiagnostic({
           success: false,
           timedOut,
-          errorCategory: timedOut ? 'timeout' : 'provider-error',
+          errorCategory: failureReason,
           requestDurationMs,
         })
         if (isDoubao18) {

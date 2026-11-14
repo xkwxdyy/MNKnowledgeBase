@@ -78,6 +78,7 @@
     "research-menu-refresh-regression.js",
     "research-mnocr-policy-regression.js",
     "research-ocr-presentation-regression.js",
+    "research-ocr-failure-contract-regression.js",
     "research-ocr-recovery-regression.js",
     "retired-date-collection-regression.js",
     "retired-preexcerpt-regression.js",

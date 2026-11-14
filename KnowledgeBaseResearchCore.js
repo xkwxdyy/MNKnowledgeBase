@@ -337,6 +337,12 @@ var KnowledgeBaseResearchCore = (function () {
           if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', ocrMode: job.ocrMode, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
           else log('definition.accepted', { pending: true, durationMs: Date.now() - phaseStartedAt })
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
+          // A failed recognition must keep the source excerpt intact for manual retry.
+          if (!definitionJob && ocrResult === false) {
+            log('excerpt.finished', { ok: false, phase: 'ocr', reason: 'ocr-failed', durationMs: Date.now() - startedAt })
+            completed = true
+            return { handled: true, ok: false, noteId: sourceId, reason: 'ocr-failed', route: route }
+          }
           // No anchor is a supported state: OCR/conversion keeps the original parent.
           phase = 'convert'; phaseStartedAt = Date.now()
           processed = deps.convert(original)
