@@ -31,6 +31,7 @@
     "definition-merge-content-regression.js",
     "definition-merge-runtime-regression.js",
     "definition-related-links-regression.js",
+    "handwriting-proof-review-regression.js",
     "handwriting-decoder-regression.js",
     "htmlmd-studio-ux-regression.js",
     "incremental-index-atomic-regression.js",

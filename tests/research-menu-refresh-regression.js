@@ -7,18 +7,20 @@ const vm = require('node:vm')
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
 const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
 function fixture() {
-  const calls = [], notes = new Map(), stored = new Map(), window = {}, instance = { window }
+  const calls = [], notes = new Map(), stored = new Map(), reviewed = new Set(), window = {}, instance = { window }
   let converted, made, deferred, applying = false, makeError, active = true
   const util = {
-    currentWindow: window, currentNotebookId: 'study',
+    delay: async () => {}, isNoteInReview: id => reviewed.has(id), currentWindow: window, currentNotebookId: 'study',
     refreshAfterDBChanged: id => calls.push(['db', id]),
     undoGroupingNotRefresh: block => { calls.push(['undo.start']); try { return block() } finally { calls.push(['undo.end']) } },
   }
   const context = vm.createContext({ console, module: { exports: {} }, Set, Map, Date, MNUtil: util, KnowledgeBaseConfig: { config: {} },
-    Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: util.currentNotebookId } }) }),
+    Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: util.currentNotebookId }, isNoteInReview: id => reviewed.has(id) }) }),
       immersiveTemplateForAddon: () => ({ allowed: active, config: { scene: 'research' } }) },
     NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: key => stored.get(key), setObjectForKey: (value, key) => stored.set(key, value) }) },
     MNNote: { new: id => id && typeof id === 'object' ? id : notes.get(id) },
+    Database: { sharedInstance: () => ({getNoteById: id => notes.get(id) || notes.get(String(id).toLowerCase())}) },
+    NSNotificationCenter: { defaultCenter: () => ({postNotificationNameObjectUserInfo: (_,c,info) => {reviewed.add(info.note.noteId);calls.push(['review',info.note.noteId])}}) },
     IntermediateKnowledgeIndexer: { upsertIncrementalIndexEntry: () => ({ success: true }) },
     KnowledgeBaseUtils: { log() {}, addErrorLog: error => { throw error } },
   })
@@ -26,7 +28,7 @@ function fixture() {
   const T = context.KnowledgeBaseTemplate
   Object.assign(T, {
     types: { 归类: { colorIndex: 0 } }, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
-    getNoteType: () => '命题', assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
+    getNoteType: n => n.type || '命题', extractNoteLinkUrlsFromField: n => n.proof || [], extractNoteIdFromLinkUrl: url => url.split('/').at(-1), assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
     getQuickReadingMakeCardPolicy: () => ({ mode: 'rough' }),
     makeQuickReadingRoughCard: () => { throw Error('saved rough policy must not replace explicit full make') },
     _beginMakeCardPerf() {}, _finishMakeCardPerf() {}, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {},
@@ -76,7 +78,7 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
     const h = fixture(), parent = h.add('parent'), sourceNote = h.add('excerpt', parent), converted = h.add('converted', parent)
     h.convertTo(converted)
     const result = await h.command(sourceNote)
-    assert.equal(result.noteId, 'converted'); assert.equal(result.addedToReview, false); assert.equal(result.cardPending, false)
+    assert.equal(result.noteId, 'converted'); assert.equal(result.addedToReview, true); assert.equal(result.cardPending, false)
     assert.deepEqual(presentation(h), [['db', 'study'], ['all', 'converted'], ['local', 'parent'], ['focus', 'converted', 0.3]])
     assert(h.calls.findIndex(row => row[0] === 'undo.end') < h.calls.findIndex(row => row[0] === 'db'))
     assert(h.calls.findIndex(row => row[0] === 'final.index') < h.calls.findIndex(row => row[0] === 'all'))
@@ -84,7 +86,7 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
   }
   {
     const h = fixture(), sourceNote = h.add('classification-source'), parent = h.add('parent'), replacement = h.add('classification-result', parent)
-    sourceNote.colorIndex = 0; h.makeTo(replacement)
+    sourceNote.colorIndex = 0; sourceNote.type = replacement.type = '归类'; h.makeTo(replacement)
     const result = await h.command(sourceNote)
     assert.equal(result.noteId, replacement.noteId)
     assert.deepEqual(presentation(h), [['db', 'study'], ['all', replacement.noteId], ['local', 'parent'], ['focus', replacement.noteId, 0.3]])

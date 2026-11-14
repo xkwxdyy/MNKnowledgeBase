@@ -266,10 +266,11 @@ var KnowledgeBaseResearchCore = (function () {
         processed = deps.convert(original)
         if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
         deps.syncIndex(original, processed); retarget(original, processed)
-        result = deps.makeCard(processed, type, function () { return guard(instance, s.notebookId, lifecycle, explicitCardAction) }, { present: true, addToReview: s.mode === 'intensive' }) || { note: processed }
+        result = deps.makeCard(processed, type, function () { return guard(instance, s.notebookId, lifecycle, explicitCardAction) }, { present: true, addToReview: s.mode === 'intensive' || s.mode === 'research' }) || { note: processed }
+        if (result.reviewTask) { var reviewed = await result.reviewTask; result.addedToReview = reviewed.addedToReview === true }
         processed = result.note || processed
         retarget(original, processed)
-        result = { noteId: text(processed.noteId), cardPending: !!result.pending, addedToReview: result.addedToReview === true, reviewAllowed: s.mode === 'intensive' }
+        result = { noteId: text(processed.noteId), cardPending: !!result.pending, addedToReview: result.addedToReview === true, reviewAllowed: s.mode === 'intensive' || s.mode === 'research' }
       } else if (command === 'createRequiredKnowledge') {
         original = note(payload.noteId, s.notebookId)
         if (!guard(instance, s.notebookId, lifecycle, explicitCardAction)) throw new Error('context-changed')
@@ -410,8 +411,53 @@ var KnowledgeBaseResearchCore = (function () {
       maker.getQuickReadingMakeCardPolicy = function () { return { mode: 'normal', noteType: type || null, colorIndex: note.colorIndex } }
       return maker
     }
+    async function reviewProofChain(note, valid) {
+      var origin = MNUtil.currentWindow, controller = Application.sharedInstance().studyController(origin)
+      var notebookId = text(controller && controller.notebookController && controller.notebookController.notebookId)
+      function assertCurrent() {
+        if ((valid && !valid()) || MNUtil.currentWindow !== origin || !controller || text(controller.notebookController.notebookId) !== notebookId) throw new Error('复习所在学习集已切换，已停止处理')
+      }
+      async function verify(id) {
+        for (var attempt = 0; attempt < 35; attempt++) {
+          assertCurrent()
+          if (controller.isNoteInReview(id)) return
+          await MNUtil.delay(attempt < 5 ? 0.02 : 1)
+        }
+        throw new Error('加入复习尚未确认，请检查学习集绑定的复习卡组')
+      }
+      var maker = template(), type = maker.getNoteType(note, true)
+      if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type) < 0) return { addedToReview: false }
+      await verify(note.noteId)
+      var queue = [], seen = new Set([text(note.noteId).toUpperCase()])
+      function enqueue(current) {
+        if (['命题', '例子'].indexOf(maker.getNoteType(current, true)) < 0) return
+        maker.extractNoteLinkUrlsFromField(current, '证明', { rawComments: true }).forEach(function (url) {
+          var id = text(maker.extractNoteIdFromLinkUrl(url)).toUpperCase()
+          if (!id || seen.has(id)) return
+          seen.add(id); queue.push(id)
+        })
+      }
+      enqueue(note)
+      for (var index = 0; index < queue.length; index++) {
+        assertCurrent()
+        if (index && index % 8 === 0) { await MNUtil.delay(0.001); assertCurrent() }
+        var nativeNote = Database.sharedInstance().getNoteById(queue[index])
+        if (!nativeNote) throw new Error('证明字段中的链接目标不存在，复习未全部加入')
+        var linked = MNNote.new(nativeNote, false)
+        if (!linked) throw new Error('无法读取证明链接目标，复习未全部加入')
+        // Reviewed targets still expose their own proof chains. Seeded source IDs break cycles.
+        enqueue(linked)
+        if (controller.isNoteInReview(nativeNote.noteId)) continue
+        assertCurrent()
+        NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview', controller, { note: nativeNote })
+        await verify(nativeNote.noteId)
+      }
+      return { addedToReview: true }
+    }
+
     function makeSceneCard(note, type, valid, options) {
-      var maker = cardFacade(note, type)
+      var maker = cardFacade(note, type), reviewTask
+      maker.shouldAutoAddToReview = function () { return !!(options && options.addToReview) }
       // A scene command owns an explicit card; native selection commands can be disabled or target another card.
       maker.addToReview = function (current, reviewEverytime) {
         if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type || maker.getNoteType(current, true)) < 0) return
@@ -424,7 +470,15 @@ var KnowledgeBaseResearchCore = (function () {
       }
       var make = function (current) {
         if (valid && !valid()) throw new Error('context-changed')
-        return maker.makeCard(current, !!(options && options.addToReview), true, { noteType: type || null, silent: true, throwOnFailure: true }) || current
+        var made = maker.makeCard(current, !!(options && options.addToReview), true, { noteType: type || null, silent: true, throwOnFailure: true }) || current
+        if (options && options.addToReview) {
+          reviewTask = Promise.resolve().then(function () { return reviewProofChain(made, valid) })
+          reviewTask.catch(function (error) {
+            try { if (typeof MNUtil.log === 'function') MNUtil.log({ source: 'researchReview', level: 'ERROR', message: 'review.failed', detail: { reason: 'proof-review-failed' } }) } catch (_) {}
+            try { if (typeof MNUtil.showHUD === 'function') MNUtil.showHUD(String(error.message || error)) } catch (_) {}
+          })
+        }
+        return made
       }
       // DefinitionConcept already presents deferred cards after its outer undo group.
       if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' && KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, make)) return { note: note, pending: true }
@@ -441,7 +495,7 @@ var KnowledgeBaseResearchCore = (function () {
       }
       var addedToReview = false
       try { addedToReview = !!(options && options.addToReview && MNUtil.isNoteInReview(processed.noteId)) } catch (_) {}
-      return { note: processed, pending: false, addedToReview: addedToReview }
+      return { note: processed, pending: false, addedToReview: addedToReview, reviewTask: reviewTask }
     }
 
     runtime = create({

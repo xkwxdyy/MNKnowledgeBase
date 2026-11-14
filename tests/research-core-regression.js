@@ -404,12 +404,14 @@ async function tests() {
     const begin = source.indexOf('  static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {')
     const end = source.indexOf('\n  /**', begin)
     const actualMake = source.slice(begin, end)
-    const calls = [], notes = new Map(), storage = new Map(), win = {}, instance = { window: win }
+    const calls = [], notes = new Map(), storage = new Map(), reviewed = new Set(), win = {}, instance = { window: win }
     const context = { console, module: { exports: {} }, KnowledgeBaseConfig: { config: { readingFollowMode: true } },
-      Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: 'study' } }) }), immersiveTemplateForAddon: () => ({ allowed: true, config: { scene: 'research' } }) },
+      Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: 'study' }, isNoteInReview: id => reviewed.has(id) }) }), immersiveTemplateForAddon: () => ({ allowed: true, config: { scene: 'research' } }) },
       MNUtil: { currentWindow: win, currentNotebookId: 'study', postNotification: (name, info) => calls.push(['response', name, info]) },
       NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => storage.get(k), setObjectForKey: (v,k) => storage.set(k,v) }) },
-      MNNote: { new: id => notes.get(id) },
+      MNNote: { new: id => typeof id === 'object' ? id : notes.get(id) },
+      Database: { sharedInstance: () => ({getNoteById: id => notes.get(id)}) },
+      NSNotificationCenter: { defaultCenter: () => ({postNotificationNameObjectUserInfo: (_,c,info) => reviewed.add(info.note.noteId)}) },
       IntermediateKnowledgeIndexer: { upsertIncrementalIndexEntry: () => ({ success: true }) },
       KnowledgeBaseUtils: { addErrorLog: error => { throw error } },
     }
@@ -418,7 +420,7 @@ async function tests() {
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
       types: { 归类: { colorIndex: 0 } }, checkExcerptShellLocation() {},
-      getNoteType: () => '命题',
+      getNoteType: () => '命题', extractNoteLinkUrlsFromField: () => [],
       assertMakeCardTemplateAvailable: () => {},
       getQuickReadingMakeCardPolicy: () => ({ mode: 'rough', noteType: '命题' }),
       makeQuickReadingRoughCard: () => { throw Error('Research must not use legacy rough policy') },
