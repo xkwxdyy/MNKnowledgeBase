@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
 const fixed = require('../KnowledgeBaseOCRPostprocess.js');
 let fixedMath = true;
 const context = vm.createContext({
-  KnowledgeBaseOCRPostprocess: { enabled: () => fixedMath, normalizeScripts: fixed.normalizeScripts },
+  KnowledgeBaseOCRPostprocess: { ...fixed, enabled: () => fixedMath },
 });
 vm.runInContext(
   source.slice(source.indexOf('const kbOCRConfig = {'), source.indexOf('\nclass KnowledgeBaseTemplate')) + '\n' +
@@ -16,6 +16,8 @@ vm.runInContext(
 );
 const { Network } = context;
 const cases = [
+  ['证明 (1)⇒(2): 若 A 有界，则结论成立。', '证明 (1)⇒(2): 若 A 有界, 则结论成立'],
+  ['# **证明** (1)⇒(2): **设** A* 与 A_{B_{n}} 有界。', '证明 (1)⇒(2): 设 A* 与 A_{B_{n}} 有界'],
   ['充分性计数 (命题 1.9 与命题 1.10): 分别算出这两种特殊配置下的 q(B), 再配合一般下界 q(B)≥2 (推论 4.22) 闭合分类',
    '充分性计数: 分别算出这两种特殊配置下的 q(B), 再配合一般下界 q(B)≥2 闭合分类'],
   ['定理 1.7（素数阶分类；T-01）．设 p≥5 为素数，B 为 p 阶有限 Blaschke 积。',

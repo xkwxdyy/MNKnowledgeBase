@@ -99,7 +99,7 @@ var KnowledgeBaseOCRPostprocess = (function () {
     options = options || {}
     var input = String(value || ''), parts = [], prefix = '\uE100'
     while (input.indexOf(prefix) !== -1) prefix += '\uE100'
-    var pattern = /`+|(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|mailto:)[^\s<>]+|\\(?:text|textrm|textnormal|textsf|texttt|textbf|textit|mbox|mathrm|operatorname)\s*\{|[_^]\s*\{|\$\$?|\\[([]/g
+    var pattern = /(?:\([A-Za-z0-9.]+\)|[①-⑳])\s*(?:⇒|⇐|⇔|→|←|↔|\\(?:Rightarrow|Leftarrow|Leftrightarrow|implies|iff))\s*(?:\([A-Za-z0-9.]+\)|[①-⑳])|`+|(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|mailto:)[^\s<>]+|\\(?:text|textrm|textnormal|textsf|texttt|textbf|textit|mbox|mathrm|operatorname)\s*\{|[_^]\s*\{|\$\$?|\\[([]/g
     var result = '', start = 0, match
     while ((match = pattern.exec(input))) {
       if (escaped(input, match.index)) continue
@@ -127,6 +127,17 @@ var KnowledgeBaseOCRPostprocess = (function () {
     return { text: result, restore: function (text) {
       return String(text).replace(new RegExp(prefix + '(\\d+)\uE101', 'g'), function (_, index) { return parts[Number(index)] })
     } }
+  }
+  function cleanDecoration(value) {
+    var input = String(value || '').replace(/```(?:markdown|md|latex|tex)?[ \t]*\n?/gi, '')
+      .replace(/<\|begin_of_box\|>|<\|end_of_box\|>/g, '')
+      .replace(/<｜ref｜>[^<]*<｜\/ref｜>|<｜box｜>[\s\S]*?<｜\/box｜>/g, '')
+    var literals = protectLiterals(input, { formulas: true, scripts: true })
+    return literals.restore(literals.text
+      .replace(/^\s{0,3}#{1,6}[ \t]+/gm, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/(^|[\s(])__([^_\n]+)__(?=[\s).,;:!?，。；：]|$)/g, '$1$2')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?，。；：]|$)/g, '$1$2')).trim()
   }
   function normalizeScripts(value, convert) {
     var literals = protectLiterals(value, { formulas: true })
@@ -173,6 +184,6 @@ var KnowledgeBaseOCRPostprocess = (function () {
     }
     return literals.restore(result.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim())
   }
-  return { enabled: enabled, recognitionPrompt: recognitionPrompt, visionPrompt: VISION_PROMPT, requestBody: requestBody, parse: parse, correct: correct, protectLiterals: protectLiterals, normalizeScripts: normalizeScripts }
+  return { enabled: enabled, recognitionPrompt: recognitionPrompt, visionPrompt: VISION_PROMPT, requestBody: requestBody, parse: parse, correct: correct, protectLiterals: protectLiterals, cleanDecoration: cleanDecoration, normalizeScripts: normalizeScripts }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseOCRPostprocess

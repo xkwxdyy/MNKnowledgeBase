@@ -31248,6 +31248,7 @@ class KnowledgeBaseNetwork {
   static postProcessOCRResult(ocrResult, options = {}) {
     if (!ocrResult) return ocrResult
 
+    if (typeof KnowledgeBaseOCRPostprocess !== 'undefined' && typeof KnowledgeBaseOCRPostprocess.cleanDecoration === 'function') ocrResult = KnowledgeBaseOCRPostprocess.cleanDecoration(ocrResult)
     const literals = typeof KnowledgeBaseOCRPostprocess !== 'undefined' && typeof KnowledgeBaseOCRPostprocess.protectLiterals === 'function'
       ? KnowledgeBaseOCRPostprocess.protectLiterals(ocrResult, { textCommands: false }) : null
     let result = literals ? literals.text : ocrResult
@@ -32428,6 +32429,7 @@ ${this.OCRNumberingRules}
   static getOCRResultFormatViolation(result, mode = 1) {
     const text = String(result || '').trim()
     if (!text) return ''
+    if ((mode === 1 || mode === 2) && /\\begin\{cases\}/.test(text)) return 'OCR 分段公式必须使用单行带圈数字分支'
     if (mode === 1) {
       if (/\$|\\\[|\\\]|\\\(|\\\)/.test(text) ||
         /\\(?:frac|sum|bigoplus|oplus|otimes|mathbb|mathcal|operatorname|left|right|infty|subset|leq|geq|neq|to)(?![A-Za-z])/.test(text)) {
@@ -32644,8 +32646,9 @@ ${this.OCRNumberingRules}
 
   static researchOCRAvailable() {
     try {
-      const model = KnowledgeBaseConfig.getResearchOCRModel()
-      return typeof ocrConfig !== 'undefined' && !!(ocrConfig.modelSource(model) || {}).model
+      if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' && KnowledgeBaseDefinitionConcept.providerAvailable()) return true
+      return typeof ocrConfig !== 'undefined' && KnowledgeBaseConfig.getAvailableOCRSources(1)
+        .some(model => model !== 'deepseek-flash' && !!(ocrConfig.modelSource(model) || {}).model)
     } catch (_) { return false }
   }
 
@@ -32729,7 +32732,7 @@ ${this.OCRNumberingRules}
 	        ocrModel = KnowledgeBaseConfig.config.excerptOCRModelForMode1 || KnowledgeBaseConfig.config.excerptOCRModel;
 	        break;
 	      case 2:
-	        // 模式2：Markdown格式 - 使用专用模型（默认 Doc2X），未设置时回退到通用模型
+	        // 模式2：Markdown格式 - 使用专用模型（默认豆包 Mini），未设置时回退到通用模型
 	        ocrModel = KnowledgeBaseConfig.config.excerptOCRModelForMode2 || KnowledgeBaseConfig.config.excerptOCRModel;
 	        break;
 	      case 3:
@@ -32765,7 +32768,7 @@ ${this.OCRNumberingRules}
 	    if (ocrModelOverride) {
 	      ocrModel = ocrModelOverride
 	    }
-      if (researchOCR) ocrModel = KnowledgeBaseConfig.getResearchOCRModel(ocrModelOverride)
+      if (researchOCR) ocrModel = KnowledgeBaseConfig.getResearchOCRModel(ocrModelOverride, mode)
 
 	    let fallbackModel = quickReadingPlainText
 	      ? String(KnowledgeBaseConfig.getConfig('quickReadingOCRFallbackModel') || '').trim()
@@ -32959,292 +32962,113 @@ ${this.OCRNumberingRules}
     }
   }
 
-  static async OCR(imageData, source = "doubao-seed-1-6-nothinking", prompt, options = {}){
-    const researchOCR = this.usesResearchOCR(options)
+  static ocrTransientFailures = {}
+
+  static getOCRCredentialScope(source) {
+    if (source === 'deepseek-flash') return 'official-deepseek'
+    if (/^(?:doc2x(?:pdf)?|simpletex)$/i.test(source)) return source.toLowerCase()
+    try {
+      const model = ocrConfig.modelSource(source) || {}, subscription = subscriptionConfig.config || {}
+      const endpoint = value => String(value || '').trim().replace(/\/+$/, '').replace(/\/(?:v1\/)?chat\/completions$/i, '').replace(/\/v1$/i, '')
+      const url = endpoint(model.url || model.URL || subscription.url)
+      const key = model.apiKey || model.apikey || (url === endpoint(subscription.url) ? subscription.apikey : '') || ''
+      // Request-local comparison only; never log or persist this value.
+      return url + '\n' + key
+    } catch (_) { return 'broker-unknown' }
+  }
+
+  static prepareOCRAttemptResult(value, source, mode, fixedMath = false) {
+    if (typeof value !== 'string' || !value.trim()) return ''
+    let text = typeof KnowledgeBaseOCRPostprocess !== 'undefined' ? KnowledgeBaseOCRPostprocess.cleanDecoration(value) : value.trim()
+    if (mode === 2 && /^(?:glm-ocr|deepseek-ocr|doc2x(?:pdf)?|simpletex)$/i.test(source)) {
+      text = this.normalizeOCRTitleMarkdownResult(text)
+    }
+    if (!text || /[□�]/.test(text)) return ''
+    // Optional image correction retains its original first-stage LaTeX contract.
+    if (!fixedMath && this.getOCRResultFormatViolation(text, mode)) return ''
+    return text
+  }
+
+  static async OCR(imageData, source = 'deepseek-flash', prompt, options = {}) {
+    const researchOCR = this.usesResearchOCR(options), mode = options.mode || 1
     if (researchOCR) {
-      source = KnowledgeBaseConfig.getResearchOCRModel(options.researchOCRModel || options.ocrModelOverride)
-      prompt = KnowledgeBaseOCRPostprocess.recognitionPrompt(prompt, options.mode)
+      source = KnowledgeBaseConfig.getResearchOCRModel(options.researchOCRModel || options.ocrModelOverride, mode)
+      prompt = KnowledgeBaseOCRPostprocess.recognitionPrompt(prompt, mode)
     }
     const fixedMath = !researchOCR && typeof KnowledgeBaseOCRPostprocess !== 'undefined' && KnowledgeBaseOCRPostprocess.enabled()
-    const diagnosticTarget = options && options.ocrDiagnosticTarget
-    const timeoutSeconds = Math.max(1, Number(options && options.timeoutSeconds) || 30)
-    const fallbackSource = researchOCR
-      ? (source === KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK ? '' : KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK)
-      : String(options && options.fallbackSource || '').trim()
-    const rankedSources = researchOCR ? KnowledgeBaseConfig.RESEARCH_OCR_SOURCES
-      : typeof KnowledgeBaseConfig.getAvailableOCRSources === 'function'
-        ? KnowledgeBaseConfig.getAvailableOCRSources(options.mode || 1) : []
-    const fallbackSources = [...new Set([fallbackSource].concat(rankedSources || []))]
-      .filter(candidate => candidate && candidate !== source)
-    const diagnostic = {
-      primaryModel: String(source || ''),
-      finalModel: String(source || ''),
-      fallbackModel: fallbackSource,
-      fallbackUsed: false,
-      timeoutSeconds,
-      imageBase64Length: 0,
-      estimatedImageBytes: 0,
-      durationMs: 0,
-      success: false,
-      attempts: [],
-    }
-    const syncDiagnostic = () => {
-      if (!diagnosticTarget || typeof diagnosticTarget !== 'object') return
-      Object.keys(diagnosticTarget).forEach(key => delete diagnosticTarget[key])
-      Object.assign(diagnosticTarget, diagnostic)
-    }
+    const timeoutSeconds = Math.max(1, Number(options.timeoutSeconds) || 20)
+    const startedAt = Date.now(), deadline = startedAt + timeoutSeconds * 1000
+    const ranked = typeof KnowledgeBaseConfig.getAvailableOCRSources === 'function' ? KnowledgeBaseConfig.getAvailableOCRSources(mode) : []
+    const fallback = mode === 2 ? '' : researchOCR ? KnowledgeBaseConfig.RESEARCH_OCR_FALLBACK : String(options.fallbackSource || '').trim()
+    const sources = [...new Set([source, fallback, ...ranked].filter(Boolean))]
+    const diagnostic = { primaryModel: source, finalModel: source, fallbackModel: fallback, fallbackUsed: false,
+      timeoutSeconds, imageBase64Length: 0, estimatedImageBytes: 0, durationMs: 0, success: false, attempts: [] }
+    const blockedCredentials = new Set()
+    let result, resultSource = source
     try {
-      const ocrStartedAt = Date.now()
-      let ocrSource = source
-      let resultSource = ocrSource
-      const showProgressHUD = !!KnowledgeBaseConfig.getConfig('ocrProgressHUDEnabled')
-      let config = JSON.parse(JSON.stringify(ocrConfig.config))
-      config.source = ocrSource
-      let imageBase64 = (typeof imageData === "string") ? imageData : imageData.base64Encoding()
+      const imageBase64 = typeof imageData === 'string' ? imageData : imageData.base64Encoding()
       diagnostic.imageBase64Length = imageBase64.length
       diagnostic.estimatedImageBytes = Math.floor(imageBase64.length * 3 / 4)
-      let strForMD5 = JSON.stringify(config)+imageBase64
-      let MD5 = MNUtil.MD5(strForMD5)
-      let res = undefined;
-      const requestVision = async requestedSource => {
-        const requestStartedAt = Date.now()
-        const attemptDiagnostic = {}
-        let result
-        try {
-          result = await this.ChatGPTVision(
-            imageBase64,
-            requestedSource,
-            fixedMath ? KnowledgeBaseOCRPostprocess.visionPrompt : prompt,
-            showProgressHUD,
-            {
-              requestTimeoutSeconds: timeoutSeconds,
-              attemptDiagnosticTarget: attemptDiagnostic,
-            },
-          )
-        } catch (error) {
-          const timedOut = !!(error && error.message === 'timeout')
-          Object.assign(attemptDiagnostic, { timedOut, errorCategory: timedOut ? 'timeout' : 'exception' })
-        }
-        if (typeof result !== 'string' || !result.trim()) result = undefined
-        diagnostic.attempts.push({
-          model: String(requestedSource || ''),
-          providerModel: String(attemptDiagnostic.providerModel || ''),
-          durationMs: Math.max(0, Date.now() - requestStartedAt),
-          timeoutSeconds,
-          success: !!result,
-          timedOut: !!attemptDiagnostic.timedOut,
-          errorCategory: String(attemptDiagnostic.errorCategory || (result ? '' : 'empty-result')),
-        })
-        return result
-      }
-      const requestLegacy = async (send, requestedSource = ocrSource) => {
-        const started = Date.now()
-        try {
-          let result = await this.waitForOCRNetwork(send, timeoutSeconds, requestedSource)
-          if (typeof result !== 'string' || !result.trim()) result = undefined
-          diagnostic.attempts.push({ model: requestedSource, durationMs: Date.now() - started, timeoutSeconds, success: !!result, timedOut: false, errorCategory: result ? '' : 'empty-result' })
-          return result
-        } catch (error) {
-          const timedOut = !!(error && error.message === 'timeout')
-          diagnostic.attempts.push({ model: requestedSource, durationMs: Date.now() - started, timeoutSeconds, success: false, timedOut, errorCategory: timedOut ? 'timeout' : 'provider-error' })
-          return undefined
-        }
-      }
-      switch (ocrSource) {
-        case "Doc2X":
-        case "doc2x":
-        case "Doc2XPDF":
-        case "doc2xpdf":
-          res = await requestLegacy(() => ocrNetwork.doc2xImgOCR(imageData))
-          if (res) {
-            ocrNetwork.OCRBuffer[MD5] = res
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-              source:"MN OCR",
-              message:"✅ OCR By Doc2X",
-              detail:res
-            })
-          }
-          break;
-        case "SimpleTex":
-        case "simpleTex":
-          res = await requestLegacy(() => ocrNetwork.simpleTexOCR(imageData))
-          if (res) {
-            ocrNetwork.OCRBuffer[MD5] = res
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-              source:"MN OCR",
-              message:"✅ OCR By SimpleTex",
-              detail:res
-            })
-          }
-          break;
-        case "glm-4v-plus":
-        case "glm-4v-flash":
-        case "glm-4.1v-thinking-flashx":
-        case "glm-4.1v-thinking-flash":
-        case "glm-ocr":
-        case "glm-4.5v":
-        case "glm-4.5v-nothinking":
-        case "glm-4.6v-flash-nothinking":
-        case "glm-4.6v":
-        case "glm-4.6v-nothinking":
-        case "glm-5v-turbo-nothinking":
-        case "abab6.5s-chat":
-        case "claude-3-5-sonnet-20241022":
-        case "claude-3-5-haiku-20241022":
-        case "claude-3-7-sonnet":
-        case "claude-opus-4":
-        case "claude-sonnet-4":
-        case "claude-3-5-haiku":
-        case "claude-sonnet-4-5":
-        case "claude-sonnet-4-6":
-        case "claude-haiku-4-5":
-        case "gemini-2.0-flash-exp":
-        case "gemini-2.0-flash-lite":
-        case "gemini-2.5-flash-lite":
-        case "gemini-2.0-flash":
-        case "gemini-2.5-flash":
-        case "gemini-2.5-pro":
-        case "gemini-2.5-pro-minimal":
-        case "gemini-2.0-pro":
-        case "gemini-3-flash-minimal":
-        case "gemini-3-pro-minimal":
-        case "gemini-3.1-pro-minimal":
-        case "gemini-3.1-flash-lite-minimal":
-        case "gpt-4o":
-        case "gpt-4o-mini":
-        case "gpt-4.1":
-        case "gpt-4.1-mini":
-        case "gpt-4.1-nano":
-        case "gpt-5":
-        case "gpt-5.2":
-        case "gpt-5-mini":
-        case "gpt-5-nano":
-        case "gpt-5.4-nano":
-        case "gpt-5.5":
-        case "GPT-4o":
-        case "GPT-4o-mini":
-        case "GPT-4.1":
-        case "GPT-4.1-mini":
-        case "GPT-4.1-nano":
-        case "GPT-5":
-        case "GPT-5-mini":
-        case "GPT-5-nano":
-        case "doubao-seed-2-0-pro-nothinking":
-        case "doubao-seed-2-0-lite-nothinking":
-        case "doubao-seed-2-0-mini-nothinking":
-        case "doubao-seed-1-6":
-        case "doubao-seed-1-6-nothinking":
-        case "doubao-seed-1.6-flash":
-        case "doubao-seed-1.6-flash-nothinking":
-        case "doubao-seed-1.6-lite-nothinking":
-        case "doubao-seed-1-6-vision-nothinking":
-        case "doubao-seed-1-8":
-        case "doubao-seed-1-8-nothinking":
-        case "Moonshot-v1":
-        case "MiniMax-Text-01":
-        case "qwen3-vl-30b":
-        case "qwen3-vl-32b":
-        case "qwen3-vl-235b":
-        case "qwen3-omni":
-        case "qwen3.5-nothinking":
-        case "qwen3.6-35b-nothinking":
-        case "kimi-latest":
-        case "kimi-k2.6":
-        case "deepseek-ocr":
-        case "deepseek-flash":
-          let beginTime = Date.now()
-          res = await requestVision(ocrSource)
-          let endTime = Date.now()
-          let costTime = (endTime-beginTime)/1000
-          if (res) {
-            ocrNetwork.OCRBuffer[MD5] = res
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-              source:"MN OCR",
-              message:"✅ OCR By "+ocrSource+" ("+costTime.toFixed(2)+"s)",
-              detail:res
-            })
-          }
-          break;
-        default:
-          if (typeof ocrConfig !== "undefined" && ocrConfig &&
-            typeof ocrConfig.inModelSource === "function" && ocrConfig.inModelSource(ocrSource)) {
-            let dynamicBeginTime = Date.now()
-            res = await requestVision(ocrSource)
-            let dynamicCostTime = (Date.now() - dynamicBeginTime) / 1000
-            if (res) {
-              ocrNetwork.OCRBuffer[MD5] = res
-              KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-                source: "MN OCR",
-                message: "✅ OCR By "+ocrSource+" ("+dynamicCostTime.toFixed(2)+"s)",
-                detail: res,
-              })
-            }
-            break
-          }
-          diagnostic.attempts.push({ model: ocrSource, success: false, timedOut: false, errorCategory: 'unsupported-source' })
-      }
-      for (const candidate of fallbackSources) {
-        if (res) break
-        diagnostic.fallbackUsed = true
+      const showProgressHUD = !!KnowledgeBaseConfig.getConfig('ocrProgressHUDEnabled')
+      for (const candidate of sources) {
+        const remaining = (deadline - Date.now()) / 1000
+        if (remaining <= 0) { diagnostic.errorCategory = 'timeout'; break }
+        const scope = this.getOCRCredentialScope(candidate)
+        if (blockedCredentials.has(scope) || (this.ocrTransientFailures[candidate] || 0) > Date.now()) continue
+        const attemptSeconds = Math.min(remaining, Math.max(0.1, Number(options.attemptTimeoutSeconds) || 6))
+        const attempt = { model: candidate, timeoutSeconds: attemptSeconds, success: false }, attemptStartedAt = Date.now()
         resultSource = candidate
-        const previousAttempt = diagnostic.attempts[diagnostic.attempts.length - 1]
-        this.logOCRStage('ocr.fallback', { provider: candidate, reason: previousAttempt && previousAttempt.errorCategory || 'empty-result' })
-        if (['Doc2X', 'doc2x', 'Doc2XPDF', 'doc2xpdf'].includes(candidate)) {
-          res = await requestLegacy(() => ocrNetwork.doc2xImgOCR(imageData), candidate)
-        } else if (['SimpleTex', 'simpleTex'].includes(candidate)) {
-          res = await requestLegacy(() => ocrNetwork.simpleTexOCR(imageData), candidate)
-        } else {
-          res = await requestVision(candidate)
+        if (candidate !== source) this.logOCRStage('ocr.fallback', { provider: candidate, reason: diagnostic.attempts[diagnostic.attempts.length - 1]?.errorCategory || 'empty-result' })
+        diagnostic.fallbackUsed = candidate !== source
+        try {
+          const send = () => /^(?:doc2x(?:pdf)?)$/i.test(candidate) ? ocrNetwork.doc2xImgOCR(imageData)
+            : /^simpletex$/i.test(candidate) ? ocrNetwork.simpleTexOCR(imageData)
+            : this.ChatGPTVision(imageBase64, candidate, fixedMath ? KnowledgeBaseOCRPostprocess.visionPrompt : prompt, showProgressHUD,
+              { requestTimeoutSeconds: attemptSeconds, attemptDiagnosticTarget: attempt })
+          const raw = /^(?:doc2x(?:pdf)?|simpletex)$/i.test(candidate) ? await this.waitForOCRNetwork(send, attemptSeconds, candidate) : await send()
+          result = Date.now() < deadline ? this.prepareOCRAttemptResult(raw, candidate, mode, fixedMath) : ''
+          if (result && fixedMath) {
+            const correctionStartedAt = Date.now(), draft = result
+            const corrected = await KnowledgeBaseOCRPostprocess.correct(options.originalImageData || imageData, draft, prompt,
+              { mode, remainingMs: Math.max(0, deadline - Date.now()) })
+            result = corrected || draft
+            diagnostic.correctionModel = 'deepseek-flash'
+            diagnostic.correctionMs = Date.now() - correctionStartedAt
+            diagnostic.correctionFallback = !corrected
+            this.logOCRStage('correction.result', { success: !!corrected, correctionFallback: !corrected, durationMs: diagnostic.correctionMs })
+          }
+          if (result) result = this.prepareOCRAttemptResult(result, candidate, mode)
+          attempt.success = !!result
+          if (!result && !attempt.errorCategory) attempt.errorCategory = raw ? 'invalid-result' : 'empty-result'
+        } catch (error) {
+          attempt.timedOut = /timeout/i.test(String(error && error.message || ''))
+          attempt.errorCategory = attempt.timedOut ? 'timeout' : 'transport-error'
         }
-        if (res) {
-          ocrNetwork.OCRBuffer[MD5] = res
-        }
+        attempt.durationMs = Math.max(0, Date.now() - attemptStartedAt)
+        diagnostic.attempts.push(attempt)
+        if (result) break
+        if (['authentication', 'quota'].includes(attempt.errorCategory)) blockedCredentials.add(scope)
+        if (['timeout', 'provider-unavailable', 'transport-error'].includes(attempt.errorCategory)) this.ocrTransientFailures[candidate] = Date.now() + 15000
       }
-      if (showProgressHUD) {
-        MNUtil.stopHUD()
+      if (showProgressHUD) MNUtil.stopHUD()
+      if (result) result = ocrUtils.action(resultSource, result)
+
+      if (result) {
+        const config = Object.assign({}, ocrConfig.config, { source: resultSource })
+        const key = MNUtil.MD5(JSON.stringify(config) + imageBase64)
+        if (ocrNetwork.OCRBuffer) ocrNetwork.OCRBuffer[key] = result
       }
-      res = ocrUtils.action(resultSource, res)
-      if (res && fixedMath) {
-        const correctionStartedAt = Date.now()
-        const draft = res
-        const corrected = await KnowledgeBaseOCRPostprocess.correct(options.originalImageData || imageData, draft, prompt, {
-          mode: options.mode,
-          remainingMs: timeoutSeconds > 0 ? timeoutSeconds * 1000 - (Date.now() - ocrStartedAt) : 8000,
-        })
-        res = corrected || draft
-        diagnostic.correctionModel = 'deepseek-flash'
-        diagnostic.correctionMs = Date.now() - correctionStartedAt
-        diagnostic.correctionFallback = !corrected
-        this.logOCRStage('correction.result', { success: !!corrected, correctionFallback: !corrected, durationMs: diagnostic.correctionMs })
-        ocrNetwork.OCRBuffer[MD5] = res
-      }
-      const rawSucceeded = !!res
-      diagnostic.finalModel = String(resultSource || '')
-      diagnostic.success = rawSucceeded
-      diagnostic.durationMs = Math.max(0, Date.now() - ocrStartedAt)
-      if (!rawSucceeded && !diagnostic.errorCategory) {
-        const finalAttempt = diagnostic.attempts[diagnostic.attempts.length - 1]
-        diagnostic.errorCategory = String(finalAttempt && finalAttempt.errorCategory || 'empty-result')
-      }
-      syncDiagnostic()
-      try {
-        console.log("[MNKB OCR Performance] " + JSON.stringify({
-          source: ocrSource,
-          finalSource: resultSource,
-          fallbackUsed: diagnostic.fallbackUsed,
-          networkAndProviderMs: Date.now() - ocrStartedAt,
-          imageBase64Length: imageBase64.length,
-          estimatedImageBytes: Math.floor(imageBase64.length * 3 / 4),
-          success: rawSucceeded,
-        }))
-      } catch (_) {}
-      return res
+      diagnostic.finalModel = resultSource
+      diagnostic.success = !!result
+      if (!result && !diagnostic.errorCategory) diagnostic.errorCategory = diagnostic.attempts[diagnostic.attempts.length - 1]?.errorCategory || 'candidates-exhausted'
+      return result || undefined
     } catch (error) {
       diagnostic.errorCategory = 'exception'
-      diagnostic.success = false
-      syncDiagnostic()
-      KnowledgeBaseUtils.addErrorLog(error, "KnowledgeBaseNetwork.OCR")
+      KnowledgeBaseUtils.addErrorLog(error, 'KnowledgeBaseNetwork.OCR')
       return undefined
+    } finally {
+      diagnostic.durationMs = Math.max(0, Date.now() - startedAt)
+      if (options.ocrDiagnosticTarget && typeof options.ocrDiagnosticTarget === 'object') Object.assign(options.ocrDiagnosticTarget, diagnostic)
     }
   }
 
@@ -33263,7 +33087,7 @@ ${this.OCRNumberingRules}
       .replace(/\$\$\n?/g, '$$$\n')
       .replace(/(\\\[\s*\n?)|(\s*\\\]\n?)/g, '$$$\n')
       .replace(/(\\\(\s*)|(\s*\\\))/g, '$')
-      .replace(/```/g,'')
+      .replace(/```(?:markdown|md|latex|tex)?[ \t]*\n?/gi,'')
       .replace(/<\|begin_of_box\|>/g,'')
       .replace(/<\|end_of_box\|>/g,'')
     try {
@@ -33296,7 +33120,7 @@ ${this.OCRNumberingRules}
           const errorCode = String(error && error.message || '')
           const timedOut = /timeout/i.test(errorCode) || requestDurationMs >= Math.max(0, requestTimeoutSeconds * 1000 - 250)
           updateAttemptDiagnostic({ success: false, timedOut, requestDurationMs,
-            errorCategory: timedOut ? 'timeout' : errorCode === 'missing-config' ? 'missing-api-key' : 'provider-error',
+            errorCategory: timedOut ? 'timeout' : /missing-config|unavailable/.test(errorCode) ? 'missing-api-key' : /http-(?:401|403)/.test(errorCode) ? 'authentication' : /http-5[0-9]{2}/.test(errorCode) ? 'provider-unavailable' : 'provider-error',
           })
           return undefined
         }
@@ -33361,13 +33185,20 @@ ${this.OCRNumberingRules}
       let res = await this.waitForOCRNetwork(
         () => useSharedRequest
           ? this.sendSharedRequest(request, true)
-          : ocrNetwork.sendRequest(request,"ChatGPTVision",false,!isDoubao18),
+          : ocrNetwork.sendRequest(request,"ChatGPTVision",false,attemptDiagnostic ? false : !isDoubao18),
         requestTimeoutSeconds, source,
       )
       const requestDurationMs = Math.max(0, Date.now() - requestStartedAt)
       let ocrResult
-      if (res && res.choices && res.choices.length) {
-        ocrResult = res.choices[0].message.content
+      const invalidResponse = !res || !!(res.error || res.data?.error) || res.success === false || Number(res.statusCode || res.status) >= 400
+      const truncated = res?.choices?.some(choice => ['length', 'content_filter'].includes(choice.finish_reason)) || res?.pages?.some(page => page.finish_reason === 'length')
+      if (!invalidResponse && !truncated && res.choices && res.choices.length) {
+        const content = res.choices[0].message?.content
+        ocrResult = typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => part.text || '').join('') : ''
+      } else if (!invalidResponse && !truncated &&
+        typeof res.md_results === 'string' && res.md_results.trim() &&
+        !(Array.isArray(res.pages) && res.pages.some(page => page.finish_reason === 'length'))) {
+        ocrResult = res.md_results
       } else {
         const rawError = res && (res.error || (res.data && res.data.error))
         const errorText = typeof rawError === 'string'
@@ -33377,12 +33208,13 @@ ${this.OCRNumberingRules}
           requestDurationMs >= Math.max(0, requestTimeoutSeconds * 1000 - 250)
         const timedOut = /timed?\s*out|timeout|超时/i.test(errorText) ||
           (!errorText && reachedTimeout)
-        const failureReason = timedOut ? 'timeout' : this.classifyOCRFailure(res)
+        const failureReason = timedOut ? 'timeout' : truncated ? 'truncated-result' : this.classifyOCRFailure(res)
         this.logOCRStage('ocr.provider-failed', { provider: source, reason: failureReason, statusCode: Number(res && (res.statusCode || res.status) || 0), durationMs: requestDurationMs })
         updateAttemptDiagnostic({
           success: false,
           timedOut,
           errorCategory: failureReason,
+          statusCode: Number(res && (res.statusCode || res.status) || 0),
           requestDurationMs,
         })
         if (isDoubao18) {
@@ -33414,8 +33246,8 @@ ${this.OCRNumberingRules}
       return convertedText
     } catch (error) {
       const timedOut = !!(error && error.message === 'timeout')
-      updateAttemptDiagnostic({ success: false, timedOut, errorCategory: timedOut ? 'timeout' : 'exception' })
-      if (!timedOut) KnowledgeBaseUtils.addErrorLog(error, "ChatGPTVision")
+      updateAttemptDiagnostic({ success: false, timedOut, errorCategory: timedOut ? 'timeout' : 'transport-error' })
+      if (!timedOut && !attemptDiagnostic) KnowledgeBaseUtils.addErrorLog(error, "ChatGPTVision")
       return undefined
     }
   }
@@ -33839,51 +33671,38 @@ ${this.OCRNumberingRules}
 }
 
 class KnowledgeBaseConfig {
-  static RESEARCH_OCR_SOURCES = [
-    'gemini-3.5-flash-minimal', 'qwen3.8-flash-nothinking', 'glm-5.3-flashx-low',
-    'glm-5.3-flash-nothinking', 'doubao-seed-2-1-lite-nothinking',
-  ]
-  static DEFAULT_RESEARCH_OCR_MODEL = 'gemini-3.5-flash-minimal'
-  static RESEARCH_OCR_FALLBACK = 'glm-5.3-flashx-low'
-  static getResearchOCRModel(override) {
-    const explicit = String(override || '').trim()
-    if (this.RESEARCH_OCR_SOURCES.includes(explicit)) return explicit
-    const saved = String(this.getConfig('researchOCRModel') || '').trim()
-    return this.RESEARCH_OCR_SOURCES.includes(saved) ? saved : this.DEFAULT_RESEARCH_OCR_MODEL
-  }
+  // Short-excerpt policy, measured on 2026-11-15; official and broker credentials stay independent.
   static DIRECT_EXCERPT_OCR_SOURCES = [
-    "gemini-3.5-flash-minimal",
-    "qwen3.8-flash-nothinking",
-    "glm-5.3-flashx-low",
-    "glm-5.3-flash-nothinking",
-    "doubao-seed-2-1-lite-nothinking",
-    "deepseek-flash",
+    'deepseek-flash', 'qwen3.8-flash-nothinking', 'glm-5.3-flash-nothinking',
+    'deepseek-flash-nothinking', 'gemini-flash-lite-latest-low',
   ]
   static MARKDOWN_EXCERPT_OCR_SOURCES = [
-    "Doc2X",
-    "doubao-seed-1.6-flash-nothinking",
-    "doubao-seed-1-6-nothinking",
-    "qwen3.8-flash-nothinking",
-    "glm-5.3-flash-nothinking",
-    "glm-5.3-flashx-low",
-    "SimpleTex",
+    'doubao-seed-2-0-mini-nothinking', 'deepseek-flash', 'glm-ocr',
+    'deepseek-ocr', 'glm-5.3-flash-nothinking', 'Doc2X', 'SimpleTex',
   ]
+  static RESEARCH_OCR_SOURCES = this.DIRECT_EXCERPT_OCR_SOURCES.slice()
+  static DEFAULT_RESEARCH_OCR_MODEL = 'deepseek-flash'
+  static RESEARCH_OCR_FALLBACK = 'qwen3.8-flash-nothinking'
+  static getResearchOCRModel(override, mode = 1) {
+    const allowed = mode === 2 ? this.MARKDOWN_EXCERPT_OCR_SOURCES : this.RESEARCH_OCR_SOURCES
+    const explicit = String(override || '').trim()
+    if (allowed.includes(explicit)) return explicit
+    if (mode === 2) {
+      const saved = String(this.getConfig('excerptOCRModelForMode2') || '').trim()
+      return allowed.includes(saved) ? saved : this.DEFAULT_MARKDOWN_OCR_MODEL
+    }
+    const saved = String(this.getConfig('researchOCRModel') || '').trim()
+    return allowed.includes(saved) ? saved : this.DEFAULT_RESEARCH_OCR_MODEL
+  }
   static READING_EXCERPT_OCR_SOURCES = [
-    "qwen3.5-nothinking",
-    "glm-5.3-flashx-low",
-    "doubao-seed-1-6-nothinking",
-    "glm-5.3-flash-nothinking",
-    "doubao-seed-2-1-lite-nothinking",
+    'qwen3.5-nothinking', 'glm-5.3-flashx-low', 'doubao-seed-1-6-nothinking',
+    'glm-5.3-flash-nothinking', 'doubao-seed-2-1-lite-nothinking',
   ]
-  static DEFAULT_READING_OCR_MODEL = "qwen3.5-nothinking"
-  static FALLBACK_EXCERPT_OCR_SOURCES = [
-    "glm-5.3-flashx-low",
-    "qwen3.8-flash-nothinking",
-    "gemini-3.5-flash-minimal",
-  ]
-  static DEFAULT_EXCERPT_OCR_MODEL = "gemini-3.5-flash-minimal"
-  static DEFAULT_MARKDOWN_OCR_MODEL = "Doc2X"
-  static UNAVAILABLE_OCR_MODEL_FALLBACK = "glm-5.3-flashx-low"
+  static DEFAULT_READING_OCR_MODEL = 'qwen3.5-nothinking'
+  static FALLBACK_EXCERPT_OCR_SOURCES = this.DIRECT_EXCERPT_OCR_SOURCES.slice(1)
+  static DEFAULT_EXCERPT_OCR_MODEL = 'deepseek-flash'
+  static DEFAULT_MARKDOWN_OCR_MODEL = 'doubao-seed-2-0-mini-nothinking'
+  static UNAVAILABLE_OCR_MODEL_FALLBACK = 'qwen3.8-flash-nothinking'
 
   static get excerptOCRSources() {
     return this.getAvailableOCRSources(1)
@@ -33914,6 +33733,7 @@ class KnowledgeBaseConfig {
   }
 	  static get defaultConfig() {
 	    return {
+      ocrExcerptPolicyVersion: 2,
       researchOCRModel: this.DEFAULT_RESEARCH_OCR_MODEL, // 仅科研场景；保留全局及其他模式的模型设置
 	      excerptOCRModel: this.DEFAULT_EXCERPT_OCR_MODEL, // 摘录 OCR 模型（通用默认）
 	      excerptOCRTranslateModel: "", // 翻译 OCR 模型（可选，未设置则跟随 excerptOCRModel/各模式专用模型）
@@ -34029,6 +33849,16 @@ class KnowledgeBaseConfig {
         'quickReadingOCRModel',
       ]
       let changed = false
+      if (Number(this.config.ocrExcerptPolicyVersion || 0) < 2) {
+        // Migrate historical defaults once; later explicit choices (including Doc2X) remain valid.
+        for (const key of ['excerptOCRModel', 'excerptOCRModelForMode1', 'researchOCRModel']) {
+          if (this.config[key] === 'gemini-3.5-flash-minimal') this.config[key] = this.DEFAULT_EXCERPT_OCR_MODEL
+        }
+        if (this.config.excerptOCRModelForMode2 === 'Doc2X') this.config.excerptOCRModelForMode2 = this.DEFAULT_MARKDOWN_OCR_MODEL
+        if (this.config.quickReadingOCRFallbackModel === 'glm-5.3-flashx-low') this.config.quickReadingOCRFallbackModel = this.UNAVAILABLE_OCR_MODEL_FALLBACK
+        this.config.ocrExcerptPolicyVersion = 2
+        changed = true
+      }
       Object.keys(this.defaultConfig).forEach((key) => {
         if (this.config[key] === undefined) {
           this.config[key] = this.defaultConfig[key]
