@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(path.join(root,'KnowledgeBaseResearchCore'));
-const fixture=fs.readFileSync(path.join(root,'tests/research-core-regression.js'),'utf8');
+const fixture=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8');
 const context=vm.createContext({api,Map,Promise,JSON});vm.runInContext(fixture.slice(fixture.indexOf('function harness('),fixture.indexOf('\nasync function tests()')),context);
 const harness=context.harness;
 async function setup(){const h=harness();h.deps.collectionMode=()=> 'research';for(const id of ['a','b']){h.add(id);await h.command('registerProject',{anchorNoteId:id});}h.add('root-a','归类');h.add('root-b','归类');await h.command('startProject',{projectId:'a'});return h;}
