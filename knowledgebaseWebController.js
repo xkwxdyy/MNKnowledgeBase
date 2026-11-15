@@ -2666,10 +2666,19 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
                   }
                 });
               } catch (e) {
-                KnowledgeBaseUtils.log('遍历子卡片出错', 'getDescendantCardIds', { error: String(e && e.message || e) });
+                throw e;
               }
             };
-            collectDescendants(rootNote);
+            const rawScope = config.params && config.params.scopeRootIds;
+            if (rawScope) {
+              const scopeIds = typeof rawScope === 'string' ? JSON.parse(rawScope) : rawScope;
+              if (!Array.isArray(scopeIds) || !scopeIds.length || scopeIds.some(id => !normalizeNoteIdValue(id))) throw new Error('归类搜索范围无效');
+              for (const id of new Set(scopeIds.map(normalizeNoteIdValue))) {
+                const scopeNote = MNNote.new(id, false);
+                if (!scopeNote) throw new Error('课题归类卡片已失效');
+                if (!descendantIds.has(id)) { descendantIds.add(id); collectDescendants(scopeNote); }
+              }
+            } else collectDescendants(rootNote);
             const result = {
               rootId,
               descendantIds: Array.from(descendantIds),
@@ -3401,7 +3410,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             : global.__MNKB_pendingLocalSearch;
           if (pendingLS && pendingLS.rootId) {
             global.__MNKB_pendingLocalSearch = null;
-            await this.runJavaScript(`if (typeof activateLocalSearch === 'function') { window.__MNKB_pendingLocalSearch = null; activateLocalSearch(${JSON.stringify(pendingLS.rootId)}, ${JSON.stringify(pendingLS.rootTitle || '')}); } else { window.__MNKB_pendingLocalSearch = ${JSON.stringify(pendingLS)}; }`);
+            await this.runJavaScript(`if (typeof activateLocalSearch === 'function') { window.__MNKB_pendingLocalSearch = null; activateLocalSearch(${JSON.stringify(pendingLS.rootId)}, ${JSON.stringify(pendingLS.rootTitle || '')}, { scopeRootIds: ${JSON.stringify(pendingLS.scopeRootIds || [])} }); } else { window.__MNKB_pendingLocalSearch = ${JSON.stringify(pendingLS)}; }`);
             KnowledgeBaseUtils.log('已注入局部搜索根', 'activatePendingLocalSearch', pendingLS);
           }
           success = true;

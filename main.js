@@ -9474,13 +9474,14 @@ JSB.newAddon = function(mainPath){
         rootId: normalizedRootId,
         rootTitle: String(rootTitle || '').trim() || '未命名卡片',
         deferActivation: typeof options.isCurrent !== 'function',
+        scopeRootIds: Array.isArray(options.scopeRootIds) ? options.scopeRootIds : [],
       }
       const script = `(function() {
         try {
           var payload = ${JSON.stringify(payload)};
           if (typeof activateLocalSearch === 'function') {
             window.__MNKB_pendingLocalSearch = null;
-            return activateLocalSearch(payload.rootId, payload.rootTitle) !== false;
+            return activateLocalSearch(payload.rootId, payload.rootTitle, { scopeRootIds: payload.scopeRootIds }) !== false;
           }
           window.__MNKB_pendingLocalSearch = payload.deferActivation ? payload : null;
           return false;

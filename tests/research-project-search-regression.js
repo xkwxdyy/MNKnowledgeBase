@@ -4,32 +4,33 @@ const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(p
 const fixture=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8');
 const context=vm.createContext({api,Map,Promise,JSON});vm.runInContext(fixture.slice(fixture.indexOf('function harness('),fixture.indexOf('\nasync function tests()')),context);
 const harness=context.harness;
-async function setup(){const h=harness();h.deps.collectionMode=()=> 'research';for(const id of ['a','b']){h.add(id);await h.command('registerProject',{anchorNoteId:id});}h.add('root-a','归类');h.add('root-b','归类');await h.command('startProject',{projectId:'a'});return h;}
-async function bind(h,projectId='a',noteId='root-a',expectedSearchRootId=''){return h.command('setProjectSearchRoot',{projectId,noteId,expectedSearchRootId});}
+async function setup(){
+ const h=harness();h.deps.collectionMode=()=> 'research';h.relations=new Map();h.deps.relatedClassifications=n=>h.relations.get(n.noteId) || [];
+ for(const id of ['a','b']){h.add(id);await h.command('registerProject',{anchorNoteId:id});h.add('definitions-'+id,'归类');h.add('propositions-'+id,'归类');h.relations.set(id,['definitions-'+id,'propositions-'+id]);}
+ await h.command('startProject',{projectId:'a'});return h;
+}
 function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.prototype.'+name+' = ');assert(start>=0);const part=source.slice(start).match(/= (async function[\s\S]*?\n  })\n/);assert(part);return part[1];}
 (async()=>{
- const h=await setup(),opened=[];h.deps.openProjectSearch=async(instance,note,valid)=>{assert(valid());opened.push(note.noteId);return true;};
- await assert.rejects(h.command('searchProject',{projectId:'a'}),/project-search-root-required/);assert.deepEqual(opened,[]);
- await assert.rejects(bind(h,'a','a'),/project-search-root-invalid/);
- const foreign=h.add('foreign','归类');foreign.notebookId='elsewhere';await assert.rejects(bind(h,'a','foreign'),/different-notebook/);
- await bind(h);await bind(h,'b','root-b');let state=await h.command('getState');assert.equal(state.activeProject.searchRootId,'root-a');assert.equal(state.activeProject.searchRoot.available,true);
- // The stored identity survives a rename/restart; titles are resolved from the current card.
- h.notes.get('root-a').noteTitle='已改名的归类';state=await h.command('getState');assert.equal(state.activeProject.searchRoot.title,'已改名的归类');
- await h.command('registerProject',{anchorNoteId:'a',title:'课题改名',expectedTitle:'a'});assert.equal(h.saved().notebooks.study.projects[0].searchRootId,'root-a');
- await h.command('searchProject',{projectId:'a',expectedSearchRootId:'root-a'});assert.deepEqual(opened,['root-a']);
- await h.command('startProject',{projectId:'b'});await h.command('searchProject',{projectId:'b',expectedSearchRootId:'root-b'});assert.deepEqual(opened,['root-a','root-b']);
- await assert.rejects(h.command('searchProject',{projectId:'a'}),/project-not-active/);await assert.rejects(h.command('searchProject',{projectId:'b',expectedSearchRootId:'root-a'}),/project-search-changed/);
- const before=h.saved().notebooks.study.projects[0].searchRootId;await assert.rejects(bind(h,'a','root-b','outdated'),/project-search-changed/);assert.equal(h.saved().notebooks.study.projects[0].searchRootId,before);
- const reboot=harness(JSON.parse(JSON.stringify(h.saved())));reboot.deps.collectionMode=()=> 'research';for(const id of ['a','b'])reboot.add(id);for(const id of ['root-a','root-b'])reboot.add(id,'归类');state=await reboot.command('getState');assert.equal(state.activeProject,null);assert.equal(state.lastProject.searchRootId,'root-b');assert.equal(state.projects.find(p=>p.id==='a').searchRootId,'root-a');
+ const h=await setup(),opened=[];h.deps.openProjectSearch=async(instance,note,valid,ids)=>{assert(valid());opened.push({root:note.noteId,ids:Array.from(ids)});return true;};
+ Object.defineProperty(h.notes.get('a'),'childNotes',{get(){throw Error('linked classifications must not trigger a subtree search');}});
+ let result=await h.command('searchProject',{projectId:'a'});assert.equal(result.searchOpened,true);assert.deepEqual(opened[0],{root:'a',ids:['definitions-a','propositions-a']});
+ await h.command('startProject',{projectId:'b'});await h.command('searchProject',{projectId:'b'});assert.deepEqual(opened[1],{root:'b',ids:['definitions-b','propositions-b']});
+ await assert.rejects(h.command('searchProject',{projectId:'a'}),/project-not-active/);
+ h.notes.get('definitions-b').noteTitle='已改名的归类';await h.command('searchProject',{projectId:'b'});assert.equal(opened.at(-1).ids[0],'definitions-b');
  await h.command('stopProject');await assert.rejects(h.command('searchProject',{projectId:'b'}),/project-not-active/);
- await h.command('startProject',{projectId:'a'});h.notes.delete('root-a');state=await h.command('getState');assert.equal(state.activeProject.searchRoot.available,false);await assert.rejects(h.command('searchProject',{projectId:'a'}),/project-search-root-unavailable/);assert.equal(opened.length,2);
- h.add('root-a','归类');h.deps.openProjectSearch=async()=>false;await assert.rejects(h.command('searchProject',{projectId:'a'}),/project-search-open-failed/);
- for(const mutation of ['switch','rebind','delete','notebook','window','scene']){
-   const current=await setup();await bind(current);let finish,valid;current.deps.openProjectSearch=(_,__,guard)=>{valid=guard;return new Promise(resolve=>finish=resolve);};
+ const stored=JSON.parse(JSON.stringify(h.saved()));stored.notebooks.study.projects[0].searchRootId='unrelated-old-manual-binding';
+ const reboot=harness(stored);reboot.deps.collectionMode=()=> 'research';for(const id of ['a','b'])reboot.add(id);reboot.add('reboot-category','归类');reboot.deps.relatedClassifications=()=>['reboot-category'];reboot.deps.openProjectSearch=async(_,__,___,ids)=>Array.from(ids).join()==='reboot-category';
+ assert.equal((await reboot.command('getState')).activeProject,null);await reboot.command('startProject',{projectId:'a'});assert.equal((await reboot.command('searchProject',{projectId:'a'})).searchOpened,true);assert.equal(stored.notebooks.study.projects[0].searchRootId,'unrelated-old-manual-binding','legacy bytes are preserved but do not override existing relations');
+ const legacy=await setup();legacy.relations.clear();const branch=legacy.add('container','命题',legacy.notes.get('a'));const one=legacy.add('legacy-definitions','归类',branch),two=legacy.add('legacy-propositions','归类',branch);legacy.add('deeper-category','归类',one);legacy.add('cycle','命题',branch).childNotes.push(legacy.notes.get('a'));legacy.deps.openProjectSearch=async(_,__,___,ids)=>{assert.deepEqual(Array.from(ids),[one.noteId,two.noteId]);return true;};assert.equal((await legacy.command('searchProject',{projectId:'a'})).searchOpened,true);
+ const parallel=await setup();parallel.relations.clear();const left=parallel.add('left','命题',parallel.notes.get('a')),right=parallel.add('right','命题',parallel.notes.get('a'));parallel.add('left-category','归类',left);parallel.add('right-category','归类',right);parallel.deps.openProjectSearch=async(_,__,___,ids)=>{assert.deepEqual(Array.from(ids),['left-category','right-category']);return true;};await parallel.command('searchProject',{projectId:'a'});
+ legacy.notes.get('a').childNotes=[];await assert.rejects(legacy.command('searchProject',{projectId:'a'}),/project-search-scope-missing/);
+ const missing=await setup();missing.relations.set('a',['gone']);missing.deps.openProjectSearch=()=>{throw Error('missing classifications must not open a global search');};await assert.rejects(missing.command('searchProject',{projectId:'a'}),/project-search-scope-missing/);
+ const foreign=missing.add('foreign','归类');foreign.notebookId='elsewhere';missing.relations.set('a',['foreign']);await assert.rejects(missing.command('searchProject',{projectId:'a'}),/project-search-scope-missing/);
+ for(const mutation of ['switch','relations','delete','notebook','window','scene']){
+   const current=await setup();let finish,valid;current.deps.openProjectSearch=(_,__,guard)=>{valid=guard;return new Promise(resolve=>finish=resolve);};
    const pending=current.command('searchProject',{projectId:'a'});assert(valid());
-   // Exercise distinct lifecycle invalidations without invoking the opener again.
    if(mutation==='switch')await current.command('startProject',{projectId:'b'});
-   else if(mutation==='rebind')await bind(current,'a','root-b','root-a');
+   else if(mutation==='relations')current.relations.set('a',['definitions-b']);
    else if(mutation==='delete')await current.command('deleteProject',{projectId:'a'});
    else if(mutation==='notebook')current.windows.get(current.main.window).notebookId='other';
    else if(mutation==='window')current.deps.isCurrentWindow=()=>false;
@@ -62,7 +63,19 @@ function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.p
  assert.equal(pageContext.handleSetDescendantCardIds({rootId:'root-a',requestId:pageContext.state.localSearchRequestId,descendantIds:['child-a']}),true);assert.deepEqual(Array.from(pageContext.state.localSearchDescendantIds),['child-a']);
  pageContext.window.Bridge.requestDescendantCardIds=()=>false;assert.equal(pageContext.activateLocalSearch('root-a','归类 A'),false);assert.equal(pageContext.state.localSearchRootId,'root-a');assert.equal(pageContext.state.localSearchDescendantIds.size,0);
  pageContext.window.Bridge=null;assert.equal(pageContext.activateLocalSearch('root-a','归类 A'),false);assert.equal(pageContext.state.localSearchRootId,'root-a');
+ const controller=fs.readFileSync(path.join(root,'knowledgebaseWebController.js'),'utf8');const start=controller.indexOf("      case 'getDescendantCardIds':"),end=controller.indexOf('\n      case ',controller.indexOf("case 'getdescendantcardids':",start)+30);assert(start>=0 && end>start);
+ const nativeNotes=new Map([['project',{noteId:'project',childNotes:[{noteId:'unrelated',childNotes:[]}]}],['definitions',{noteId:'definitions',childNotes:[{noteId:'definition',childNotes:[]}]}],['propositions',{noteId:'propositions',childNotes:[{noteId:'proposition',childNotes:[]}]}]]);let nativeResult;
+ const queryContext={MNNote:{new:id=>nativeNotes.get(id)},normalizeNoteIdValue:id=>String(id || '').trim(),KnowledgeBaseUtils:{log(){},addErrorLog(){}},MNUtil:{showHUD(){}},window:{Bridge:{setDescendantCardIds:result=>{nativeResult=result;}}},Set};vm.createContext(queryContext);
+ const query=vm.runInContext('(async function(config){let success=false;switch("getDescendantCardIds"){'+controller.slice(start,end)+'}return success;})',queryContext);
+ const queryOwner={runJavaScript:async script=>vm.runInContext(script,queryContext)};
+ assert.equal(await query.call(queryOwner,{params:{id:'project',requestId:'union',scopeRootIds:JSON.stringify(['definitions','propositions'])}}),true,JSON.stringify(nativeResult));assert.deepEqual(Array.from(nativeResult.descendantIds).sort(),['definition','definitions','proposition','propositions']);assert(!nativeResult.descendantIds.includes('unrelated'));
+ await query.call(queryOwner,{params:{id:'project',requestId:'invalid',scopeRootIds:'["gone"]'}});assert(nativeResult.error);assert.equal(nativeResult.descendantIds.length,0);
+ await query.call(queryOwner,{params:{id:'project',requestId:'malformed',scopeRootIds:'not-json'}});assert(nativeResult.error);assert.equal(nativeResult.descendantIds.length,0);
+ const historyContext={console,window:{state:{}},state:{searchHistory:{normal:[],ai:[]},localSearchRootId:'project',localSearchRootTitle:'课题',localSearchScopeRootIds:['definitions','propositions'],filteredCards:[]},dom:{searchInput:{value:'compact'},searchHistoryDropdown:null},localStorage:{getItem(){return null;},setItem(){}},Set,Map,Date};historyContext.window.state=historyContext.state;vm.createContext(historyContext);vm.runInContext(fs.readFileSync(path.join(root,'scripts/search/app-search-history.js'),'utf8'),historyContext);
+ historyContext.trySaveNormalSearchHistory();const historyEntry=historyContext.state.searchHistory.normal[0];assert.deepEqual(Array.from(historyEntry.localSearchRoot.scopeRootIds),['definitions','propositions']);let restoredScope;
+ historyContext.activateLocalSearch=(id,title,options)=>{restoredScope=options.scopeRootIds;};historyContext.deactivateLocalSearch=()=>{};historyContext.hideSearchHistoryDropdown=()=>{};historyContext.focusSearchInput=()=>{};historyContext.executeSearchHistoryItem('normal',historyEntry);assert.deepEqual(Array.from(restoredScope),['definitions','propositions']);
+ historyContext.state.localSearchScopeRootIds=['different-category'];assert.equal(historyContext.isSameAsLastSavedNormalEntry('compact'),false);historyContext.trySaveNormalSearchHistory();assert.equal(historyContext.state.searchHistory.normal.length,2);
  const decoder=vm.createContext({console:{log(){}}});vm.runInContext(fs.readFileSync(path.join(root,'KnowledgeBaseResearchCore.js'),'utf8').replace('return { create: create,','return { decodeRequest: decodeRequest, create: create,'),decoder);
  const decoded=decoder.KnowledgeBaseResearchCore.decodeRequest({version:1,requestId:'native',command:'searchProject',payload:{projectId:'a',expectedSearchRootId:'root-a'}});assert.equal(decoded.payload.expectedSearchRootId,'root-a');
- console.log('Project search: binding persistence, live titles, active scope, stale roots/context, cross-notebook validation and exact native/page activation success contracts passed');
+ console.log('Project search: direct relation lookup, legacy layer discovery, multi-branch scope, old-binding independence, active scope and failure isolation passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

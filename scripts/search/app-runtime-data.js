@@ -76,7 +76,7 @@ function updateCards(cards, { replace = true } = {}) {
   normalizedCardFieldCache = new WeakMap();
   rebuildCardLookup();
   if (state.localSearchRootId) {
-    activateLocalSearch(state.localSearchRootId, getCardById(state.localSearchRootId)?.title || state.localSearchRootTitle);
+    activateLocalSearch(state.localSearchRootId, getCardById(state.localSearchRootId)?.title || state.localSearchRootTitle, { scopeRootIds: state.localSearchScopeRootIds });
   }
   state.filteredCardLookup = new Map();
   filteredResultRenderSignatures = [];
@@ -212,7 +212,7 @@ function applyCardsPatch(patchData) {
   if (localRootId && removedIds.some(id => String(id) === localRootId)) {
     failLocalSearch('局部搜索根已移出索引，请重新绑定课题归类或选择搜索范围');
   } else if (localScopeChanged) {
-    activateLocalSearch(localRootId, cardMap.get(localRootId)?.title || state.localSearchRootTitle);
+    activateLocalSearch(localRootId, cardMap.get(localRootId)?.title || state.localSearchRootTitle, { scopeRootIds: state.localSearchScopeRootIds });
   }
 
   if (classificationTouched) {

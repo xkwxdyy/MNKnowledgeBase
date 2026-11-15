@@ -33,6 +33,11 @@ function persistSearchHistory() {
   }
 }
 
+function searchHistoryScopeKey(root) {
+  var ids = root && Array.isArray(root.scopeRootIds) ? Array.from(new Set(root.scopeRootIds.map(String))).sort() : [];
+  return JSON.stringify([root && root.rootId || '', ids]);
+}
+
 function saveSearchHistory(type, query, resultCount, localSearchRoot) {
   var trimmed = String(query || '').trim();
   if (!trimmed) return;
@@ -52,6 +57,7 @@ function saveSearchHistory(type, query, resultCount, localSearchRoot) {
       rootId: String(localSearchRoot.rootId),
       rootTitle: String(localSearchRoot.rootTitle || '').trim() || '未命名卡片',
     };
+    if (Array.isArray(localSearchRoot.scopeRootIds) && localSearchRoot.scopeRootIds.length) entry.localSearchRoot.scopeRootIds = localSearchRoot.scopeRootIds.slice();
   }
 
   var list = state.searchHistory[type] || [];
@@ -61,7 +67,7 @@ function saveSearchHistory(type, query, resultCount, localSearchRoot) {
     var oldRoot = existing.localSearchRoot;
     var newRoot = entry.localSearchRoot;
     if (!oldRoot && !newRoot) return false; // 同 query + 都是全局搜索 → 重复
-    if (oldRoot && newRoot && oldRoot.rootId === newRoot.rootId) return false; // 同 query + 同根卡片 → 重复
+    if (oldRoot && newRoot && searchHistoryScopeKey(oldRoot) === searchHistoryScopeKey(newRoot)) return false; // 同 query + 同根卡片 → 重复
     return true;
   });
   filtered.unshift(entry);
@@ -87,9 +93,8 @@ function isSameAsLastSavedNormalEntry(query) {
   if (!lastQuery) return false;
   if (String(query || '').trim().toLowerCase() !== lastQuery.toLowerCase()) return false;
 
-  var lastRootId = getLastSavedNormalRootId();
-  var currentRootId = state.localSearchRootId || null;
-  return lastRootId === currentRootId;
+  var lastRoot = state.searchHistory.normal[0].localSearchRoot;
+  return searchHistoryScopeKey(lastRoot) === searchHistoryScopeKey({ rootId: state.localSearchRootId, scopeRootIds: state.localSearchScopeRootIds });
 }
 
 function getRelativeTimeText(timestamp) {
@@ -382,11 +387,15 @@ function executeSearchHistoryItem(type, entry) {
     // 激活局部搜索：设置状态 + 请求子孙 ID。
     // Native 返回后代 ID 后会自动触发 scheduleSearch，届时 query 已在 state.userInput 中。
     if (typeof activateLocalSearch === 'function') {
-      activateLocalSearch(localRoot.rootId, localRoot.rootTitle);
+      activateLocalSearch(localRoot.rootId, localRoot.rootTitle, { scopeRootIds: localRoot.scopeRootIds });
     } else {
-      // 降级：只填 query，不做局部限定
+      state.localSearchRootId = localRoot.rootId;
+      state.localSearchRootTitle = localRoot.rootTitle;
+      state.localSearchScopeRootIds = localRoot.scopeRootIds || [];
+      state.localSearchDescendantIds = new Set();
       bumpSearchExecutionRevision('searchHistory');
-      scheduleSearch({ triggerNative: true });
+      showToast('局部搜索功能未就绪，请重新打开搜索面板');
+      scheduleSearch({ triggerNative: false });
     }
   } else {
     // 全局搜索：如果是局部搜索状态下点击全局历史，先退出局部搜索
@@ -421,6 +430,7 @@ function trySaveNormalSearchHistory() {
     localRoot = {
       rootId: state.localSearchRootId,
       rootTitle: state.localSearchRootTitle,
+      scopeRootIds: state.localSearchScopeRootIds,
     };
   }
   saveSearchHistory('normal', query, resultCount, localRoot);

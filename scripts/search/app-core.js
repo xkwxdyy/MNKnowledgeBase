@@ -529,6 +529,7 @@ window.state = {
   filteredCardLookup: new Map(),
   // 局部搜索（以选中卡片为临时根目录搜索子孙卡片）
   localSearchRootId: null,
+  localSearchScopeRootIds: [],
   localSearchRootTitle: '',
   localSearchDescendantIds: new Set(),
   localSearchLoading: false,
@@ -1929,6 +1930,7 @@ function saveLocalSearchRoot() {
       localStorage.setItem(LOCAL_SEARCH_ROOT_KEY, JSON.stringify({
         rootId: state.localSearchRootId,
         rootTitle: state.localSearchRootTitle,
+        scopeRootIds: state.localSearchScopeRootIds,
       }));
     } else {
       localStorage.removeItem(LOCAL_SEARCH_ROOT_KEY);
@@ -1946,6 +1948,7 @@ function loadLocalSearchRoot() {
       if (parsed && parsed.rootId) {
         state.localSearchRootId = parsed.rootId;
         state.localSearchRootTitle = parsed.rootTitle || '';
+        state.localSearchScopeRootIds = Array.isArray(parsed.scopeRootIds) ? parsed.scopeRootIds : [];
       }
     }
   } catch (error) {
@@ -2001,6 +2004,7 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
   bumpSearchExecutionRevision('activateLocalSearch');
   const requestId = `local-search-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   state.localSearchRootId = id;
+  state.localSearchScopeRootIds = Array.isArray(options.scopeRootIds) ? Array.from(new Set(options.scopeRootIds.filter(Boolean).map(String))) : [];
   state.localSearchRootTitle = String(rootTitle || '').trim() || '未命名卡片';
   state.localSearchLoading = true;
   state.localSearchError = '';
@@ -2010,6 +2014,7 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
   if (window.Bridge && typeof window.Bridge.requestDescendantCardIds === 'function') {
     const dispatched = window.Bridge.requestDescendantCardIds(id, {
       requestId,
+      scopeRootIds: state.localSearchScopeRootIds,
       ...buildSearchUsageParams(id, options.usageTier),
     });
     if (dispatched === false) {
@@ -2025,6 +2030,7 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
 function deactivateLocalSearch() {
   bumpSearchExecutionRevision('deactivateLocalSearch');
   state.localSearchRootId = null;
+  state.localSearchScopeRootIds = [];
   state.localSearchRootTitle = '';
   state.localSearchError = '';
   state.localSearchDescendantIds = new Set();
@@ -2049,7 +2055,7 @@ function renderLocalSearchBanner() {
     banner.innerHTML = `${failure}${scopeIcon}<span class="local-search-banner__text">局部搜索：<strong>${title}</strong> 的子孙卡片</span>${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg><span>退出局部搜索</span></button>`;
     banner.hidden = false;
     const retryBtn = document.getElementById('retryLocalSearchBtn');
-    if (retryBtn) retryBtn.addEventListener('click', () => activateLocalSearch(state.localSearchRootId, state.localSearchRootTitle));
+    if (retryBtn) retryBtn.addEventListener('click', () => activateLocalSearch(state.localSearchRootId, state.localSearchRootTitle, { scopeRootIds: state.localSearchScopeRootIds }));
     const exitBtn = document.getElementById('exitLocalSearchBtn');
     if (exitBtn) {
       exitBtn.addEventListener('click', deactivateLocalSearch);

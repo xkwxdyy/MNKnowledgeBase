@@ -279,13 +279,13 @@
         const pendingLS = window.__MNKB_pendingLocalSearch;
         if (pendingLS && pendingLS.rootId && typeof activateLocalSearch === 'function') {
           window.__MNKB_pendingLocalSearch = null;
-          activateLocalSearch(pendingLS.rootId, pendingLS.rootTitle || '');
+          activateLocalSearch(pendingLS.rootId, pendingLS.rootTitle || '', { scopeRootIds: pendingLS.scopeRootIds });
         }
 
         if (state.localSearchRootId && state.localSearchDescendantIds && state.localSearchDescendantIds.size === 0 && window.Bridge && typeof window.Bridge.requestDescendantCardIds === 'function') {
           state.localSearchLoading = true;
           renderLocalSearchBanner();
-          window.Bridge.requestDescendantCardIds(state.localSearchRootId);
+          window.Bridge.requestDescendantCardIds(state.localSearchRootId, { scopeRootIds: state.localSearchScopeRootIds });
         } else if (state.localSearchRootId) {
           renderLocalSearchBanner();
         }
@@ -402,6 +402,7 @@
             usageTier: options.usageTier || '',
             usageRoundId: options.usageRoundId || '',
             indexSource: options.indexSource || '',
+            scopeRootIds: Array.isArray(options.scopeRootIds) && options.scopeRootIds.length ? JSON.stringify(options.scopeRootIds) : '',
           };
           if (typeof postToAddon === 'function') {
             return postToAddon('getDescendantCardIds', params);
