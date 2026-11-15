@@ -6,7 +6,7 @@ var KnowledgeBaseResearchCore = (function () {
   var STORE_KEY = 'MNKB_ResearchCore_v1'
   var CORE_REVISION = '1.87.11.r2.20261107'
   var REVISION = '1.87.11', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
-  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'deleteProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
+  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'deleteProject', 'setProjectSearchRoot', 'searchProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
   function value(object, key) {
     if (!object) return undefined
@@ -23,7 +23,7 @@ var KnowledgeBaseResearchCore = (function () {
   }
   function errorCode(error) {
     var code = text(value(error, 'code') || value(error, 'message'))
-    return /^(?:invalid-(?:id|request|json|template-mode|ocr-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
+    return /^(?:invalid-(?:id|request|json|template-mode|ocr-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|project-not-active|project-search-root-required|project-search-root-unavailable|project-search-root-invalid|project-search-changed|project-search-open-failed|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
   }
   // A bounded metadata-only record also works before MNUtil and the window observers exist.
   function trace(stage, details) {
@@ -74,7 +74,7 @@ var KnowledgeBaseResearchCore = (function () {
     }
     if (!source || (typeof source !== 'object' && typeof source !== 'function')) throw new Error('invalid-request')
     var payload = value(source, 'payload'), normalizedPayload = {}
-    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput', 'receiverChoiceId']) {
+    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput', 'receiverChoiceId', 'expectedSearchRootId']) {
       var item = value(payload, key)
       if (item !== undefined && item !== null) normalizedPayload[key] = typeof item === 'string' ? item : String(item)
     }
@@ -169,12 +169,22 @@ var KnowledgeBaseResearchCore = (function () {
       if (s.mode === 'intensive' && policy && policy.kind !== 'classification') policy = null
       return { noteId: saved.noteId, notebookId: saved.notebookId, title: current ? deps.title(current) : saved.title, type: policy ? policy.type : saved.type, kind: policy ? policy.kind : saved.kind, ocrMode: saved.ocrMode, active: receiverActive && receiverMode === s.mode && !!policy && policy.kind === saved.kind && policy.type === saved.type, available: !!policy }
     }
+    function projectState(project, notebookId) {
+      if (!project) return null
+      var out = clone(project)
+      if (project.searchRootId) {
+        var root
+        try { root = note(project.searchRootId, notebookId); if (!deps.isClassification(root)) root = null } catch (_) {}
+        out.searchRoot = { noteId: project.searchRootId, title: root ? deps.title(root) : '', available: !!root }
+      }
+      return out
+    }
     function state(instance) {
       var s = context(instance)
       var book = s.notebookId ? notebook(s.notebookId) : { projects: [] }
       var recent = book.projects.slice().sort(function (a, b) { return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) })
       var last = book.projects.find(function (p) { return p.id === book.lastProjectId }) || null
-      var result = { projects: clone(recent), lastProject: clone(last), activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      var result = { projects: recent.map(function (p) { return projectState(p, s.notebookId) }), lastProject: projectState(last, s.notebookId), activeProject: s.notebookId ? projectState(activeProject(s), s.notebookId) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
       if (s.mode === 'broad' && typeof deps.inboxInfo === 'function') result.inbox = deps.inboxInfo(instance)
       return result
     }
@@ -237,6 +247,30 @@ var KnowledgeBaseResearchCore = (function () {
         if (book.lastProjectId === removeId) book.lastProjectId = ''
         sessions.forEach(function (other) { if (other.notebookId === s.notebookId && other.activeId === removeId) { other.activeId = ''; other.projectRevision += 1 } })
         persist(); result = { removed: true, projectId: removeId }
+      } else if (command === 'setProjectSearchRoot' || command === 'searchProject') {
+        if (s.mode !== 'research') throw new Error('research-scene-inactive')
+        var searchProjectId = identifier(payload.projectId)
+        var searchProject = notebook(s.notebookId).projects.find(function (p) { return p.id === searchProjectId })
+        if (!searchProject) throw new Error('project-unavailable')
+        if (command === 'searchProject' && s.activeId !== searchProjectId) throw new Error('project-not-active')
+        if (payload.expectedSearchRootId !== undefined && text(payload.expectedSearchRootId) !== text(searchProject.searchRootId)) throw new Error('project-search-changed')
+        if (command === 'setProjectSearchRoot') {
+          original = note(payload.noteId, s.notebookId)
+          if (!deps.isClassification(original)) throw new Error('project-search-root-invalid')
+          searchProject.searchRootId = text(original.noteId); persist()
+          result = { projectId: searchProjectId }
+        } else {
+          if (!searchProject.searchRootId) throw new Error('project-search-root-required')
+          var searchRootId = text(searchProject.searchRootId), searchRevision = s.projectRevision
+          try { original = note(searchRootId, s.notebookId) } catch (_) { throw new Error('project-search-root-unavailable') }
+          if (!deps.isClassification(original)) throw new Error('project-search-root-unavailable')
+          var validSearch = function () { return !!(guard(instance, requestedNotebook || s.notebookId, lifecycle) && s.activeId === searchProjectId && s.projectRevision === searchRevision && text(searchProject.searchRootId) === searchRootId && notebook(s.notebookId).projects.indexOf(searchProject) >= 0) }
+          if (typeof deps.openProjectSearch !== 'function') throw new Error('project-search-open-failed')
+          var opened = await deps.openProjectSearch(instance, original, validSearch)
+          if (!validSearch()) throw new Error('context-changed')
+          if (opened !== true) throw new Error('project-search-open-failed')
+          result = { projectId: searchProjectId, searchRootId: searchRootId, searchOpened: true }
+        }
       } else if (command === 'setReceiver') {
         original = note(payload.noteId, s.notebookId)
         var policy = receiverPolicy(original, s.mode), ocrMode
@@ -616,6 +650,10 @@ var KnowledgeBaseResearchCore = (function () {
         KnowledgeBaseConfig.config.referenceNoteIds = references
         KnowledgeBaseConfig.save()
         instance.classInputRootNote = n
+      },
+      openProjectSearch: function (instance, root, valid) {
+        if (!valid()) throw new Error('context-changed')
+        return instance.openSearchWebViewWithLocalRoot(root.noteId, text(root.noteTitle || root.title), { isCurrent: valid })
       },
       makeCard: makeSceneCard,
       assertCard: function (n, type) { cardFacade(n, type).assertMakeCardTemplateAvailable(n, { noteType: type || null, directMakeCard: true }) },

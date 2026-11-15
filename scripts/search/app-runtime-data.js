@@ -210,8 +210,7 @@ function applyCardsPatch(patchData) {
   applyPatchMetadata(patchData?.metadata);
   syncSelectionAfterPatch(cardMap);
   if (localRootId && removedIds.some(id => String(id) === localRootId)) {
-    deactivateLocalSearch();
-    showToast('局部搜索根已移出索引，请重新选择搜索范围');
+    failLocalSearch('局部搜索根已移出索引，请重新绑定课题归类或选择搜索范围');
   } else if (localScopeChanged) {
     activateLocalSearch(localRootId, cardMap.get(localRootId)?.title || state.localSearchRootTitle);
   }

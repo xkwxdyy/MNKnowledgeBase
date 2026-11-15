@@ -532,6 +532,7 @@ window.state = {
   localSearchRootTitle: '',
   localSearchDescendantIds: new Set(),
   localSearchLoading: false,
+  localSearchError: '',
   localSearchRequestId: '',
   aiRecommendationLookup: new Map(),
   activePresets: new Set(),
@@ -1952,6 +1953,19 @@ function loadLocalSearchRoot() {
   }
 }
 
+function failLocalSearch(message) {
+  // Keep the failed root active: an empty membership must never become a global search.
+  bumpSearchExecutionRevision('localSearchFailed');
+  state.localSearchLoading = false;
+  state.localSearchError = String(message || '局部搜索失败，请重试');
+  state.localSearchRequestId = `failed-local-search-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  state.localSearchDescendantIds = new Set();
+  saveLocalSearchRoot();
+  scheduleSearch({ triggerNative: false });
+  renderLocalSearchBanner();
+  return false;
+}
+
 function handleSetDescendantCardIds(payload) {
   const rootId = String((payload && payload.rootId) || '').trim();
   const responseRequestId = String((payload && payload.requestId) || '').trim();
@@ -1959,12 +1973,8 @@ function handleSetDescendantCardIds(payload) {
     console.warn('忽略局部搜索响应：当前没有活动根卡片');
     return false;
   }
-  if (!rootId) {
-    state.localSearchLoading = false;
-    showToast('局部搜索失败：未收到根卡片信息');
-    deactivateLocalSearch();
-    return false;
-  }
+  if (responseRequestId && state.localSearchRequestId && responseRequestId !== state.localSearchRequestId) return false;
+  if (!rootId) return failLocalSearch('局部搜索失败：未收到根卡片信息');
   if (rootId !== String(state.localSearchRootId)) {
     console.warn('忽略过期局部搜索响应：根卡片不匹配');
     return false;
@@ -1974,11 +1984,8 @@ function handleSetDescendantCardIds(payload) {
     return false;
   }
   state.localSearchLoading = false;
-  if (payload && payload.error) {
-    showToast(`局部搜索失败：${payload.error}`);
-    deactivateLocalSearch();
-    return false;
-  }
+  if (payload && payload.error) return failLocalSearch(`局部搜索失败：${payload.error}`);
+  state.localSearchError = '';
   const ids = Array.isArray(payload && payload.descendantIds) ? payload.descendantIds : [];
   bumpSearchExecutionRevision('localSearchScope');
   state.localSearchDescendantIds = new Set(ids.filter(Boolean).map(String));
@@ -1996,32 +2003,30 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
   state.localSearchRootId = id;
   state.localSearchRootTitle = String(rootTitle || '').trim() || '未命名卡片';
   state.localSearchLoading = true;
+  state.localSearchError = '';
   state.localSearchDescendantIds = new Set();
   state.localSearchRequestId = requestId;
+  scheduleSearch({ triggerNative: false });
   if (window.Bridge && typeof window.Bridge.requestDescendantCardIds === 'function') {
     const dispatched = window.Bridge.requestDescendantCardIds(id, {
       requestId,
       ...buildSearchUsageParams(id, options.usageTier),
     });
     if (dispatched === false) {
-      state.localSearchLoading = false;
-      showToast('局部搜索请求派发失败');
-      deactivateLocalSearch();
-      return;
+      return failLocalSearch('局部搜索请求派发失败，请重试');
     }
   } else {
-    state.localSearchLoading = false;
-    showToast('局部搜索功能不可用');
-    deactivateLocalSearch();
-    return;
+    return failLocalSearch('局部搜索功能不可用，请重新打开搜索面板');
   }
   renderLocalSearchBanner();
+  return true;
 }
 
 function deactivateLocalSearch() {
   bumpSearchExecutionRevision('deactivateLocalSearch');
   state.localSearchRootId = null;
   state.localSearchRootTitle = '';
+  state.localSearchError = '';
   state.localSearchDescendantIds = new Set();
   state.localSearchLoading = false;
   state.localSearchRequestId = '';
@@ -2040,8 +2045,11 @@ function renderLocalSearchBanner() {
     const loadingDot = state.localSearchLoading
       ? ' <span class="local-search-loading" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg></span>'
       : '';
-    banner.innerHTML = `${scopeIcon}<span class="local-search-banner__text">局部搜索：<strong>${title}</strong> 的子孙卡片</span>${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg><span>退出局部搜索</span></button>`;
+    const failure = state.localSearchError ? `<span role="alert">${escapeHtml(state.localSearchError)}</span><button id="retryLocalSearchBtn" class="btn" type="button">重试</button>` : '';
+    banner.innerHTML = `${failure}${scopeIcon}<span class="local-search-banner__text">局部搜索：<strong>${title}</strong> 的子孙卡片</span>${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg><span>退出局部搜索</span></button>`;
     banner.hidden = false;
+    const retryBtn = document.getElementById('retryLocalSearchBtn');
+    if (retryBtn) retryBtn.addEventListener('click', () => activateLocalSearch(state.localSearchRootId, state.localSearchRootTitle));
     const exitBtn = document.getElementById('exitLocalSearchBtn');
     if (exitBtn) {
       exitBtn.addEventListener('click', deactivateLocalSearch);

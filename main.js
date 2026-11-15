@@ -8962,6 +8962,7 @@ JSB.newAddon = function(mainPath){
     if (!controller) {
       return null
     }
+    if (typeof options.isCurrent === 'function' && !options.isCurrent()) throw new Error('context-changed')
     return controller.runJavaScript(script)
   }
 
@@ -9463,44 +9464,47 @@ JSB.newAddon = function(mainPath){
    * 打开搜索面板并以指定卡片为局部搜索根。
    * 参数由 AddonBroadcast 传入，避免依赖其他插件运行时的 global 状态。
    */
-  MNKnowledgeBaseClass.prototype.openSearchWebViewWithLocalRoot = async function(rootId, rootTitle = '') {
+  MNKnowledgeBaseClass.prototype.openSearchWebViewWithLocalRoot = async function(rootId, rootTitle = '', options = {}) {
     try {
       const normalizedRootId = String(rootId || '').trim()
       if (!normalizedRootId) return false
 
+      if (typeof options.isCurrent === 'function' && !options.isCurrent()) return false
       const payload = {
         rootId: normalizedRootId,
         rootTitle: String(rootTitle || '').trim() || '未命名卡片',
+        deferActivation: typeof options.isCurrent !== 'function',
       }
       const script = `(function() {
         try {
           var payload = ${JSON.stringify(payload)};
           if (typeof activateLocalSearch === 'function') {
             window.__MNKB_pendingLocalSearch = null;
-            activateLocalSearch(payload.rootId, payload.rootTitle);
-            return true;
+            return activateLocalSearch(payload.rootId, payload.rootTitle) !== false;
           }
-          window.__MNKB_pendingLocalSearch = payload;
+          window.__MNKB_pendingLocalSearch = payload.deferActivation ? payload : null;
           return false;
         } catch (error) {
           return { error: String(error) };
         }
       })()`
 
-      const result = await this.runSearchWebViewBridge(script, {
+      let result = await this.runSearchWebViewBridge(script, {
+        isCurrent: options.isCurrent,
         showHUDWhileReload: false,
         maxWaitLoops: 20,
         waitInterval: 0.2,
       })
-      if (result === false || (result && result.error)) {
+      if (result !== true) {
         await MNUtil.delay(0.25)
-        await this.runSearchWebViewBridge(script, {
+        result = await this.runSearchWebViewBridge(script, {
+          isCurrent: options.isCurrent,
           showHUDWhileReload: false,
           maxWaitLoops: 10,
           waitInterval: 0.2,
         })
       }
-      return true
+      return result === true
     } catch (error) {
       KnowledgeBaseUtils.addErrorLog(error, 'openSearchWebViewWithLocalRoot')
       return false

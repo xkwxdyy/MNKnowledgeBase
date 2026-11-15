@@ -21,7 +21,7 @@ function harness(failDispatch = false) {
     window: { Bridge: { requestDescendantCardIds(id, params) { requests.push({ id, ...params }); return !failDispatch; } } },
   });
   vm.runInContext(data, context);
-  vm.runInContext(core.slice(core.indexOf('function handleSetDescendantCardIds('), core.indexOf('function renderLocalSearchBanner(')), context);
+  vm.runInContext(core.slice(core.indexOf('function failLocalSearch('), core.indexOf('function renderLocalSearchBanner(')), context);
   return { state, requests, errors, patch: value => context.applyCardsPatch(value), response: value => context.handleSetDescendantCardIds(value) };
 }
 {
@@ -40,9 +40,9 @@ function harness(failDispatch = false) {
 }
 {
   const h = harness(); h.patch({ removedIds: ['ROOT'] });
-  assert.equal(h.state.localSearchRootId, null);
+  assert.equal(h.state.localSearchRootId, 'ROOT');
   assert.equal(h.state.localSearchDescendantIds.size, 0);
-  assert.match(h.errors[0], /局部搜索根/);
+  assert.match(h.state.localSearchError, /局部搜索根/);
   assert.equal(h.response({ rootId: 'ROOT', requestId: 'old-request', descendantIds: ['OLD'] }), false);
 }
 {
@@ -52,7 +52,7 @@ function harness(failDispatch = false) {
 }
 {
   const h = harness(true); h.patch({ upserts: [{ id: 'NEW', parentId: 'ROOT' }] });
-  assert.equal(h.state.localSearchRootId, null, 'failed dispatch cannot leave the old membership active');
+  assert.equal(h.state.localSearchRootId, 'ROOT', 'failed dispatch must keep the scope active with empty membership');
   assert.equal(h.state.localSearchDescendantIds.size, 0);
 }
 console.log('local scope patches: changed hierarchy, stale responses, removed roots and quiet content updates passed');
