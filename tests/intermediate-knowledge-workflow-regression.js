@@ -27,6 +27,7 @@ function harness() {
     _beginMakeCardPerf() { return null; }, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, _makeCardPerfNow() { return 0; },
     requireConfiguredReference() { return {}; },
     findFieldObjectByNormalizedName() { return { index: 0 }; }, hasNoteLinkInField() { return true; },
+    getNoteIndexInAnotherNote() { return 0; },
     getKeywordsFromNote() { return ''; }, ifTemplateMerged(note) { return !!note.templated; },
     renewLinks() {}, getFirstClassificationParentNote() { return null; },
   });
@@ -370,6 +371,15 @@ async function test(name, fn) {
     h.context.MNUtil.undoGrouping = run => { late = run };
     assert.throws(() => h.Template.createRequiredKnowledgeClassification(second), /未完成/);
     late(); assert.equal(second.childNotes.length, 0);
+  });
+
+  await test('reusing an old inline grouping link runs native repair instead of returning early', () => {
+    const h = harness(), parent = h.note('P'), group = parent.addChild(h.grouping('TARGET', '所需知识'));
+    let repaired = 0;
+    h.Template.getNoteIndexInAnotherNote = () => -1;
+    h.Template.linkParentNote = child => { assert.equal(child, group); repaired++; };
+    assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+    assert.equal(repaired, 1);
   });
 
   await test('required knowledge template validation finishes before opening the undo group', () => {

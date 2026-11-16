@@ -3260,7 +3260,8 @@ class KnowledgeBaseTemplate {
     const existing = Array.from(note.childNotes || []).find(child => this.isRequiredPropositionsClassification(child));
     const parentHasRelations = !!this.findFieldObjectByNormalizedName(note, "相关链接");
     if (existing && this.hasNoteLinkInField(existing, "所属", note.noteId) &&
-        (!parentHasRelations || this.hasNoteLinkInField(note, "相关链接", existing.noteId))) {
+        (!parentHasRelations || (this.hasNoteLinkInField(note, "相关链接", existing.noteId) &&
+          this.getNoteIndexInAnotherNote(existing, note) !== -1))) {
       this.focusCreatedTemplateNote(existing);
       return existing;
     }
@@ -5906,6 +5907,10 @@ class KnowledgeBaseTemplate {
   }
 
   static upsertNoteInlineLinkInField(parentNote, childNote, fieldName, options = {}) {
+    // Workflow groupings are temporary: native links follow the host deletion lifecycle.
+    if (this.isRequiredPropositionsClassification(childNote)) {
+      return this.upsertNoteNativeLinkInField(parentNote, childNote, fieldName);
+    }
     if (!parentNote || !childNote || !childNote.noteId || !fieldName) return { updated: false, migrated: false, added: false };
     let fieldObj = this.findFieldObjectByNormalizedName(parentNote, fieldName);
     if (!fieldObj) return { updated: false, migrated: false, added: false, reason: "missingField" };
@@ -6551,6 +6556,8 @@ class KnowledgeBaseTemplate {
   }
 
   static writeClassificationBelongingRecord(parent, note, fieldName, roles, parents) {
+    // A Markdown provenance entry would recreate the temporary grouping link.
+    if (this.isRequiredPropositionsClassification(note)) return;
     const record = { version: 1, noteId: this.normalizeNoteIdForCompare(note.noteId),
       parentId: this.normalizeNoteIdForCompare(parent.noteId), auto: roles.auto === true,
       manual: roles.manual === true, parents: Array.from(new Set(parents)).sort() };

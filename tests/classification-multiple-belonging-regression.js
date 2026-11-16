@@ -129,6 +129,29 @@ check('comment previews hide provenance while keeping the stored Markdown intact
 check('failed provenance writes are reported rather than treated as completed',()=>{
  const {a,b}=fixture();sync(a);const original=b.replaceWithMarkdownComment;b.replaceWithMarkdownComment=()=>{};assert.throws(()=>T.markManualClassificationBelonging(a,[b.noteId]),/保存核验/);b.replaceWithMarkdownComment=original;
 });
+
+check('required knowledge groupings use native links through legacy repair and repeated make',()=>{
+ for (const title of ['所需知识', '“所需知识”相关命题', '所需命题', '【归类】所需命题']) {
+  const owner=new Note('命题父卡','命题'),group=category(title);addField(owner,'相关链接');move(group,owner);
+  const provenance={version:1,noteId:group.noteId,parentId:owner.noteId,auto:true,manual:false,parents:[owner.noteId]};
+  owner.appendMarkdownComment(`- [旧链接](${group.noteURL}) <!--mnkb-belonging:${JSON.stringify(provenance)}-->`);
+  T.moveCommentsArrToField(owner,'Z','相关链接');
+  owner.appendMarkdownComment(`证明中的 [引用](${group.noteURL}) 仍需保留`);T.moveCommentsArrToField(owner,'Z','相关链接');
+  for(let i=0;i<3;i++) {
+   sync(group);sync(owner);
+   const field=T.findFieldObjectByNormalizedName(owner,'相关链接');
+   const entries=field.excludingFieldBlockIndexArr.map(j=>owner.comments[j]);
+   assert.equal(entries.filter(c=>c.type==='linkComment'&&c.text===group.noteURL).length,1);
+   assert.equal(entries.filter(c=>c.type==='markdownComment'&&c.text.startsWith('- [')).length,0);
+   assert.ok(entries.some(c=>c.text.startsWith('证明中的')),'preserve prose references');
+   assert.ok(has(group,'所属',owner));
+  }
+  // Every inline-maintenance entry must retain the workflow exception.
+  T.upsertNoteInlineLinkInField(owner,group,'相关链接');
+  assert.equal(T.getNoteIndexInAnotherNote(group,owner)>=0,true);
+ }
+});
+
 (async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
  const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField ='),end=source.indexOf('\n/**',source.indexOf('knowledgebaseWebController.prototype.moveComments =',start));
