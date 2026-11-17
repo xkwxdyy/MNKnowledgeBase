@@ -351,6 +351,33 @@ var KnowledgeBaseChapterPrep = (function () {
     return buildCardSnapshot(resolveCardIdentity(owner, noteId, roleContext));
   }
 
+  function isRequiredKnowledgeContainerTitle(rawTitle) {
+    const norm = canonicalTitle(rawTitle);
+    return /^(?:【归类】\s*)?所需(?:知识|命题)$/.test(norm)
+      || /^[“「『]所需(?:知识|命题)[”」』]\s*相关\s*(?:定义|命题|例子|反例|思想方法|问题)$/.test(norm);
+  }
+
+  function hasOnlyStructuralContainerComments(raw, wrapped) {
+    if (raw && (text(raw.excerptText).trim() || raw.excerptPic)) return false;
+    const comments = T && typeof T.getSafeComments === 'function'
+      ? T.getSafeComments(wrapped, false)
+      : (Array.isArray(raw && raw.comments) ? raw.comments : []);
+    for (const c of comments) {
+      if (!c) continue;
+      if (c.paint || c.drawing || c.q_hpic) return false;
+      const cType = String(c.type || '');
+      if (cType === 'HtmlNote' || cType === 'htmlComment') continue;
+      if (T && typeof T.getStandaloneNoteLinkInfoFromComment === 'function') {
+        try { if (T.getStandaloneNoteLinkInfoFromComment(c)) continue; } catch (_) {}
+      }
+      const rawTxt = text(c.text || c.q_htext).trim();
+      if (!rawTxt) continue;
+      if (/^(?:\[[^\]]*\]\()?marginnote\d*app:\/\/note\/[A-Za-z0-9_-]+\)?$/.test(rawTxt)) continue;
+      return false;
+    }
+    return true;
+  }
+
   function collectExplicitPlanIds(plan) {
     const ids = new Set();
     for (const cls of plan.newClassifications) {
@@ -366,8 +393,10 @@ var KnowledgeBaseChapterPrep = (function () {
       ids.add(op.noteId);
       if (op.targetParentId !== undefined && !isSlot(op.targetParentId)) ids.add(op.targetParentId);
     }
-    for (const item of plan.pinPlan.items) {
-      if (item.type === 'card' && !isSlot(item.cardRef)) ids.add(item.cardRef);
+    if (plan.pinPlan) {
+      for (const item of plan.pinPlan.items) {
+        if (item.type === 'card' && !isSlot(item.cardRef)) ids.add(item.cardRef);
+      }
     }
     return ids;
   }
@@ -435,7 +464,7 @@ var KnowledgeBaseChapterPrep = (function () {
   function validate(plan) {
     try {
       Core.canonical(plan);
-      allowKeys(plan, ['schema', 'requestId', 'indexSources', 'scopedCleanups', 'newClassifications', 'newLeafShells', 'pinPlan'], ['meta']);
+      allowKeys(plan, ['schema', 'requestId', 'indexSources', 'scopedCleanups', 'newClassifications', 'newLeafShells'], ['meta', 'pinPlan']);
       need(plan.schema === 'mnkb.chapter-prep.v1', 'chapter-prep-unsupported-schema');
       checkId(plan.requestId);
       if (plan.meta !== undefined) need(isPlainObject(plan.meta), 'chapter-prep-invalid-meta');
@@ -503,11 +532,14 @@ var KnowledgeBaseChapterPrep = (function () {
 
       const seenCleanup = new Set();
       for (const op of plan.scopedCleanups) {
-        need(isPlainObject(op) && ['rename', 'move', 'move_and_rename'].includes(op.op), 'chapter-prep-invalid-cleanup-op');
+        need(isPlainObject(op) && ['rename', 'move', 'move_and_rename', 'remove_empty_container'].includes(op.op), 'chapter-prep-invalid-cleanup-op');
         const req = ['op', 'noteId'];
         if (op.op === 'rename' || op.op === 'move_and_rename') req.push('newTitle');
         if (op.op === 'move' || op.op === 'move_and_rename') req.push('targetParentId');
-        allowKeys(op, req, ['expectedTitle', 'expectedParentId', 'expectedTargetTitle', 'reason']);
+        const optKeys = op.op === 'remove_empty_container'
+          ? ['expectedTitle', 'expectedParentId', 'reason']
+          : ['expectedTitle', 'expectedParentId', 'expectedTargetTitle', 'reason'];
+        allowKeys(op, req, optKeys);
         checkId(op.noteId);
         if (op.expectedTitle !== undefined) checkText(op.expectedTitle);
         need(!seenCleanup.has(op.noteId), 'chapter-prep-duplicate-cleanup-card:' + op.noteId);
@@ -525,46 +557,50 @@ var KnowledgeBaseChapterPrep = (function () {
         }
       }
 
-      allowKeys(plan.pinPlan, ['packageId', 'folderDisplayName', 'groups', 'items'], ['targetNodeId', 'folderNodeId']);
-      checkId(plan.pinPlan.packageId);
-      checkText(plan.pinPlan.folderDisplayName, 400);
-      need(plan.pinPlan.folderDisplayName.trim().length > 0, 'chapter-prep-empty-folder-name');
-      if (plan.pinPlan.targetNodeId !== undefined && plan.pinPlan.targetNodeId !== '') checkText(plan.pinPlan.targetNodeId, 200);
-      if (plan.pinPlan.folderNodeId !== undefined && plan.pinPlan.folderNodeId !== '') checkId(plan.pinPlan.folderNodeId);
-      need(Array.isArray(plan.pinPlan.groups) && plan.pinPlan.groups.length <= 40, 'chapter-prep-invalid-groups');
-      const groupIds = new Set();
-      for (const grp of plan.pinPlan.groups) {
-        allowKeys(grp, ['id', 'name'], ['parentGroupId', 'order']);
-        checkId(grp.id);
-        need(!groupIds.has(grp.id), 'chapter-prep-duplicate-group:' + grp.id);
-        groupIds.add(grp.id);
-        checkText(grp.name, 300);
-        if (grp.parentGroupId !== undefined && grp.parentGroupId !== '') checkId(grp.parentGroupId);
-      }
-      for (const grp of plan.pinPlan.groups) {
-        if (grp.parentGroupId) need(groupIds.has(grp.parentGroupId), 'chapter-prep-dangling-parent-group:' + grp.parentGroupId);
-      }
-      need(Array.isArray(plan.pinPlan.items) && plan.pinPlan.items.length > 0 && plan.pinPlan.items.length <= 300, 'chapter-prep-invalid-pin-items');
-      const itemIds = new Set();
-      for (const item of plan.pinPlan.items) {
-        allowKeys(item, ['itemId', 'type'], ['cardRef', 'pinTitle', 'groupId', 'text', 'url', 'stripLeadingSequence', 'note']);
-        checkId(item.itemId);
-        need(!itemIds.has(item.itemId), 'chapter-prep-duplicate-pin-item:' + item.itemId);
-        itemIds.add(item.itemId);
-        need(['card', 'text', 'link'].includes(item.type), 'chapter-prep-unsupported-pin-type:' + item.type);
-        if (item.groupId !== undefined && item.groupId !== '') need(groupIds.has(item.groupId), 'chapter-prep-unknown-pin-group:' + item.groupId);
-        if (item.pinTitle !== undefined) checkText(item.pinTitle, 500);
-        if (item.type === 'card') {
-          need(item.cardRef !== undefined, 'chapter-prep-missing-cardRef:' + item.itemId);
-          checkRef(item.cardRef);
-          if (isSlot(item.cardRef)) need(declaredSlots.has(item.cardRef), 'chapter-prep-pin-slot-missing:' + item.cardRef);
-        } else if (item.type === 'text') {
-          checkText(item.text || '', 20000);
-          need(String(item.text || '').trim().length > 0, 'chapter-prep-empty-text-pin:' + item.itemId);
-        } else if (item.type === 'link') {
-          checkText(item.url || '', 4000);
-          need(String(item.url || '').trim().length > 0, 'chapter-prep-empty-link-pin:' + item.itemId);
+      if (plan.pinPlan !== undefined && plan.pinPlan !== null) {
+        allowKeys(plan.pinPlan, ['packageId', 'folderDisplayName', 'groups', 'items'], ['targetNodeId', 'folderNodeId']);
+        checkId(plan.pinPlan.packageId);
+        checkText(plan.pinPlan.folderDisplayName, 400);
+        need(plan.pinPlan.folderDisplayName.trim().length > 0, 'chapter-prep-empty-folder-name');
+        if (plan.pinPlan.targetNodeId !== undefined && plan.pinPlan.targetNodeId !== '') checkText(plan.pinPlan.targetNodeId, 200);
+        if (plan.pinPlan.folderNodeId !== undefined && plan.pinPlan.folderNodeId !== '') checkId(plan.pinPlan.folderNodeId);
+        need(Array.isArray(plan.pinPlan.groups) && plan.pinPlan.groups.length <= 40, 'chapter-prep-invalid-groups');
+        const groupIds = new Set();
+        for (const grp of plan.pinPlan.groups) {
+          allowKeys(grp, ['id', 'name'], ['parentGroupId', 'order']);
+          checkId(grp.id);
+          need(!groupIds.has(grp.id), 'chapter-prep-duplicate-group:' + grp.id);
+          groupIds.add(grp.id);
+          checkText(grp.name, 300);
+          if (grp.parentGroupId !== undefined && grp.parentGroupId !== '') checkId(grp.parentGroupId);
         }
+        for (const grp of plan.pinPlan.groups) {
+          if (grp.parentGroupId) need(groupIds.has(grp.parentGroupId), 'chapter-prep-dangling-parent-group:' + grp.parentGroupId);
+        }
+        need(Array.isArray(plan.pinPlan.items) && plan.pinPlan.items.length > 0 && plan.pinPlan.items.length <= 300, 'chapter-prep-invalid-pin-items');
+        const itemIds = new Set();
+        for (const item of plan.pinPlan.items) {
+          allowKeys(item, ['itemId', 'type'], ['cardRef', 'pinTitle', 'groupId', 'text', 'url', 'stripLeadingSequence', 'note']);
+          checkId(item.itemId);
+          need(!itemIds.has(item.itemId), 'chapter-prep-duplicate-pin-item:' + item.itemId);
+          itemIds.add(item.itemId);
+          need(['card', 'text', 'link'].includes(item.type), 'chapter-prep-unsupported-pin-type:' + item.type);
+          if (item.groupId !== undefined && item.groupId !== '') need(groupIds.has(item.groupId), 'chapter-prep-unknown-pin-group:' + item.groupId);
+          if (item.pinTitle !== undefined) checkText(item.pinTitle, 500);
+          if (item.type === 'card') {
+            need(item.cardRef !== undefined, 'chapter-prep-missing-cardRef:' + item.itemId);
+            checkRef(item.cardRef);
+            if (isSlot(item.cardRef)) need(declaredSlots.has(item.cardRef), 'chapter-prep-pin-slot-missing:' + item.cardRef);
+          } else if (item.type === 'text') {
+            checkText(item.text || '', 20000);
+            need(String(item.text || '').trim().length > 0, 'chapter-prep-empty-text-pin:' + item.itemId);
+          } else if (item.type === 'link') {
+            checkText(item.url || '', 4000);
+            need(String(item.url || '').trim().length > 0, 'chapter-prep-empty-link-pin:' + item.itemId);
+          }
+        }
+      } else {
+        need(plan.scopedCleanups.length + plan.newClassifications.length + plan.newLeafShells.length > 0, 'chapter-prep-empty-plan');
       }
       return plan;
     } catch (error) {
@@ -601,6 +637,11 @@ var KnowledgeBaseChapterPrep = (function () {
       const explicitPlanIds = collectExplicitPlanIds(plan);
       for (const op of plan.scopedCleanups) {
         if (skippedSet.has(op.noteId)) continue;
+        if (op.op === 'remove_empty_container') {
+          const remRaw = MNUtil.getNoteById(op.noteId, false);
+          if (remRaw && remRaw.parentNote) return { live: false, reason: 'cleanup-container-still-attached', noteId: op.noteId };
+          continue;
+        }
         let res, card;
         try {
           res = resolveCardIdentity(owner, op.noteId, 'verifyCompletedReceipt');
@@ -843,13 +884,14 @@ var KnowledgeBaseChapterPrep = (function () {
   function preview(owner, input) {
     const plan = validate(input);
     const binding = context(owner);
-    logPrep('INFO', 'preview.start', '开始核验章节预备计划', {
+    const hasPinPlan = !!(plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    logPrep('INFO', 'preview.start', hasPinPlan ? '开始核验章节预备计划' : '开始核验局部整理与归类计划', {
       requestId: plan.requestId,
       studySetId: binding.studySetId,
       cleanupCount: plan.scopedCleanups.length,
       newClassificationCount: plan.newClassifications.length,
       newLeafShellCount: plan.newLeafShells.length,
-      pinCount: plan.pinPlan.items.length
+      pinCount: hasPinPlan ? plan.pinPlan.items.length : 0
     });
     const old = previous(owner, plan);
     if (old) {
@@ -947,8 +989,18 @@ var KnowledgeBaseChapterPrep = (function () {
         if (!isSlot(link.targetId)) resolveExisting(link.targetId, 'newLeafShell.link:' + leaf.slotId, true);
       }
     }
-    for (const item of plan.pinPlan.items) {
-      if (item.type === 'card' && !isSlot(item.cardRef)) resolveExisting(item.cardRef, 'pinPlan.item:' + item.itemId, true);
+    if (hasPinPlan) {
+      for (const item of plan.pinPlan.items) {
+        if (item.type === 'card' && !isSlot(item.cardRef)) resolveExisting(item.cardRef, 'pinPlan.item:' + item.itemId, true);
+      }
+    }
+
+    const scheduledMovedOutIds = new Map();
+    for (const item of resolvedCleanups) {
+      if (item.op.op === 'move' || item.op.op === 'move_and_rename') {
+        const tgt = item.targetCard ? item.targetCard.id : item.op.targetParentId;
+        scheduledMovedOutIds.set(item.card.id, tgt);
+      }
     }
 
     const drifts = [];
@@ -1056,6 +1108,44 @@ var KnowledgeBaseChapterPrep = (function () {
         seenCanonicalMove.add(cardId);
       }
 
+      let applyRemoveEmptyContainer = op.op === 'remove_empty_container';
+      if (applyRemoveEmptyContainer) {
+        if (card.sameStudySetReference || !card.canMove) {
+          prepFail('chapter-prep-protected-card:' + cardId, 'preview', '该归类容器受保护，不能移除', {
+            noteId: op.noteId,
+            resolvedId: cardId
+          });
+        }
+        const isReqContainer = isRequiredKnowledgeContainerTitle(card.title)
+          || !!(T && typeof T.isRequiredPropositionsClassification === 'function' && T.isRequiredPropositionsClassification(resolution.wrapped));
+        if (!isReqContainer) {
+          prepFail('chapter-prep-remove-non-workflow-container:' + cardId, 'preview', 'remove_empty_container 仅允许清理“所需知识”临时工作态归类卡', {
+            noteId: op.noteId,
+            resolvedId: cardId,
+            title: card.title
+          });
+        }
+        if (!hasOnlyStructuralContainerComments(resolution.raw, resolution.wrapped)) {
+          prepFail('chapter-prep-container-has-user-content:' + cardId, 'preview', '“所需知识”归类卡内含非结构性摘录或思考评论，拒绝自动移除', {
+            noteId: op.noteId,
+            resolvedId: cardId
+          });
+        }
+        for (const childId of card.children || []) {
+          let resolvedChildId = childId;
+          try { resolvedChildId = resolveCardIdentity(owner, childId, 'containerChild:' + cardId).resolvedId; } catch (_) {}
+          const plannedTarget = scheduledMovedOutIds.get(resolvedChildId);
+          if (!plannedTarget || plannedTarget === cardId) {
+            prepFail('chapter-prep-container-not-empty:' + cardId, 'preview', '“所需知识”归类卡下仍有未迁出的子卡片，不能执行 remove_empty_container', {
+              noteId: op.noteId,
+              resolvedId: cardId,
+              remainingChildId: resolvedChildId
+            });
+          }
+        }
+        if (card.parentId) resolveExisting(card.parentId, 'removeEmptyContainer.parent:' + cardId, false);
+      }
+
       if (op.expectedTitle !== undefined && !matchesTitle(card, op.expectedTitle, op.newTitle)) {
         drifts.push({
           kind: 'cleanup-title',
@@ -1086,6 +1176,7 @@ var KnowledgeBaseChapterPrep = (function () {
         ...(applyRename ? { newTitle: op.newTitle } : {}),
         applyMove,
         ...(applyMove ? { targetParentRef: resolvedTargetRef } : {}),
+        ...(applyRemoveEmptyContainer ? { applyRemoveEmptyContainer: true } : {}),
         detachGhostSource: resolution.hasStaleGhostParent
       });
     }
@@ -1151,6 +1242,39 @@ var KnowledgeBaseChapterPrep = (function () {
       });
     }
 
+    const templateRoles = new Set(buildSlotSpecs(plan).map(spec => spec.role));
+    for (const spec of buildSlotSpecs(plan)) {
+      if (isSlot(spec.parentId)) continue;
+      const rawParent = MNUtil.getNoteById(idMap[spec.parentId] || spec.parentId, false);
+      const parent = MNNote.new(rawParent, false);
+      const prospective = Object.create(parent);
+      const parentTitle = cleanupNewTitleMap.get(String(parent.noteId)) || text(parent.title || parent.noteTitle);
+      Object.defineProperties(prospective, { title: { value: parentTitle }, noteTitle: { value: parentTitle } });
+      const repair = shellParentRepair(prospective, spec.role);
+      if (repair) templateRoles.add(repair.role);
+    }
+    for (const c of effectiveCleanups) {
+      if (!c.applyMove || isSlot(c.targetParentRef)) continue;
+      const rawSource = MNUtil.getNoteById(c.cardId, false);
+      const wrappedSource = rawSource ? MNNote.new(rawSource, false) : null;
+      const prospectiveSource = wrappedSource ? Object.create(wrappedSource) : null;
+      if (prospectiveSource && c.applyRename && c.newTitle) {
+        Object.defineProperties(prospectiveSource, { title: { value: c.newTitle }, noteTitle: { value: c.newTitle } });
+      }
+      const sourceRole = prospectiveSource && T && typeof T.getNoteType === 'function'
+        ? (T.getNoteType(prospectiveSource, true, false) || '')
+        : '';
+      if (!sourceRole) continue;
+      const rawParent = MNUtil.getNoteById(idMap[c.targetParentRef] || c.targetParentRef, false);
+      if (!rawParent) continue;
+      const parent = MNNote.new(rawParent, false);
+      const prospective = Object.create(parent);
+      const parentTitle = cleanupNewTitleMap.get(String(parent.noteId)) || text(parent.title || parent.noteTitle);
+      Object.defineProperties(prospective, { title: { value: parentTitle }, noteTitle: { value: parentTitle } });
+      const repair = shellParentRepair(prospective, sourceRole);
+      if (repair) templateRoles.add(repair.role);
+    }
+
     const before = {};
     let documentExcerptCount = 0, sameStudySetReferenceCount = 0;
     for (const id of [...cache.keys()].sort()) {
@@ -1160,7 +1284,11 @@ var KnowledgeBaseChapterPrep = (function () {
       before[id] = clone(snapshot);
     }
     context(owner, binding);
+    const planLabel = hasPinPlan
+      ? plan.pinPlan.folderDisplayName
+      : (isPlainObject(plan.meta) && text(plan.meta.title || plan.meta.section || plan.meta.purpose).trim()) || plan.requestId;
     const stats = {
+      hasPinPlan,
       existingChecked: Object.keys(before).length,
       groupResolvedCount: groupResolutions.length,
       metadataDriftCount: drifts.length,
@@ -1169,8 +1297,8 @@ var KnowledgeBaseChapterPrep = (function () {
       cleanupCount: plan.scopedCleanups.length,
       newClassificationCount: plan.newClassifications.length,
       newLeafShellCount: plan.newLeafShells.length,
-      pinCount: plan.pinPlan.items.length,
-      folderDisplayName: plan.pinPlan.folderDisplayName
+      pinCount: hasPinPlan ? plan.pinPlan.items.length : 0,
+      folderDisplayName: planLabel
     };
     // A successful preview must also be persistable as the recovery record.
     const prepared = clone({
@@ -1182,17 +1310,30 @@ var KnowledgeBaseChapterPrep = (function () {
       idMap,
       ghostParentBefore,
       effectiveCleanups,
-      templateSpecs: Object.fromEntries([...new Set(buildSlotSpecs(plan).map(spec => spec.role))].map(role => [role, T.getEmptyCardTemplateSpec(role)])),
+      templateSpecs: Object.fromEntries([...templateRoles].map(role => [role, T.getEmptyCardTemplateSpec(role)])),
       stats
     });
-    logPrep('INFO', 'preview.ok', '章节预备计划预检通过', Object.assign({ requestId: plan.requestId, studySetId: binding.studySetId }, stats));
+    logPrep('INFO', 'preview.ok', hasPinPlan ? '章节预备计划预检通过' : '局部整理与归类计划预检通过', Object.assign({ requestId: plan.requestId, studySetId: binding.studySetId }, stats));
     return prepared;
   }
 
   function describe(prepared) {
-    if (prepared.replayed) return '该章节预备计划已完成，再次确认将直接重发已回填的 MNPinner 阅读流（不会重复建卡）。';
+    if (prepared.replayed) {
+      return prepared.receipt && prepared.receipt.pinExportPayload
+        ? '该章节预备计划已完成，再次确认将直接重发已回填的 MNPinner 阅读流（不会重复建卡）。'
+        : '该局部整理与归类计划已完成，本次不会重复修改卡片。';
+    }
     const s = prepared.stats;
     const groupNoteSuffix = s.groupResolvedCount > 0 ? `（含 ${s.groupResolvedCount} 处摘录 Note ID 自动归一至宿主卡片 Group ID）` : '';
+    if (!s.hasPinPlan) {
+      return [
+        `整理批次：${s.folderDisplayName}`,
+        `1. 局部卡片整理与归位：${s.cleanupCount} 项（同步所属关系与搜索索引，清理空所需知识壳）`,
+        ...(s.newClassificationCount > 0 ? [`2. 新建主库归类分支：${s.newClassificationCount} 个（同名自动幂等复用）`] : []),
+        ...(s.newLeafShellCount > 0 ? [`3. 新建空壳卡片：${s.newLeafShellCount} 张`] : []),
+        `已按卡片 Group ID 核验 ${s.existingChecked} 张既有卡片${groupNoteSuffix}；整批支持原生撤销。`
+      ].join('\n');
+    }
     return [
       `目标章节：${s.folderDisplayName}`,
       `1. 新建归类分支：${s.newClassificationCount} 个（同名自动幂等复用）`,
@@ -1230,6 +1371,64 @@ var KnowledgeBaseChapterPrep = (function () {
     return '';
   }
 
+  function shellParentRepair(parentNote, childRole) {
+    // Resolve the parent's own type, never inherit a proposition's type for a
+    // definition nested beneath it. Renames have already run at this point.
+    const role = T.getNoteType(parentNote, true, false) || T.getNoteType(parentNote, true);
+    if (childRole !== '归类' && role !== '归类') return null;
+    const field = role === '归类' ? '包含' : '相关链接';
+    if (T.findFieldObjectByNormalizedName(parentNote, field)) return null;
+    need(T.types[role] && T.types[role].fields.includes(field), 'chapter-prep-parent-type-unresolved:' + parentNote.noteId);
+    return { role, field };
+  }
+
+  function prepareShellParent(parentNote, childRole) {
+    const repair = shellParentRepair(parentNote, childRole);
+    if (!repair) return false;
+    const { role, field } = repair;
+    T.getEmptyCardTemplateSpec(role);
+    T.assertSynchronousMakeAvailable(parentNote);
+    T.checkExcerptShellLocation(parentNote, 'chapterPrep.prepareParent');
+
+    const parent = parentNote.parentNote;
+    const matches = role !== '归类' && parent && T.getNoteType(parent, true, false) === '归类'
+      && T.parseNoteTitle(parent).type === role;
+    const noteId = text(parentNote.noteId), parentId = text(parent && parent.noteId);
+    const hadFields = T.hasHtmlCommentSafe(parentNote);
+    if (hadFields) T.ensureLegacyCardTemplate(parentNote, role, { preserveLinks: true });
+    if (matches) {
+      const maker = Object.create(T);
+      maker.getQuickReadingMakeCardPolicy = () => ({ mode: 'normal', noteType: role, colorIndex: parentNote.colorIndex });
+      const made = maker.makeCard(parentNote, false, false, {
+        noteType: role, undoGrouping: false, requireSynchronous: true, deferFinalIndexSync: true, silent: true,
+        preserveExistingFieldContent: hadFields
+      });
+      need(made && typeof made.then !== 'function' && text(made.noteId) === noteId, 'chapter-prep-parent-card-identity-changed:' + noteId);
+    } else {
+      // Same native merge/content-placement path as Toolbar's in-place make.
+      // Do not renew/convert the note or run parent/backlink finalization.
+      const comments = T.getSafeComments(parentNote, true);
+      const singleDrawing = comments.length === 1 && ['drawingComment', 'imageCommentWithDrawing', 'mergedImageCommentWithDrawing'].includes(T.getSafeCommentType(comments[0]));
+      const indices = hadFields ? [] : singleDrawing ? [0] : T.autoGetNewContentToMoveIndexArr(parentNote, role);
+      const title = text(parentNote.title || parentNote.noteTitle);
+      T.mergeTemplate(parentNote, role);
+      T.changeNoteColor(parentNote, role);
+      const targetField = T.getDefaultFieldForType(role);
+      if (targetField && indices.length) T.moveCommentsArrToField(parentNote, indices, targetField, true, role);
+      need(text(parentNote.title || parentNote.noteTitle) === title, 'chapter-prep-parent-title-changed:' + noteId);
+    }
+    for (const cache of [T.noteTypeCache, T.classificationParentCache]) {
+      if (cache && typeof cache.delete === 'function') {
+        cache.delete(parentNote);
+        if (parentNote.note) cache.delete(parentNote.note);
+      }
+    }
+    need(text(parentNote.noteId) === noteId && text(parentNote.parentNote && parentNote.parentNote.noteId) === parentId,
+      'chapter-prep-parent-location-changed:' + noteId);
+    need(T.findFieldObjectByNormalizedName(parentNote, field), 'chapter-prep-parent-field-missing:' + noteId + ':' + field);
+    return true;
+  }
+
   function createEmptyShell(studySetId, parentNote, role, title) {
     const spec = T.types[role];
     need(spec && Number.isInteger(spec.colorIndex) && Array.isArray(spec.fields), 'chapter-prep-missing-role-spec:' + role);
@@ -1242,6 +1441,7 @@ var KnowledgeBaseChapterPrep = (function () {
     parentNote.addChild(wrapped);
     const maker = Object.create(T);
     maker.getQuickReadingMakeCardPolicy = () => ({ mode: 'normal', noteType: role, colorIndex: wrapped.colorIndex });
+    // Import never enrolls cards in review, even in the intensive learning scene.
     const made = maker.makeCard(wrapped, false, false, { noteType: role, undoGrouping: false, requireSynchronous: true, deferFinalIndexSync: true, silent: true });
     need(made && typeof made.then !== 'function' && text(made.noteId) === noteId, 'chapter-prep-template-card-identity-changed');
     T.setNewImportedCardWidth(wrapped);
@@ -1283,7 +1483,12 @@ var KnowledgeBaseChapterPrep = (function () {
 
   async function apply(owner, input, prepared) {
     const plan = validate(input), old = previous(owner, plan);
+    const hasPinPlan = !!(plan.pinPlan && Array.isArray(plan.pinPlan.items));
     if (old) {
+      if (!hasPinPlan) {
+        logPrep('INFO', 'apply.replayed', '命中已完成局部整理回执，跳过重复执行', { requestId: plan.requestId });
+        return { ...clone(old), replayed: true };
+      }
       logPrep('INFO', 'apply.replayed', '重放已完成回执并重新推送 MNPinner 阅读流', {
         requestId: plan.requestId
       });
@@ -1400,6 +1605,8 @@ var KnowledgeBaseChapterPrep = (function () {
       const createdIds = [];
       const reusedSlots = [];
       const cleanedIds = [];
+      const removedContainerIds = [];
+      const movedFormalIds = [];
       let ran = false, finished = false, failure = null;
 
       const resolveRef = (ref) => {
@@ -1471,6 +1678,9 @@ var KnowledgeBaseChapterPrep = (function () {
               slotMap[spec.slotId] = existingId;
               reusedSlots.push(spec.slotId);
             } else {
+              activeStep = 'prepareParent:' + parentNote.noteId;
+              if (prepareShellParent(parentNote, spec.role)) cleanedSet.add(parentNote.noteId);
+              activeStep = 'slot:' + spec.slotId;
               const newId = createEmptyShell(prepared.context.studySetId, parentNote, spec.role, spec.title);
               slotMap[spec.slotId] = newId;
               createdIds.push(newId);
@@ -1504,12 +1714,82 @@ var KnowledgeBaseChapterPrep = (function () {
             activeStep = 'move:' + c.cardId;
             const targetParentId = resolveRef(c.targetParentRef);
             const sourceWrapped = getWrapped(c.cardId);
-            const currentParentId = sourceWrapped.parentNote ? String(sourceWrapped.parentNote.noteId || '') : '';
+            const oldParentWrapped = sourceWrapped.parentNote ? MNNote.new(sourceWrapped.parentNote, false) : null;
+            const currentParentId = oldParentWrapped ? String(oldParentWrapped.noteId || '') : '';
+            const sourceRole = T && typeof T.getNoteType === 'function'
+              ? (T.getNoteType(sourceWrapped, true, false) || '')
+              : '';
             if (currentParentId !== targetParentId) {
-              getWrapped(targetParentId).addChild(sourceWrapped);
+              const targetWrapped = getWrapped(targetParentId);
+              if (sourceRole && oldParentWrapped && T.getNoteType(oldParentWrapped, true, false) === '归类' && typeof T.cleanupClassificationContainLink === 'function') {
+                T.cleanupClassificationContainLink(oldParentWrapped, sourceWrapped);
+                cleanedSet.add(String(oldParentWrapped.noteId));
+              }
+              if (sourceRole && prepareShellParent(targetWrapped, sourceRole)) {
+                cleanedSet.add(String(targetWrapped.noteId));
+              }
+              targetWrapped.addChild(sourceWrapped);
+              if (sourceRole) {
+                for (const cache of [T.noteTypeCache, T.classificationParentCache]) {
+                  if (cache && typeof cache.delete === 'function') {
+                    cache.delete(sourceWrapped);
+                    if (sourceWrapped.note) cache.delete(sourceWrapped.note);
+                  }
+                }
+                if (typeof T.linkParentNote === 'function') {
+                  T.linkParentNote(sourceWrapped, true, false, sourceRole);
+                }
+                movedFormalIds.push(c.cardId);
+              }
               cleanedSet.add(c.cardId);
+            } else if (sourceRole) {
+              movedFormalIds.push(c.cardId);
             }
           }
+
+          // 3b. Retire emptied “所需知识” workflow containers after child moves complete
+          for (const c of effectiveCleanups) {
+            if (!c.applyRemoveEmptyContainer) continue;
+            activeStep = 'removeEmptyContainer:' + c.cardId;
+            const rawContainer = MNUtil.getNoteById(c.cardId, false);
+            if (!rawContainer) continue;
+            const wrappedContainer = getWrapped(c.cardId);
+            const remainingChildren = Array.from(rawContainer.childNotes || []).filter(ch => ch && ch.noteId);
+            need(remainingChildren.length === 0, 'chapter-prep-container-not-empty:' + c.cardId);
+            need(hasOnlyStructuralContainerComments(rawContainer, wrappedContainer), 'chapter-prep-container-has-user-content:' + c.cardId);
+            const parentRaw = rawContainer.parentNote;
+            if (parentRaw) {
+              const parentWrapped = MNNote.new(parentRaw, false);
+              if (parentWrapped && T && typeof T.cleanupClassificationContainLink === 'function') {
+                try { T.cleanupClassificationContainLink(parentWrapped, wrappedContainer); } catch (_) {}
+              }
+              const pComments = Array.from((parentWrapped && parentWrapped.comments) || parentRaw.comments || []);
+              for (let ci = pComments.length - 1; ci >= 0; ci--) {
+                const cm = pComments[ci];
+                if (!cm || cm.type === 'HtmlNote' || cm.type === 'htmlComment' || cm.paint || cm.drawing) continue;
+                const txt = text(cm.text || cm.q_htext).trim();
+                const nativeLink = T && typeof T.getStandaloneNoteLinkInfoFromComment === 'function'
+                  ? T.getStandaloneNoteLinkInfoFromComment(cm) : null;
+                const textLink = txt.match(/^marginnote\d*app:\/\/note\/([A-Za-z0-9_-]+)$/)
+                  || txt.match(/^\[[^\]\r\n]*\]\(marginnote\d*app:\/\/note\/([A-Za-z0-9_-]+)\)$/);
+                const linkedId = text(nativeLink && nativeLink.noteId || textLink && textLink[1]);
+                if (linkedId && linkedId.toUpperCase() === text(c.cardId).toUpperCase()) {
+                  if (parentWrapped && typeof parentWrapped.removeCommentByIndex === 'function') parentWrapped.removeCommentByIndex(ci);
+                  else if (typeof parentRaw.removeCommentByIndex === 'function') parentRaw.removeCommentByIndex(ci);
+                }
+              }
+              cleanedSet.add(String(parentRaw.noteId || ''));
+            }
+            if (typeof wrappedContainer.removeFromParent === 'function') wrappedContainer.removeFromParent();
+            else if (typeof rawContainer.removeFromParent === 'function') rawContainer.removeFromParent();
+            const liveDb = typeof Database !== 'undefined' && Database && typeof Database.sharedInstance === 'function' ? Database.sharedInstance() : null;
+            if (liveDb && typeof liveDb.deleteBookNote === 'function') {
+              try { liveDb.deleteBookNote(c.cardId); } catch (_) {}
+            }
+            cleanedSet.delete(c.cardId);
+            removedContainerIds.push(c.cardId);
+          }
+          cleanedSet.delete('');
           cleanedIds.push(...cleanedSet);
 
           // 4. Attach native field links on newly created/reused leaf shells (resolved to canonical Group IDs)
@@ -1550,16 +1830,20 @@ var KnowledgeBaseChapterPrep = (function () {
 
       need(ran && finished && !failure, failure ? String(failure.message || failure) : 'chapter-prep-undo-group-not-synchronous');
 
-      activeStep = 'buildPinExport';
-      const pinExportPayload = buildPinExportPayload(plan, slotMap, prepared.before, prepared.idMap, effectiveCleanups);
+      let pinExportPayload = null;
+      if (hasPinPlan) {
+        activeStep = 'buildPinExport';
+        pinExportPayload = buildPinExportPayload(plan, slotMap, prepared.before, prepared.idMap, effectiveCleanups);
+        record.pinExportPayload = pinExportPayload;
+        Runtime.writeJSON(path + '.pinner.json', pinExportPayload);
+      }
       record.slotMap = Object.assign({}, slotMap);
       record.reusedSlots = reusedSlots;
       record.createdIds = createdIds;
       record.cleanedIds = cleanedIds;
-      record.skippedCleanupIds = effectiveCleanups.filter(c => !c.applyRename && !c.applyMove).map(c => c.requestedId);
-      record.pinExportPayload = pinExportPayload;
+      if (removedContainerIds.length > 0) record.removedContainerIds = removedContainerIds;
+      record.skippedCleanupIds = effectiveCleanups.filter(c => !c.applyRename && !c.applyMove && !c.applyRemoveEmptyContainer).map(c => c.requestedId);
       record.status = 'complete';
-      Runtime.writeJSON(path + '.pinner.json', pinExportPayload);
       persist();
 
       logPrep('INFO', 'apply.nativeDone', '原生建壳与局部整理写入完成', {
@@ -1567,14 +1851,16 @@ var KnowledgeBaseChapterPrep = (function () {
         createdCount: createdIds.length,
         reusedCount: reusedSlots.length,
         cleanedCount: cleanedIds.length,
+        removedContainerCount: removedContainerIds.length,
         slotMap
       });
 
       Application.sharedInstance().refreshAfterDBChanged(prepared.context.studySetId);
 
-      await progress.stage('阶段 3/4：已保存 Pin JSON，正在更新搜索索引', 65);
+      await progress.stage(hasPinPlan ? '阶段 3/4：已保存 Pin JSON，正在更新搜索索引' : '阶段 3/3：正在更新搜索索引', 65);
       activeStep = 'indexRefresh';
       const jobs = [];
+      const retireIntermediateIds = [];
       const createdSources = plan.indexSources.includes('main') ? ['main'] : plan.indexSources;
       for (const id of createdIds) {
         for (const source of createdSources) jobs.push({ id, source });
@@ -1592,12 +1878,42 @@ var KnowledgeBaseChapterPrep = (function () {
         }
       }
       const createdSet = new Set(createdIds);
-      for (const id of cleanedIds) {
-        if (createdSet.has(id)) continue;
-        const memberSources = membership
-          ? (membership.get(id) || []).filter(s => plan.indexSources.includes(s))
-          : plan.indexSources;
-        for (const source of memberSources) jobs.push({ id, source });
+      const removedSet = new Set(removedContainerIds);
+      const movedTreeSet = new Set(movedFormalIds);
+      for (const rootMovedId of movedFormalIds) {
+        const queue = [rootMovedId];
+        while (queue.length > 0 && movedTreeSet.size < 64) {
+          const curId = queue.shift();
+          const curRaw = MNUtil.getNoteById(curId, false);
+          if (!curRaw) continue;
+          for (const ch of Array.from(curRaw.childNotes || [])) {
+            const cid = ch && text(ch.noteId).trim();
+            if (!cid || removedSet.has(cid) || movedTreeSet.has(cid)) continue;
+            movedTreeSet.add(cid);
+            queue.push(cid);
+            if (movedTreeSet.size >= 64) break;
+          }
+        }
+      }
+      const indexCandidateIds = new Set([...cleanedIds, ...movedTreeSet]);
+      for (const id of indexCandidateIds) {
+        if (createdSet.has(id) || removedSet.has(id)) continue;
+        let targetSourcesForId;
+        if (movedTreeSet.has(id) && plan.indexSources.includes('main')) {
+          const prior = membership ? (membership.get(id) || []) : [];
+          targetSourcesForId = ['main', ...prior.filter(s => s !== 'main' && plan.indexSources.includes(s))];
+          if (prior.includes('intermediate') && !plan.indexSources.includes('intermediate')) {
+            retireIntermediateIds.push(id);
+          }
+        } else {
+          targetSourcesForId = membership
+            ? (membership.get(id) || []).filter(s => plan.indexSources.includes(s))
+            : plan.indexSources;
+          if (plan.indexSources.includes('main') && !targetSourcesForId.includes('main')) {
+            targetSourcesForId = ['main', ...targetSourcesForId];
+          }
+        }
+        for (const source of targetSourcesForId) jobs.push({ id, source });
       }
       record.index.jobs = jobs;
       persist();
@@ -1644,6 +1960,17 @@ var KnowledgeBaseChapterPrep = (function () {
           record.index.completed.push(job);
           persist();
         }
+        if (retireIntermediateIds.length > 0 && owner && typeof owner.removeSearchCardIndex === 'function') {
+          for (const rid of retireIntermediateIds) {
+            try {
+              await owner.removeSearchCardIndex(rid, {
+                showHUD: false,
+                indexSource: 'intermediate',
+                reason: 'organization.chapterPrep.graduated'
+              });
+            } catch (_) {}
+          }
+        }
         record.index.status = 'complete';
         logPrep('INFO', 'apply.indexDone', '增量搜索索引刷新完成', {
           requestId: plan.requestId,
@@ -1659,18 +1986,21 @@ var KnowledgeBaseChapterPrep = (function () {
         });
       }
 
-      activeStep = 'deliverToPinner';
-      await progress.stage('阶段 4/4：发送至 Pinner，等待导入确认', 90);
-      context(owner, prepared.context);
-      record.pinnerDelivery = deliverToPinner(plan, pinExportPayload, owner, record);
+      if (hasPinPlan) {
+        activeStep = 'deliverToPinner';
+        await progress.stage('阶段 4/4：发送至 Pinner，等待导入确认', 90);
+        context(owner, prepared.context);
+        record.pinnerDelivery = deliverToPinner(plan, pinExportPayload, owner, record);
+      }
       persist();
-      logPrep('INFO', 'apply.complete', '章节预备计划全部完成', {
+      logPrep('INFO', 'apply.complete', hasPinPlan ? '章节预备计划全部完成' : '局部整理与归类计划全部完成', {
         requestId: plan.requestId,
         createdCount: createdIds.length,
         reusedCount: reusedSlots.length,
         cleanedCount: cleanedIds.length,
+        removedContainerCount: removedContainerIds.length,
         indexStatus: record.index.status,
-        pinnerDelivery: record.pinnerDelivery
+        ...(hasPinPlan ? { pinnerDelivery: record.pinnerDelivery } : {})
       });
       return clone(record);
     } catch (error) {

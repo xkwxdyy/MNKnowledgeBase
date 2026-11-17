@@ -263,6 +263,9 @@ var KnowledgeBasePlanEntry = (function () {
     else if (/native-reference-/.test(message)) message = '来源关联状态核验未完成，请检查宿主与 MNUtils，并查看整理回执。';
     else if (/invalid-json-|plain-json-object-required|organization-file-/.test(message)) message = '回执或预检数据 JSON 序列化校验失败（详见 MNLog）';
     else if (/^chapter-prep-/.test(message)) message = formatChapterPrepHUD(message);
+    else if (/^research-atoms-no-target/.test(message)) message = '请先在脑图中选中目标卡片，或在课题研究中开始课题后再导入。';
+    else if (/^research-atoms-latex-dollar-forbidden/.test(message)) message = '原子卡片标题须使用纯 Unicode 数学符号，不能包含 $ 公式符号。';
+    else if (/^research-atoms-/.test(message)) message = '原子卡片导入校验未通过：' + message.replace(/^research-atoms-/, '');
     try { Application.sharedInstance().showHUD(message, owner.window, 3); } catch (_) {}
   }
   function commands(owner, id) {
@@ -315,103 +318,243 @@ var KnowledgeBasePlanEntry = (function () {
     owner._mnkbScopedImportToken = (Number(owner._mnkbScopedImportToken) || 0) + 1;
     if (typeof KnowledgeBaseScopedPlan !== 'undefined') KnowledgeBaseScopedPlan.invalidate(owner);
     if (typeof KnowledgeBaseChapterPrep !== 'undefined') KnowledgeBaseChapterPrep.invalidate(owner);
+    if (typeof KnowledgeBaseResearchAtoms !== 'undefined') KnowledgeBaseResearchAtoms.invalidate(owner);
     const pending = owner._mnkbScopedDialog; owner._mnkbScopedDialog = null;
     if (pending && pending.alert) try { pending.alert.dismissWithClickedButtonIndexAnimated(0, false); } catch (_) {}
   }
-  async function importSelectedPlan(owner, path, importToken, studySetId, folder) {
+  function stripCodeFence(rawText) {
+    const trimmed = String(rawText || '').trim();
+    const match = trimmed.match(/^```(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+    return match ? match[1].trim() : trimmed;
+  }
+  function readClipboardText() {
+    try {
+      if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.clipboardText === 'string') {
+        return MNUtil.clipboardText;
+      }
+    } catch (_) {}
+    try {
+      if (typeof UIPasteboard !== 'undefined' && UIPasteboard && typeof UIPasteboard.generalPasteboard === 'function') {
+        const pb = UIPasteboard.generalPasteboard();
+        if (pb && typeof pb.string === 'string') return pb.string;
+      }
+    } catch (_) {}
+    return '';
+  }
+  function parseLimitedJSONText(rawText) {
+    const text = stripCodeFence(rawText);
+    need(text.length > 0, '剪贴板为空，请先复制 JSON 内容。');
+    need(text.length <= MAX_TEXT, 'plan-file-too-large');
+    let bytes = 0;
+    for (const character of text) { const code = character.codePointAt(0); bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4; }
+    need(bytes <= MAX_TEXT, 'plan-file-too-large');
+    return parseJSON(text);
+  }
+  function selectActionIndex(heading, detail, buttons) {
+    return new Promise(resolve => {
+      UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(heading, detail, 0, '取消', buttons, function (_, index) {
+        resolve(Number(index) || 0);
+      });
+    });
+  }
+  async function resolveResearchAtomsTarget(owner, plan, importToken, studySetId, folder, options) {
+    const explicit = options && options.targetNoteId ? String(options.targetNoteId).trim() : '';
+    const planTarget = plan && plan.targetNoteId ? String(plan.targetNoteId).trim() : '';
+    const allItemsTargeted = !!(plan && Array.isArray(plan.items) && plan.items.length > 0
+      && plan.items.every(it => it && typeof it.targetNoteId === 'string' && it.targetNoteId.trim().length > 0));
+    if (explicit || planTarget || allItemsTargeted) {
+      return {
+        targetNoteId: explicit || planTarget || String(plan.items[0].targetNoteId).trim(),
+        targetMode: explicit ? (options && options.targetMode || 'explicit') : (planTarget ? 'planTarget' : 'perItemTargets')
+      };
+    }
+    const candidates = KnowledgeBaseResearchAtoms.resolveAnchorCandidates(owner, '');
+    if (!candidates.requiresChoice) {
+      const single = candidates.selected || candidates.activeProject;
+      return {
+        targetNoteId: single ? single.noteId : '',
+        targetMode: single ? single.mode : ''
+      };
+    }
+    const selLabel = candidates.selected.title || candidates.selected.noteId;
+    const projLabel = candidates.activeProject.projectTitle || candidates.activeProject.title || candidates.activeProject.noteId;
+    const choice = await selectActionIndex(
+      '选择原子卡片导入位置',
+      '检测到当前既有选中的脑图卡片，也有进行中的课题：\n\n1. 选中卡片：' + selLabel + '\n2. 当前课题：' + projLabel,
+      ['导入到选中卡片', '导入到当前课题']
+    );
+    scope(owner);
+    need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
+    if (choice === 1) return { targetNoteId: candidates.selected.noteId, targetMode: 'selectedCard' };
+    if (choice === 2) return { targetNoteId: candidates.activeProject.noteId, targetMode: 'activeProject' };
+    return null;
+  }
+  async function executeLoadedPlan(owner, plan, fileName, importToken, studySetId, folder, options) {
+    const isChapterPrep = !!(plan && plan.schema === 'mnkb.chapter-prep.v1');
+    const isResearchAtoms = !!(plan && plan.schema === 'mnkb.research-atoms.v1');
+    logEntry('INFO', 'importSelectedPlan.read', '已读取导入计划数据', {
+      fileName,
+      schema: plan && plan.schema ? String(plan.schema) : '',
+      requestId: plan && plan.requestId ? String(plan.requestId) : '',
+      studySetId
+    });
+    need(plan && (plan.schema === 'mnkb.scoped-plan.v1' || isChapterPrep || isResearchAtoms), '当前菜单仅支持局部整理计划（mnkb.scoped-plan.v1）、章节预备计划（mnkb.chapter-prep.v1）或课题原子卡片包（mnkb.research-atoms.v1）。');
+    if (isChapterPrep) need(typeof KnowledgeBaseChapterPrep !== 'undefined', '章节预备模块未加载。');
+    if (isResearchAtoms) need(typeof KnowledgeBaseResearchAtoms !== 'undefined', '课题原子卡片导入模块未加载。');
+    await MNUtil.delay(.01); scope(owner);
+    need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
+    let previewOptions = undefined;
+    if (isResearchAtoms) {
+      const targetChoice = await resolveResearchAtomsTarget(owner, plan, importToken, studySetId, folder, options);
+      if (!targetChoice) {
+        logEntry('INFO', 'importSelectedPlan.targetCancelled', '用户取消选择导入位置', { fileName });
+        cancelPending(owner);
+        return null;
+      }
+      previewOptions = targetChoice;
+    }
+    const engine = isResearchAtoms
+      ? KnowledgeBaseResearchAtoms
+      : (isChapterPrep ? KnowledgeBaseChapterPrep : KnowledgeBaseScopedPlan);
+    const dialogTitle = isResearchAtoms
+      ? '导入课题原子卡片'
+      : (isChapterPrep ? (plan.pinPlan ? '章节预备建壳与 Pin 回填' : '局部整理与归类计划') : '局部整理计划');
+    const preview = isResearchAtoms ? engine.preview(owner, plan, previewOptions) : engine.preview(owner, plan);
+    logEntry('INFO', 'importSelectedPlan.previewReady', '整理计划预检完成，等待确认', {
+      fileName,
+      schema: String(plan.schema),
+      requestId: plan.requestId ? String(plan.requestId) : '',
+      replayed: !!(preview && preview.replayed)
+    });
+    // The native alert owns its callback. Do not retain the alert or full
+    // preview on the owner: host cancellation may not invoke the tap block.
+    let executing = false;
+    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(dialogTitle, engine.describe(preview), 0, '取消', ['执行'], function (_, index) {
+      if (executing) return;
+      if (importToken !== owner._mnkbScopedImportToken) {
+        if (Number(index) === 1) report(owner, '该预览已失效，请重新导入整理计划。', { fileName, stage: 'alertTapStale' });
+        return;
+      }
+      if (Number(index) !== 1) {
+        logEntry('INFO', 'importSelectedPlan.cancelled', '用户取消执行整理计划', { fileName, requestId: plan.requestId ? String(plan.requestId) : '' });
+        cancelPending(owner);
+        return;
+      }
+      executing = true;
+      Promise.resolve().then(() => engine.apply(owner, plan, preview)).then(receipt => {
+        if (!receipt || receipt.status !== 'complete') {
+          report(owner, receipt && receipt.error || '计划未完成，请检查回执。', { fileName, stage: 'applyIncomplete' });
+        } else if (receipt.index && receipt.index.status !== 'complete') {
+          if (isChapterPrep || isResearchAtoms) {
+            logEntry('WARN', 'importSelectedPlan.indexWarning', '原生建壳已完成，局部搜索索引刷新有警告', {
+              fileName,
+              requestId: String(plan.requestId || ''),
+              indexError: receipt.index.error || ''
+            });
+          } else {
+            report(owner, receipt.index.error || '计划未完成，请检查回执。', { fileName, stage: 'indexIncomplete' });
+          }
+        } else {
+          logEntry('INFO', 'importSelectedPlan.applyDone', '整理计划执行完成', {
+            fileName,
+            schema: String(plan.schema),
+            requestId: plan.requestId ? String(plan.requestId) : '',
+            replayed: !!receipt.replayed
+          });
+        }
+      }).catch(error => report(owner, error, { fileName, stage: 'applyCatch' })).finally(() => {
+        if (importToken === owner._mnkbScopedImportToken) cancelPending(owner);
+      });
+    });
+    return preview;
+  }
+  async function importSelectedPlan(owner, path, importToken, studySetId, folder, options) {
     if (!path) return;
     const fileName = String(path).split(/[\\/]/).pop() || '';
     try {
       scope(owner); need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
       const plan = read(String(path), true);
-      const isChapterPrep = !!(plan && plan.schema === 'mnkb.chapter-prep.v1');
-      logEntry('INFO', 'importSelectedPlan.read', '已读取整理计划文件', {
-        fileName,
-        schema: plan && plan.schema ? String(plan.schema) : '',
-        requestId: plan && plan.requestId ? String(plan.requestId) : '',
-        studySetId
-      });
-      need(plan && (plan.schema === 'mnkb.scoped-plan.v1' || isChapterPrep), '当前菜单仅接收局部整理计划（mnkb.scoped-plan.v1）或章节预备计划（mnkb.chapter-prep.v1），完整快照计划暂不从菜单执行。');
-      if (isChapterPrep) need(typeof KnowledgeBaseChapterPrep !== 'undefined', '章节预备模块未加载。');
-      await MNUtil.delay(.01); scope(owner);
-      need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
-      const engine = isChapterPrep ? KnowledgeBaseChapterPrep : KnowledgeBaseScopedPlan;
-      const dialogTitle = isChapterPrep ? '章节预备建壳与 Pin 回填' : '局部整理计划';
-      const preview = engine.preview(owner, plan);
-      logEntry('INFO', 'importSelectedPlan.previewReady', '整理计划预检完成，等待确认', {
-        fileName,
-        schema: String(plan.schema),
-        requestId: plan.requestId ? String(plan.requestId) : '',
-        replayed: !!(preview && preview.replayed)
-      });
-      // The native alert owns its callback. Do not retain the alert or full
-      // preview on the owner: host cancellation may not invoke the tap block.
-      let executing = false;
-      UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(dialogTitle, engine.describe(preview), 0, '取消', ['执行'], function (_, index) {
-        if (executing) return;
-        if (importToken !== owner._mnkbScopedImportToken) {
-          if (Number(index) === 1) report(owner, '该预览已失效，请重新导入整理计划。', { fileName, stage: 'alertTapStale' });
-          return;
-        }
-        if (Number(index) !== 1) {
-          logEntry('INFO', 'importSelectedPlan.cancelled', '用户取消执行整理计划', { fileName, requestId: plan.requestId ? String(plan.requestId) : '' });
-          cancelPending(owner);
-          return;
-        }
-        executing = true;
-        Promise.resolve().then(() => engine.apply(owner, plan, preview)).then(receipt => {
-          if (!receipt || receipt.status !== 'complete') {
-            report(owner, receipt && receipt.error || '计划未完成，请检查回执。', { fileName, stage: 'applyIncomplete' });
-          } else if (receipt.index && receipt.index.status !== 'complete') {
-            if (isChapterPrep) {
-              logEntry('WARN', 'importSelectedPlan.indexWarning', '章节建壳与 Pin 推送已完成，局部搜索索引刷新有警告', {
-                fileName,
-                requestId: String(plan.requestId || ''),
-                indexError: receipt.index.error || ''
-              });
-            } else {
-              report(owner, receipt.index.error || '计划未完成，请检查回执。', { fileName, stage: 'indexIncomplete' });
-            }
-          } else {
-            logEntry('INFO', 'importSelectedPlan.applyDone', '整理计划执行完成', {
-              fileName,
-              schema: String(plan.schema),
-              requestId: plan.requestId ? String(plan.requestId) : '',
-              replayed: !!receipt.replayed
-            });
-
-          }
-        }).catch(error => report(owner, error, { fileName, stage: 'applyCatch' })).finally(() => {
-          if (importToken === owner._mnkbScopedImportToken) cancelPending(owner);
-        });
-      });
-      return preview;
+      return await executeLoadedPlan(owner, plan, fileName, importToken, studySetId, folder, options);
     } catch (error) { report(owner, error, { fileName, stage: 'previewOrReadCatch' }); }
   }
-  async function importPlan(owner) {
+  function openPlanFilePicker(owner, importToken, studySetId, folder, options) {
+    owner._mnkbFilePickerActive = true;
+    owner._mnkbFilePickerOpenedAt = Date.now();
+    const clearPicker = () => {
+      if (importToken === owner._mnkbScopedImportToken) {
+        owner._mnkbFilePickerActive = false;
+        owner._mnkbFilePickerOpenedAt = 0;
+      }
+    };
+    logEntry('INFO', 'importPlan.openPicker', '打开整理计划文件选择器', { studySetId });
+    // The host does not call its completion block when the picker is cancelled.
+    // Do not keep the menu task waiting; stale selection callbacks are fenced.
+    Promise.resolve(MNUtil.importFile('public.json')).then(path => {
+      clearPicker();
+      return importSelectedPlan(owner, path, importToken, studySetId, folder, options);
+    }).catch(error => {
+      clearPicker();
+      report(owner, error, { stage: 'filePickerCatch' });
+    });
+  }
+  async function importPlan(owner, options) {
     try {
       scope(owner); cancelPending(owner);
       const studySetId = String(MNUtil.currentNotebookId), folder = MNUtil.dbFolder, importToken = owner._mnkbScopedImportToken;
-      owner._mnkbFilePickerActive = true;
-      owner._mnkbFilePickerOpenedAt = Date.now();
-      const clearPicker = () => {
-        if (importToken === owner._mnkbScopedImportToken) {
-          owner._mnkbFilePickerActive = false;
-          owner._mnkbFilePickerOpenedAt = 0;
-        }
-      };
-      logEntry('INFO', 'importPlan.openPicker', '打开整理计划文件选择器', { studySetId });
-      // The host does not call its completion block when the picker is cancelled.
-      // Do not keep the menu task waiting; stale selection callbacks are fenced.
-      Promise.resolve(MNUtil.importFile('public.json')).then(path => {
-        clearPicker();
-        return importSelectedPlan(owner, path, importToken, studySetId, folder);
-      }).catch(error => {
-        clearPicker();
-        report(owner, error, { stage: 'filePickerCatch' });
-      });
+      openPlanFilePicker(owner, importToken, studySetId, folder, options);
     } catch (error) { report(owner, error, { stage: 'importPlanEntryCatch' }); }
   }
-  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, validateRequest, describe, describeCreation, resultPath, parseJSON };
+  async function importClipboardPlan(owner, options) {
+    try {
+      scope(owner); cancelPending(owner);
+      const studySetId = String(MNUtil.currentNotebookId), folder = MNUtil.dbFolder, importToken = owner._mnkbScopedImportToken;
+      const plan = parseLimitedJSONText(readClipboardText());
+      return await executeLoadedPlan(owner, plan, 'clipboard.json', importToken, studySetId, folder, options);
+    } catch (error) { report(owner, error, { fileName: 'clipboard.json', stage: 'importClipboardCatch' }); }
+  }
+  async function importResearchAtoms(owner, options = {}) {
+    try {
+      scope(owner); cancelPending(owner);
+      const studySetId = String(MNUtil.currentNotebookId), folder = MNUtil.dbFolder, importToken = owner._mnkbScopedImportToken;
+      const sourceMode = String(options.source || 'auto');
+      if (sourceMode === 'file') {
+        openPlanFilePicker(owner, importToken, studySetId, folder, options);
+        return null;
+      }
+      if (sourceMode === 'clipboard') {
+        const plan = parseLimitedJSONText(readClipboardText());
+        need(plan && plan.schema === 'mnkb.research-atoms.v1', '剪贴板中的 JSON 不是课题原子卡片包（mnkb.research-atoms.v1）。');
+        return await executeLoadedPlan(owner, plan, 'clipboard.json', importToken, studySetId, folder, options);
+      }
+      let clipboardPlan = null;
+      try {
+        const candidate = parseLimitedJSONText(readClipboardText());
+        if (candidate && candidate.schema === 'mnkb.research-atoms.v1' && Array.isArray(candidate.items)) {
+          clipboardPlan = candidate;
+        }
+      } catch (_) {}
+      if (!clipboardPlan) {
+        openPlanFilePicker(owner, importToken, studySetId, folder, options);
+        return null;
+      }
+      const choice = await selectActionIndex(
+        '导入课题原子卡片',
+        '检测到剪贴板中有课题原子卡片 JSON（共 ' + clipboardPlan.items.length + ' 张）：',
+        ['从剪贴板导入（' + clipboardPlan.items.length + ' 张）', '选择 JSON 文件…']
+      );
+      scope(owner);
+      need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
+      if (choice === 1) {
+        return await executeLoadedPlan(owner, clipboardPlan, 'clipboard.json', importToken, studySetId, folder, options);
+      }
+      if (choice === 2) {
+        openPlanFilePicker(owner, importToken, studySetId, folder, options);
+        return null;
+      }
+      cancelPending(owner);
+      return null;
+    } catch (error) { report(owner, error, { stage: 'importResearchAtomsCatch' }); }
+  }
+  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, validateRequest, describe, describeCreation, resultPath, parseJSON };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBasePlanEntry;

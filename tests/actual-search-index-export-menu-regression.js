@@ -24,7 +24,7 @@ function mergeCardsById(baseCards = [], extraCards = []) {
 function assertMenuStructure() {
   const quickMenu = extractPrototypeFunction('getQuickAccessMenuItems', 'getAutomationMenuItems');
   const maintenanceMenu = extractPrototypeFunction('openMaintenanceMenu', 'getSelectedNotes');
-  const mainIndexPosition = quickMenu.indexOf('索引主知识库');
+  const mainIndexPosition = quickMenu.indexOf('索引知识库');
   const literatureIndexPosition = quickMenu.indexOf('索引文献归类知识库');
 
   assert.ok(mainIndexPosition >= 0, 'the main index command must remain in quick access');

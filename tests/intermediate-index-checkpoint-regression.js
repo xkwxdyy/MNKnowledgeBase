@@ -70,9 +70,9 @@ assert.deepStrictEqual(checkpointStages, [
   'beforeFallbackBuild',
 ])
 
-assert(mainSource.includes("persistentCheckpointPath: MNUtil.dbFolder + '/data/intermediate-index-last.json'"))
+assert(mainSource.includes("MNUtil.writeJSON(databaseFolder + '/data/intermediate-index-last.json'"))
 assert(mainSource.includes("this.tableItem('📤 导出过程索引卡点 JSON', 'exportIntermediateIndexCheckpoint:')"))
-assert(mainSource.includes("'beforeLiteratureCheck'"))
+assert(mainSource.includes("checkpointSchema: 'mnknowledgebase.index-checkpoint.v1'"))
 assert(utilsSource.includes("onCheckpoint('beforeTemplateCheck')"))
 assert(utilsSource.includes('KnowledgeBaseUtils.writeTextFile(path, serialized)'))
 

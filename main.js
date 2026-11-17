@@ -11,6 +11,7 @@
 JSB.newAddon = function(mainPath){
   const knowledgeBaseRuntimeOwners = new Set()
   function disconnectKnowledgeBaseScene(owner) {
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') MNKnowledgeBaseCascadingMenu.dismiss(owner)
     if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(owner)
     if (owner._mnkbPinnerDeliveries) owner._mnkbPinnerDeliveries.clear()
     knowledgeBaseRuntimeOwners.delete(owner)
@@ -56,9 +57,11 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseMergeTransaction');
   JSB.require('KnowledgeBaseMergeHistory');
   JSB.require('utils');
+  JSB.require('KnowledgeBaseCascadingMenu');
   JSB.require('KnowledgeBaseOrganization');
   JSB.require('KnowledgeBaseOrganizationRuntime');
   JSB.require('KnowledgeBaseResearchCore');
+  JSB.require('KnowledgeBaseUnifiedIndex');
   JSB.require('KnowledgeBaseTitleRename');
   JSB.require('KnowledgeBasePlanCore');
   JSB.require('KnowledgeBasePlanDigest');
@@ -69,6 +72,7 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBasePlanEntry');
   JSB.require('KnowledgeBaseScopedPlan');
   JSB.require('KnowledgeBaseChapterPrep');
+  JSB.require('KnowledgeBaseResearchAtoms');
   KnowledgeBaseResearchCore.trace('addon.loaded')
   JSB.require('toolbarUsageExport');
   JSB.require('KnowledgeBaseCommentMove');
@@ -80,6 +84,7 @@ JSB.newAddon = function(mainPath){
     get readingAuto() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'readingAuto'); },
     get defaultKnowledgeBase() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'defaultKnowledgeBase'); },
     get supplementaryKnowledgeBase() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'supplementaryKnowledgeBase'); },
+    get researchProjects() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'researchProjects'); },
     get researchProcess() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'researchProcess'); },
     get historyArchive() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'historyArchive'); },
     get literaturePaperLibrary() { return KnowledgeBaseTemplate.getConfiguredReference('roots', 'literaturePaperLibrary'); },
@@ -254,6 +259,11 @@ JSB.newAddon = function(mainPath){
       try {
         await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.importPlan(self));
       } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'importOrganizationPlan'); MNUtil.showHUD(String(error.message || error)); }
+    },
+    importPlanFromClipboard: async function(button) {
+      try {
+        await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.importClipboardPlan(self));
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'importPlanFromClipboard'); MNUtil.showHUD(String(error.message || error)); }
     },
     /**
      * 窗口初始化方法 - 每当有新窗口打开时调用
@@ -1263,64 +1273,19 @@ JSB.newAddon = function(mainPath){
      */
     updateSearchIndex: async function() {
       try {
-        // 关闭菜单
-        if (self.popoverController) {
-          self.popoverController.dismissPopoverAnimated(true);
-        }
-
-        // 🆕 显示索引模式选择对话框
-        // UIAlertView.showWithTitleButtonsCallback(
-          
-        //   async (alert, buttonIndex) => {
-            
-        //   }
-        // );
-
-        let result = await MNUtil.userSelect(
-          "选择索引模式",
-          "",
-          ["🚀 轻量索引", "💪 全量索引（含同义词）"]
-        )
-
-        if (result === 0) return; // 取消
-
-        // 确定模式
-        const mode = result === 1 ? "light" : "full";
-        const modeText = mode === "light" ? "轻量" : "全量";
-
-        const rootNotes = self.getMainKnowledgeBaseIndexRoots(MNNote.getFocusNote())
-
-        if (rootNotes.length === 0) {
-          MNUtil.showHUD("知识库不存在！");
-          return;
-        }
-
-        // 显示开始提示
-        MNUtil.showHUD(`开始构建${modeText}索引，请稍候...`);
-
-        // 延迟执行以确保 UI 更新
-        await MNUtil.delay(0.1);
-
-        // 🆕 异步构建索引（传入 mode 参数）
-        const manifest = await KnowledgeBaseIndexer.buildSearchIndex(rootNotes, undefined, mode, {
-          shouldIndexNote(note, context) {
-            return self.shouldIndexMainKnowledgeBaseNote(note, context)
-          },
-        });
-
-        // 🆕 记录本次构建的模式
-        KnowledgeBaseConfig.recordLastIndexMode(mode);
-
-        // 检查结果
-        if (manifest && manifest.metadata && manifest.metadata.totalCards > 0) {
-          MNUtil.showHUD(`${modeText}索引构建成功！共 ${manifest.metadata.totalCards} 张卡片，${manifest.metadata.totalParts} 个分片`);
-        } else {
-          MNUtil.showHUD("没有找到可索引的卡片");
-        }
-
+        await MNKnowledgeBaseClass.prototype.updateUnifiedKnowledgeIndexInternal.call(self)
       } catch (error) {
-        MNUtil.showHUD("更新索引失败：" + error.message);
-        MNLog.error(error, "MNKnowledgeBase: updateSearchIndex");
+        KnowledgeBaseUtils.addErrorLog(error, 'updateSearchIndex')
+        MNUtil.showHUD('更新知识库索引失败：' + (error?.message || String(error)))
+      }
+    },
+
+    updateMainKnowledgeBaseIndex: async function() {
+      try {
+        await MNKnowledgeBaseClass.prototype.updateUnifiedKnowledgeIndexInternal.call(self, { sources: ['main'] })
+      } catch (error) {
+        KnowledgeBaseUtils.addErrorLog(error, 'updateMainKnowledgeBaseIndex')
+        MNUtil.showHUD('更新主知识库索引失败：' + (error?.message || String(error)))
       }
     },
 
@@ -1990,6 +1955,16 @@ JSB.newAddon = function(mainPath){
               })
               break;
             }
+            case 'importResearchAtoms': {
+              const targetNoteId = config.params.targetNoteId || config.params.noteId || config.params.id || ''
+              const source = config.params.source || 'auto'
+              const targetMode = config.params.targetMode || ''
+              await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(
+                self,
+                () => KnowledgeBasePlanEntry.importResearchAtoms(self, { targetNoteId, source, targetMode })
+              )
+              break;
+            }
             default:
               MNUtil.showHUD('不支持的操作：' + action)
               break;
@@ -2072,6 +2047,7 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.checkPopover = function(){
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') MNKnowledgeBaseCascadingMenu.dismiss(this)
     // 关闭菜单
     if (this.popoverController) {
       this.popoverController.dismissPopoverAnimated(true);
@@ -3330,10 +3306,11 @@ JSB.newAddon = function(mainPath){
       this.indentedTableItem('🔍 打开知识库搜索', 'openSearchWebView:'),
       this.indentedTableItem('🧭 问题研究工作台', 'openQuestionResearchWorkbench:'),
       this.menuSeparator(),
-      this.indentedTableItem('📥 导入章节预备 / 整理计划', 'importOrganizationPlan:'),
+      this.indentedTableItem('📥 导入预备 / 原子卡 / 整理计划', 'importOrganizationPlan:'),
+      this.indentedTableItem('📋 从剪贴板导入原子卡 / 预备 JSON', 'importPlanFromClipboard:'),
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
       this.menuSeparator(),
-      this.indentedTableItem('🔄 索引主知识库', 'updateSearchIndex:'),
+      this.indentedTableItem('🔄 索引知识库', 'updateSearchIndex:'),
       this.indentedTableItem('📚 索引文献归类知识库', 'updateLiteratureClassificationIndex:'),
       this.indentedTableItem('➕ 补充索引选中子脑图', 'supplementSelectedSubtreeIndex:'),
     ]
@@ -3361,7 +3338,15 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.openMainMenu = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenMainMenuItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 360, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
+  }
 
+  MNKnowledgeBaseClass.prototype._buildOpenMainMenuItems = function(button) {
     const commandTable = [
       this.menuGroupTitle('检索与工作流'),
       ...this.getQuickAccessMenuItems(),
@@ -3374,12 +3359,20 @@ JSB.newAddon = function(mainPath){
       this.indentedTableItem('🧠 OCR 与 AI 模型设置', 'openModelSettingsMenu:', button),
       this.indentedTableItem('🧰 索引维护与诊断工具', 'openMaintenanceMenu:', button),
     ]
-
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.openReadingSettingsMenuInternal = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenReadingSettingsMenuInternalItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 360, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
+  }
+
+  MNKnowledgeBaseClass.prototype._buildOpenReadingSettingsMenuInternalItems = function(button) {
     const mode = this.getSupportedExcerptOCRMode()
     const commandTable = [
       this.tableItem('✨ 摘录 OCR：Markdown 公式', 'setExcerptOCRMode:', 2, mode === 2),
@@ -3388,7 +3381,7 @@ JSB.newAddon = function(mainPath){
       this.menuSeparator(),
       this.tableItem('⚙️ 配置 Markdown OCR 模型', 'excerptOCRModelSettingForMode2:', button),
     ]
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 360, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.getOCRTaskModelMenuText = function(task) {
@@ -3410,7 +3403,15 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.openModelSettingsMenu = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenModelSettingsMenuItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 440, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 440, 0)
+  }
 
+  MNKnowledgeBaseClass.prototype._buildOpenModelSettingsMenuItems = function(button) {
     const source = (KnowledgeBaseConfig.config.mnaiModelOverrideSource || '').toString().trim()
     const model = (KnowledgeBaseConfig.config.mnaiModelOverrideModel || '').toString().trim()
     const overrideEnabled = !!KnowledgeBaseConfig.config.mnaiModelOverrideEnabled
@@ -3435,14 +3436,22 @@ JSB.newAddon = function(mainPath){
       this.tableItem('⚙️ 选择 AI Source', 'mnaiModelSourceSetting:', button),
       this.tableItem('⚙️ 选择 AI Model', 'mnaiModelNameSetting:', button),
     )
-
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 440, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.openMaintenanceMenu = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenMaintenanceMenuItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 340, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 340, 0)
+  }
 
+  MNKnowledgeBaseClass.prototype._buildOpenMaintenanceMenuItems = function(button) {
     const commandTable = [
+      this.tableItem('🔄 单独索引主知识库', 'updateMainKnowledgeBaseIndex:'),
       this.tableItem('📝 单独索引过程知识库', 'updateIntermediateKnowledgeIndex:'),
       this.tableItem('🗂️ 索引历史卡片存档', 'updateHistoryCardIndex:'),
       this.menuSeparator(),
@@ -3459,8 +3468,7 @@ JSB.newAddon = function(mainPath){
       this.tableItem('🛡️ 循环引用防护设置', 'openCircularProtectionMenu:', button),
       this.tableItem('🧪 高级调试选项', 'openIntermediateIndexDebugMenu:', button),
     ]
-
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 340, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.getSelectedNotes = function() {
@@ -3735,6 +3743,15 @@ JSB.newAddon = function(mainPath){
    */
   MNKnowledgeBaseClass.prototype.openCircularProtectionMenu = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenCircularProtectionMenuItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 320, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 320, 0)
+  }
+
+  MNKnowledgeBaseClass.prototype._buildOpenCircularProtectionMenuItems = function(button) {
     const status = KnowledgeBaseUtils.getDescendantNodesPatchStatus()
     const patchStatusText = status.patched ? '✅ 已应用' : (status.isNative ? '⚠️ 原生状态' : '❌ 未应用')
     const scanResultCount = this.circularScanResults ? this.circularScanResults.length : 0
@@ -3748,12 +3765,20 @@ JSB.newAddon = function(mainPath){
       this.tableItem('🔄 重新应用补丁', 'applyDescendantNodesPatch:'),
       this.tableItem('🔙 还原补丁', 'restoreDescendantNodesPatch:'),
     ]
-
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 320, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.openIntermediateIndexDebugMenu = function(button) {
     this.checkPopover()
+    const commandTable = this._buildOpenIntermediateIndexDebugMenuItems(button)
+    if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') {
+      const handle = MNKnowledgeBaseCascadingMenu.open(this, button, commandTable, 320, 0)
+      if (handle) { this.popoverController = handle; return }
+    }
+    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 320, 0)
+  }
+
+  MNKnowledgeBaseClass.prototype._buildOpenIntermediateIndexDebugMenuItems = function(button) {
     const debug = this.getIntermediateIndexDebugConfig()
     const skipCount = Array.isArray(debug.skipNoteIds) ? debug.skipNoteIds.length : 0
     const skipChildCount = Array.isArray(debug.skipChildNoteIds) ? debug.skipChildNoteIds.length : 0
@@ -3791,111 +3816,106 @@ JSB.newAddon = function(mainPath){
       this.tableItem('恢复正常索引设置', 'setIntermediateIndexDebugProfile:', 'normal'),
       this.tableItem('极简调试设置', 'setIntermediateIndexDebugProfile:', 'minimal'),
     ]
-
-    this.popoverController = MNUtil.getPopoverAndPresent(button, commandTable, 320, 0)
+    return commandTable
   }
 
   MNKnowledgeBaseClass.prototype.updateIntermediateKnowledgeIndexInternal = async function() {
-    const self = this
-    let intermediateRootIds = []
-    try {
-      // 关闭菜单
-      if (self.popoverController) {
-        self.popoverController.dismissPopoverAnimated(true);
-      }
+    return await this.updateUnifiedKnowledgeIndexInternal({ sources: ['intermediate'] })
+  }
 
-      // 【阶段一：自动化补丁系统】
-      // 双重检查：确保补丁已应用
-      const autoApplyPatch = KnowledgeBaseConfig.config.autoApplyCircularPatch !== false
-      if (autoApplyPatch) {
-        const status = KnowledgeBaseUtils.getDescendantNodesPatchStatus()
-        if (!status.patched || status.isNative) {
-          MNLog.warn({
-            message: "检测到补丁未应用，正在自动应用",
-            source: "updateIntermediateKnowledgeIndexInternal",
-            detail: { status }
-          })
-          const result = KnowledgeBaseUtils.applyDescendantNodesPatch(true)
-          if (!result.applied) {
-            MNLog.error({
-              message: "自动应用补丁失败，索引可能遇到循环引用问题",
-              source: "updateIntermediateKnowledgeIndexInternal",
-              detail: { result }
-            })
-          }
-        }
-      }
 
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', "=== 过程知识库索引构建开始 ===");
-
-      intermediateRootIds = this.getResearchProcessRootIds()
-
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', `配置的根卡片ID: ${intermediateRootIds.length} 个`);
-
-      // 验证根卡片
-      const rootNotes = [];
-      for (const rootId of intermediateRootIds) {
-        const note = resolveAvailableNote(rootId);
-        if (note) {
-          rootNotes.push(note);
-        }
-      }
-
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', `验证通过的根卡片: ${rootNotes.length} 个`);
-
-      if (rootNotes.length === 0) {
-        MNUtil.showHUD("过程知识库根卡片未配置或不存在！");
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', "❌ 所有根卡片验证失败");
-        return;
-      }
-
-      // 显示开始提示
-      MNUtil.showHUD('开始构建过程知识库索引，请稍候...');
-
-      // 延迟执行以确保 UI 更新
-      await MNUtil.delay(0.1);
-
-      const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig();
-      KnowledgeBaseConfig.config.intermediateIndexDebug = debug;
-      KnowledgeBaseConfig.save();
-
-      if (debug.useSelectedRoots) {
-        const selectedRoots = self.getSelectedNotes();
-        if (selectedRoots.length > 0) {
-          rootNotes.length = 0;
-          selectedRoots.forEach(note => rootNotes.push(note));
-          KnowledgeBaseUtils.emitRuntimeLog('INFO', `过程知识库索引使用选中根卡片: ${rootNotes.length} 个`);
-        } else {
-          MNUtil.showHUD('未选中卡片，使用默认根卡片');
-        }
-      }
-
-      // 异步构建索引
-      const manifest = await this.buildResearchProcessIndex(rootNotes, debug);
-
-      // 检查结果
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', `索引构建结果: totalCards=${manifest?.metadata?.totalCards || 0}, totalParts=${manifest?.metadata?.totalParts || 0}`);
-
-      if (manifest && manifest.metadata && manifest.metadata.totalCards > 0) {
-        MNUtil.showHUD(`过程知识库索引构建成功！共 ${manifest.metadata.totalCards} 张卡片，${manifest.metadata.totalParts} 个分片`);
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', "✅ 过程知识库索引构建成功");
-      } else {
-        MNUtil.showHUD("没有找到可索引的卡片");
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', "❌ 没有找到可索引的卡片");
-      }
-
-    } catch (error) {
-      MNUtil.showHUD("更新过程知识库索引失败：" + error.message);
-      MNLog.error({
-        message: "更新过程知识库索引失败",
-        error: error.message,
-        stack: error.stack,
-        detail: JSON.stringify({
-          intermediateRootIds: intermediateRootIds,
-          errorType: error.name || "UnknownError"
-        })
-      }, "MNKnowledgeBase.updateIntermediateKnowledgeIndex");
+  MNKnowledgeBaseClass.prototype.getUnifiedIndexDependencies = function() {
+    const owner = this
+    const databaseFolder = MNUtil.dbFolder
+    const assertCurrent = () => {
+      if (MNUtil.dbFolder !== databaseFolder) throw new Error('数据库已切换，索引已停止，请重新执行')
     }
+    const projectRoot = KnowledgeBaseTemplate.normalizeNoteIdForCompare(ROOT_NOTE_IDS.researchProjects)
+    const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
+    const registered = new Set(KnowledgeBaseResearchCore.getRuntime().indexProjectIds()
+      .map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value)))
+    return {
+      folder: databaseFolder + '/data',
+      assertCurrent,
+      read: path => { assertCurrent(); return MNUtil.readJSON(path) },
+      write: (path, data) => { assertCurrent(); return MNUtil.writeJSON(path, data) },
+      yield: async () => { await MNUtil.delay(0.001); assertCurrent() },
+      prepareMain: () => {
+        if (typeof SynonymManager !== 'undefined' && typeof SynonymManager.reloadLibrary === 'function') SynonymManager.reloadLibrary()
+      },
+      template: KnowledgeBaseTemplate,
+      skipIds: new Set((debug.skipNoteIds || []).map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value))),
+      skipChildIds: new Set((debug.skipChildNoteIds || []).map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value))),
+      main: KnowledgeBaseIndexer,
+      secondary: IntermediateKnowledgeIndexer,
+      checkpoint: (source, noteId, stage, detail) => {
+        if (source !== 'intermediate') return
+        try {
+          assertCurrent()
+          MNUtil.writeJSON(databaseFolder + '/data/intermediate-index-last.json', {
+            checkpointSchema: 'mnknowledgebase.index-checkpoint.v1', source: 'mnknowledgebase.research-process-index',
+            indexPrefix: 'intermediate-kb-index', indexType: source, noteId, stage,
+            timestamp: Date.now(), detail,
+          })
+        } catch (_) {}
+      },
+      shouldIndexMain: (note, context) => owner.shouldIndexMainKnowledgeBaseNote(note, context),
+      isLiterature: note => IntermediateKnowledgeIndexer.isLiteratureNote(note),
+      isProject: (note, context) => registered.has(KnowledgeBaseTemplate.normalizeNoteIdForCompare(note.noteId)) ||
+        (!!projectRoot && KnowledgeBaseTemplate.normalizeNoteIdForCompare(context.root.noteId) === projectRoot && context.depth <= 1),
+      relatedClassifications: note => KnowledgeBaseTemplate.extractNoteLinkUrlsFromField(note, '相关链接', { rawComments: true })
+        .map(url => {
+          const linked = resolveAvailableNote(url)
+          if (!linked) throw new Error('课题关联卡片无法读取：' + KnowledgeBaseTemplate.extractNoteIdFromLinkUrl(url))
+          return linked
+        }).filter(linked => KnowledgeBaseTemplate.isClassificationNote(linked)),
+      mergedNotes: (note, source) => (source !== 'main' && debug.skipMergedChildMap ? [] : IntermediateKnowledgeIndexer.getMergedChildMapInfo(note).noteIds).map(noteId => {
+        const linked = resolveAvailableNote(noteId)
+        if (!linked) throw new Error('合并子脑图卡片无法读取：' + noteId)
+        return linked
+      }),
+    }
+  }
+
+  MNKnowledgeBaseClass.prototype.updateUnifiedKnowledgeIndexInternal = async function(options = {}) {
+    if (this.popoverController) this.popoverController.dismissPopoverAnimated(true)
+    const sources = options.sources || ['main', 'intermediate', 'literature-classification']
+    let mode = KnowledgeBaseConfig.getSearchIndexMode()
+    if (sources.includes('main')) {
+      const choice = await MNUtil.userSelect('选择索引模式', '', ['🚀 轻量索引', '💪 全量索引（含同义词）'])
+      if (choice === 0) return { cancelled: true }
+      mode = choice === 1 ? 'light' : 'full'
+    }
+    const names = { main: '主知识库', intermediate: '课题与过程知识库', 'literature-classification': '文献知识库' }
+    const deps = this.getUnifiedIndexDependencies()
+    const tasks = sources.map(source => {
+      let rootIds, scopeError
+      try {
+        if (source === 'main' && !ROOT_NOTE_IDS.defaultKnowledgeBase) throw new Error('主知识库根卡片尚未配置，原有索引已保留')
+        rootIds = source === 'main'
+          ? [ROOT_NOTE_IDS.defaultKnowledgeBase, ROOT_NOTE_IDS.supplementaryKnowledgeBase].filter(Boolean)
+          : source === 'intermediate'
+            ? this.getResearchProcessRootIds().concat([ROOT_NOTE_IDS.researchProjects], KnowledgeBaseResearchCore.getRuntime().indexProjectIds()).filter(Boolean)
+            : this.getLiteratureClassificationRootIds()
+      } catch (error) { scopeError = error }
+      return { source, build: async () => {
+        if (scopeError) throw scopeError
+        deps.assertCurrent()
+        const rootNotes = KnowledgeBaseUnifiedIndex.roots(rootIds, resolveAvailableNote)
+        if (!rootNotes.length) throw new Error('索引范围尚未配置，原有索引已保留')
+        const manifest = await KnowledgeBaseUnifiedIndex.build(rootNotes, source, mode, deps)
+        if (source === 'main') KnowledgeBaseConfig.recordLastIndexMode(mode)
+        return manifest
+      } }
+    })
+    const results = await KnowledgeBaseUnifiedIndex.run(tasks)
+    this._webViewSearchDataCache = null
+    this._keywordSearchCardsCache = null
+    this._searchDataMutationRevision = (this._searchDataMutationRevision || 0) + 1
+    KnowledgeBaseUtils.emitRuntimeLog('INFO', { source: 'unifiedIndex', message: '知识库索引处理结束', detail: results })
+    const failures = results.filter(result => result.error)
+    if (failures.length) MNUtil.showHUD(failures.map(result => names[result.source] + '：' + result.error).join('\n'))
+    return { success: failures.length === 0, results }
   }
 
   MNKnowledgeBaseClass.prototype.getResearchProcessRootIds = function() {
@@ -4326,46 +4346,10 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.buildResearchProcessIndex = async function(rootNotes, debug = {}) {
-    return await IntermediateKnowledgeIndexer.buildSearchIndex(rootNotes, {
-      safeTraversal: debug.safeTraversal !== false,
-      showNoteIdInHUD: !!debug.showNoteIdInHUD,
-      skipRenewLinks: true,
-      skipTemplatedBuild: false,
-      skipLiteratureCheck: false,
-      skipTemplateCheck: false,
-      skipMergedChildMap: !!debug.skipMergedChildMap,
-      titleOnly: false,
-      skipNoteIds: Array.isArray(debug.skipNoteIds) ? debug.skipNoteIds : [],
-      skipChildNoteIds: Array.isArray(debug.skipChildNoteIds) ? debug.skipChildNoteIds : [],
-      slowThresholdMs: Number(debug.slowThresholdMs) || 1000,
-      checkpointInterval: Number(debug.checkpointInterval) || 0,
-      checkpointStages: !!debug.checkpointStages,
-      checkpointPath: MNUtil.dbFolder + '/data/intermediate-index-last.json',
-      persistentCheckpointPath: MNUtil.dbFolder + '/data/intermediate-index-last.json',
-      checkpointSource: 'mnknowledgebase.research-process-index',
-      checkpointRootIds: rootNotes
-        .map(note => note && note.noteId ? String(note.noteId) : '')
-        .filter(noteId => noteId.length > 0),
-      persistentCheckpointInterval: 1,
-      persistentCheckpointStages: [
-        'collect.beforeNoteObject',
-        'collect.noteObjectMissing',
-        'collect.beforeMergedChildMap',
-        'collect.beforeParseMergedChildMap',
-        'collect.mergedChildMapError',
-        'collect.beforeChildNotes',
-        'collect.childNotesError',
-        'beforeLiteratureCheck',
-        'beforeContentCheck',
-        'beforeRenewLinks',
-        'beforeTemplateCheck',
-        'beforeTemplatedBuild',
-        'beforeFallbackBuild',
-        'completed',
-        'failed',
-      ],
-    })
+    return await KnowledgeBaseUnifiedIndex.build(rootNotes, 'intermediate', debug.mode || 'light', this.getUnifiedIndexDependencies())
   }
+
+
 
   MNKnowledgeBaseClass.prototype.buildHistoryCardIndex = async function(rootNotes, debug = {}) {
     return await IntermediateKnowledgeIndexer.buildSearchIndex(rootNotes, {
@@ -4403,34 +4387,10 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.buildLiteratureClassificationIndex = async function(rootNotes, debug = {}) {
-    const entryPlans = debug && debug.entryPlans instanceof Map ? debug.entryPlans : new Map()
-    return await IntermediateKnowledgeIndexer.buildSearchIndex(rootNotes, {
-      indexPrefix: 'literature-classification-kb-index',
-      indexType: 'literature-classification',
-      displayName: '文献归类知识库',
-      safeTraversal: true,
-      showNoteIdInHUD: !!debug.showNoteIdInHUD,
-      skipRenewLinks: true,
-      skipTemplatedBuild: false,
-      skipTemplateCheck: false,
-      skipMergedChildMap: !!debug.skipMergedChildMap,
-      titleOnly: false,
-      skipNoteTypes: [],
-      skipLiteratureCheck: true,
-      progressNotification: false,
-      entryPlanResolver: (note) => entryPlans.get(String(note?.noteId || '').trim()) || null,
-      shouldIndexResolver: (note, context, fallback) => {
-        const plan = context?.entryPlan || entryPlans.get(String(note?.noteId || '').trim())
-        return plan ? plan.shouldIndex === true : false
-      },
-      skipNoteIds: Array.isArray(debug.skipNoteIds) ? debug.skipNoteIds : [],
-      skipChildNoteIds: Array.isArray(debug.skipChildNoteIds) ? debug.skipChildNoteIds : [],
-      slowThresholdMs: Number(debug.slowThresholdMs) || 1000,
-      checkpointInterval: Number(debug.checkpointInterval) || 0,
-      checkpointStages: !!debug.checkpointStages,
-      checkpointPath: MNUtil.dbFolder + '/data/literature-classification-index-last.json',
-    })
+    return await KnowledgeBaseUnifiedIndex.build(rootNotes, 'literature-classification', debug.mode || 'light', this.getUnifiedIndexDependencies())
   }
+
+
 
   MNKnowledgeBaseClass.prototype.updateHistoryCardIndexInternal = async function() {
     const self = this
@@ -4487,96 +4447,17 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.updateLiteratureClassificationIndexInternal = async function() {
-    const self = this
-    let rootIds = []
-    try {
-      if (self.popoverController) {
-        self.popoverController.dismissPopoverAnimated(true)
-      }
-
-      rootIds = this.getLiteratureClassificationRootIds()
-      const libraryRootNotes = []
-      for (const rootId of rootIds) {
-        const note = resolveAvailableNote(rootId)
-        if (note) {
-          libraryRootNotes.push(note)
-        }
-      }
-
-      if (libraryRootNotes.length === 0) {
-        MNUtil.showHUD('论文库/书籍库根卡片未配置或不存在')
-        MNLog.warn({
-          message: '文献归类索引根卡片未找到',
-          source: 'MNKnowledgeBase.updateLiteratureClassificationIndexInternal',
-          detail: { rootIds },
-        })
-        return
-      }
-
-      MNUtil.showHUD('开始扫描论文库/书籍库归类卡片...')
-      await MNUtil.delay(0.1)
-
-      const collected = this.collectLiteratureReadingIndexPlan(libraryRootNotes)
-      const indexRoots = collected.rootNotes || []
-      const stats = collected.stats || {}
-      if (indexRoots.length === 0) {
-        MNUtil.showHUD(`未找到可索引的文献归类子卡片，将清空旧索引：文献 ${stats.literatureCount || 0}，阅读归类 ${stats.readingClassificationCount || 0}`)
-      }
-
-      const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
-      KnowledgeBaseConfig.config.intermediateIndexDebug = debug
-      KnowledgeBaseConfig.save()
-
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-        message: '开始构建文献归类知识库索引',
-        source: 'MNKnowledgeBase.updateLiteratureClassificationIndexInternal',
-        detail: {
-          rootIds,
-          stats,
-          indexRootSample: indexRoots.slice(0, 10).map(note => ({
-            noteId: note?.noteId || '',
-            noteTitle: note?.noteTitle || note?.title || '',
-          })),
-        },
-      })
-
-      debug.entryPlans = collected.entryPlans
-      const manifest = await this.buildLiteratureClassificationIndex(indexRoots, debug)
-
-      if (manifest && manifest.metadata && manifest.metadata.totalCards > 0) {
-        MNUtil.showHUD(`文献归类知识库索引构建成功！共 ${manifest.metadata.totalCards} 张卡片，${manifest.metadata.totalParts} 个分片`)
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', '✅ 文献归类知识库索引构建成功')
-      } else {
-        MNUtil.showHUD('没有找到可索引的文献归类子卡片')
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', '❌ 没有找到可索引的文献归类子卡片')
-      }
-    } catch (error) {
-      MNUtil.showHUD('更新文献归类知识库索引失败：' + (error?.message || String(error)))
-      MNLog.error({
-        message: '更新文献归类知识库索引失败',
-        source: 'MNKnowledgeBase.updateLiteratureClassificationIndexInternal',
-        detail: {
-          rootIds,
-          errorMessage: error?.message || String(error),
-          errorStack: error?.stack || '',
-        },
-      })
-    }
+    return await this.updateUnifiedKnowledgeIndexInternal({ sources: ['literature-classification'] })
   }
+
+
 
   MNKnowledgeBaseClass.prototype.rebuildResearchProcessIndex = async function() {
-    const rootNotes = this.getResearchProcessRootNotes()
-    if (rootNotes.length === 0) {
-      MNLog.warn({
-        message: '过程知识库根卡片未找到，跳过过程索引',
-        source: 'MNKnowledgeBase.rebuildResearchProcessIndex',
-        detail: { rootIds: this.getResearchProcessRootIds() },
-      })
-      return null
-    }
-    const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
-    return await this.buildResearchProcessIndex(rootNotes, debug)
+    const result = await this.updateUnifiedKnowledgeIndexInternal({ sources: ['intermediate'] })
+    const built = result.results && result.results.find(item => item.source === 'intermediate')
+    return built && built.manifest || null
   }
+
 
   MNKnowledgeBaseClass.prototype.diagnoseIntermediateIndex = async function() {
     this.checkPopover()
@@ -8331,7 +8212,7 @@ JSB.newAddon = function(mainPath){
   MNKnowledgeBaseClass.prototype.buildActualSearchIndexExportData = function() {
     const mainData = this.loadMainKnowledgeBaseCards()
     if (!mainData || !Array.isArray(mainData.cards)) {
-      throw new Error('未找到主知识库索引，请先执行“索引主知识库”')
+      throw new Error('未找到主知识库索引，请先执行“索引知识库”')
     }
 
     const sources = [
@@ -8649,10 +8530,13 @@ JSB.newAddon = function(mainPath){
     const indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
     const indexedNoteId = indexedNote && indexedNote.noteId ? String(indexedNote.noteId) : rawId
     const staleIds = indexedNoteId === rawId ? [] : [rawId]
-    const previousUsageScore = this.normalizeSearchUsageScore(
-      (this._webViewSearchDataCache?.fullIndexData?.cards || [])
-        .find(card => String(card?.id || '').trim() === indexedNoteId)?.usageScore,
-    )
+    let previousIndexedCard = (this._webViewSearchDataCache?.fullIndexData?.cards || [])
+      .find(card => String(card?.id || '').trim() === indexedNoteId)
+    if (!previousIndexedCard && ['intermediate', 'literature-classification'].includes(sourceSpec.source)) {
+      const loader = sourceSpec.source === 'intermediate' ? this.loadIntermediateKnowledgeBaseCards : this.loadLiteratureClassificationKnowledgeBaseCards
+      if (typeof loader === 'function') previousIndexedCard = loader.call(this).find(card => String(card?.id || '').trim() === indexedNoteId)
+    }
+    const previousUsageScore = this.normalizeSearchUsageScore(previousIndexedCard?.usageScore)
     let incrementalResult
     if (sourceSpec.source === 'main') {
       incrementalResult = KnowledgeBaseIndexer.upsertIncrementalIndexEntry(indexedNote, mode, {
@@ -8668,7 +8552,14 @@ JSB.newAddon = function(mainPath){
         mode: 'light',
         showErrorHUD: false,
         usageScore: previousUsageScore,
-        buildOptions: { skipRenewLinks: options.allowCardMutation !== true },
+        buildOptions: {
+          skipRenewLinks: options.allowCardMutation !== true,
+          includeAllText: sourceSpec.source === 'intermediate' || sourceSpec.source === 'literature-classification',
+          containerType: previousIndexedCard?.indexingContext?.containerType || (previousIndexedCard?.type === '课题'
+            ? '课题' : IntermediateKnowledgeIndexer.isLiteratureNote(indexedNote) ? '文献' : ''),
+          forcedType: previousIndexedCard?.indexingContext?.forcedType || (previousIndexedCard?.intermediate === true ? previousIndexedCard.type : ''),
+          forcedIntermediate: previousIndexedCard?.indexingContext?.forcedIntermediate === true || previousIndexedCard?.intermediate === true,
+        },
       })
     } else {
       incrementalResult = {

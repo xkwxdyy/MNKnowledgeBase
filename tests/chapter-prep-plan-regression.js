@@ -26,7 +26,7 @@ function createHarness(options = {}) {
       colorIndex,
       parentNote: null,
       childNotes: [],
-      comments: [],
+      comments: id.startsWith('NEW_') ? [] : (Object.values(TYPES).find(type => type.colorIndex === colorIndex) || TYPES['归类']).fields.map(text => ({ type: 'HtmlNote', text })),
       appendHtmlComment() { throw Error('JSON import must use configured templates, never appendHtmlComment'); },
       appendTextComment(text) { this.comments.push({ type: 'TextNote', text }); }
     };
@@ -91,6 +91,7 @@ function createHarness(options = {}) {
       getEmptyCardTemplateSpec(role) { return { templateId: 'TEMPLATE_' + role, fields: TYPES[role].fields.map(name => ({ name, signature: '<div class="configured-template">' + name + '</div>' })) }; },
       makeCard(n, review, everyTime, options) {
         assert.equal(this.getQuickReadingMakeCardPolicy().mode, 'normal');
+        assert.equal(everyTime, false, 'Chapter prep must disable repeated review independently of the scene');
         assert.equal(review, false); assert.equal(options.undoGrouping, false); assert.equal(options.requireSynchronous, true); assert.equal(options.deferFinalIndexSync, true);
         calls.push(['makeCard', n.noteId, options.noteType]);
         n.comments.push(...TYPES[options.noteType].fields.map(text => ({ type: 'HtmlNote', text, html: '<div class="configured-template">' + text + '</div>' })));
@@ -99,6 +100,20 @@ function createHarness(options = {}) {
       },
       normalizeTitleSpaces: s => String(s || '').replace(/\s+/g, ' ').trim(),
       getNoteType: n => detectType(n),
+      hasHtmlCommentSafe: n => n.comments.some(c => c.type === 'HtmlNote'),
+      findFieldObjectByNormalizedName: (n, field) => n.comments.find(c => c.type === 'HtmlNote' && c.text === field),
+      parseNoteTitle: n => ({ type: (String(n.noteTitle).match(/相关(定义|命题|例子|反例|思想方法|问题)$/) || [])[1] }),
+      assertSynchronousMakeAvailable() {},
+      checkExcerptShellLocation() {},
+      getDefaultFieldForType: role => TYPES[role].fields[0],
+      autoGetNewContentToMoveIndexArr: n => n.comments.map((c, i) => c.type === 'TextNote' ? i : -1).filter(i => i >= 0),
+      getSafeCommentType: c => c.type,
+      mergeTemplate(n, role) {
+        calls.push(['mergeInPlace', n.noteId, role]);
+        n.comments.push(...TYPES[role].fields.map(text => ({ type: 'HtmlNote', text })));
+      },
+      changeNoteColor(n, role) { n.colorIndex = TYPES[role].colorIndex; },
+      moveCommentsArrToField(n, indices, field) { calls.push(['moveContent', n.noteId, Array.from(indices), field]); },
       getSafeComments: n => Array.isArray(n && n.comments) ? n.comments : [],
       linkParentNote(n, _force, _acc, role) { calls.push(['linkParentNote', n.noteId, role]); },
       upsertNoteNativeLinkInField(ownerNote, linkedNote, fieldName) { calls.push(['upsertLink', ownerNote.noteId, linkedNote.noteId, fieldName]); return { updated: true, added: true }; }
@@ -278,6 +293,81 @@ function createHarness(options = {}) {
 
 (async () => {
   let checks = 0;
+
+  // Existing shell parents must be cardified before their new classification
+  // writes its reverse relation. A definition under a proposition stays in place.
+  for (const placement of ['matching', 'proposition', 'wrong-subtype', 'unknown', 'root']) {
+    const h = createHarness();
+    const outer = h.makeNode('OUTER', placement === 'matching' ? '“旧定义”相关定义'
+      : placement === 'wrong-subtype' ? '“命题”相关命题'
+      : placement === 'unknown' ? '普通笔记' : '【命题 >> 原有命题】正文', 3);
+    const old = h.makeNode('OLD_DEF', '【定义 >> 原有上下文】; 待补齐的定义', 2);
+    if (placement !== 'root') outer.addChild(old);
+    const original = { type: 'TextNote', text: '原正文及链接 marginnote4app://note/EXISTING' };
+    old.comments = [original]; old.inReview = placement === 'proposition';
+    const initialReview = old.inReview;
+    h.plan.scopedCleanups = [];
+    h.plan.newClassifications[0].parentId = old.noteId;
+    delete h.plan.newClassifications[0].expectedParentTitle;
+    h.plan.newLeafShells = [];
+    h.plan.pinPlan.items = [{ itemId: 'p1', type: 'card', cardRef: '$slot:cls_props' }];
+    const template = h.ctx.KnowledgeBaseTemplate;
+    const make = template.makeCard;
+    template.makeCard = function(n, ...args) {
+      if (n === old) assert.equal(placement, 'matching', 'Unmatched parents must use in-place cardification');
+      if (args[2].noteType === '归类') {
+        assert(template.findFieldObjectByNormalizedName(n.parentNote, '相关链接'), 'Prepare the old parent before creating the classification');
+      }
+      return make.call(this, n, ...args);
+    };
+    h.calls.length = 0;
+    const preview = h.api.preview(h.owner, h.plan);
+    assert.equal(h.calls.length, 0, 'Preview remains read-only');
+    assert(preview.templateSpecs['定义'], 'Include the old parent template in preflight even when only classification slots are created');
+    const receipt = await h.api.apply(h.owner, h.plan, preview);
+    assert.equal(receipt.status, 'complete');
+    assert.equal(old.parentNote, placement === 'root' ? null : outer);
+    assert.equal(old.comments.includes(original), true);
+    assert.equal(old.inReview, initialReview, 'Keep existing review enrollment');
+    assert.equal(h.calls.filter(c => c[0] === 'makeCard' && c[1] === old.noteId).length, placement === 'matching' ? 1 : 0);
+    assert.equal(h.calls.filter(c => c[0] === 'mergeInPlace' && c[1] === old.noteId).length, placement === 'matching' ? 0 : 1);
+    assert(h.calls.some(c => c[0] === 'index' && c[1] === old.noteId), 'Refresh repaired parent in the final import index stage');
+    const nativeCalls = h.calls.filter(c => ['makeCard', 'mergeInPlace', 'create'].includes(c[0])).length;
+    await h.api.apply(h.owner, h.plan, preview);
+    assert.equal(h.calls.filter(c => ['makeCard', 'mergeInPlace', 'create'].includes(c[0])).length, nativeCalls, 'Completed replay must not cardify again');
+    checks++;
+  }
+
+  for (const fault of ['missing-parent-template', 'changed-parent-template']) {
+    const h = createHarness(), old = h.makeNode('OLD_DEF', '旧定义原文', 2);
+    old.comments = [];
+    h.plan.scopedCleanups = [{ op: 'rename', noteId: old.noteId, newTitle: '【定义 >> 预定上下文】; 旧定义' }];
+    h.plan.newClassifications[0].parentId = old.noteId;
+    delete h.plan.newClassifications[0].expectedParentTitle;
+    h.plan.newLeafShells = [];
+    h.plan.pinPlan.items = [{ itemId: 'p1', type: 'card', cardRef: '$slot:cls_props' }];
+    const template = h.ctx.KnowledgeBaseTemplate, getSpec = template.getEmptyCardTemplateSpec;
+    const failSpec = function(role) {
+      if (role === '定义') {
+        if (fault === 'missing-parent-template') throw Error('missing-definition-template');
+        return { ...getSpec(role), templateId: 'DIFFERENT_TEMPLATE' };
+      }
+      return getSpec(role);
+    };
+    h.calls.length = 0;
+    if (fault === 'missing-parent-template') {
+      template.getEmptyCardTemplateSpec = failSpec;
+      assert.throws(() => h.api.preview(h.owner, h.plan), /missing-definition-template/);
+    } else {
+      const preview = h.api.preview(h.owner, h.plan);
+      assert(preview.templateSpecs['定义'], 'Use the planned rename to determine the parent template');
+      template.getEmptyCardTemplateSpec = failSpec;
+      await assert.rejects(h.api.apply(h.owner, h.plan, preview), /template-changed-after-preview:定义/);
+    }
+    assert.equal(old.noteTitle, '旧定义原文');
+    assert(!h.calls.some(c => ['undoGroup', 'create', 'makeCard', 'mergeInPlace'].includes(c[0])), 'Reject missing/changed parent templates before any native changes');
+    checks++;
+  }
 
   // 1. Preview + Apply + Idempotent Reuse + Legacy Move + Pin Backfill + Broadcast
   {
@@ -829,7 +919,107 @@ function createHarness(options = {}) {
     checks++;
   }
 
-  // 8. Static invariant: no full-notebook snapshot or forbidden calls
+  // 8. Pinless post-proof graduation plan: move subtree from “所需知识” into main, sync 所属/包含, promote intermediate -> main index, and remove empty “所需知识” container
+  {
+    const h = createHarness();
+    const removedIndices = [];
+    h.owner.removeSearchCardIndex = async (id, opts) => {
+      removedIndices.push([id, opts.indexSource]);
+      return { success: true };
+    };
+    h.ctx.KnowledgeBasePlanRuntime.sourceMembership = () => new Map([
+      ['ATOM_SUB_CLS', ['intermediate']],
+      ['ATOM_LEAF_1', ['intermediate']]
+    ]);
+    let cleanedContainCalls = 0;
+    h.ctx.KnowledgeBaseTemplate.cleanupClassificationContainLink = (cls, child) => {
+      cleanedContainCalls++;
+      h.calls.push(['cleanupContain', cls.noteId, child.noteId]);
+    };
+
+    const hostProp = h.makeNode('HOST_SW_PROP', '【命题 >> 有限维复 Hilbert 空间 H】有限维 Schur-Weyl 定理', 3);
+    const reqContainer = h.makeNode('REQ_TEMP_CLS', '“所需知识”相关命题', 12);
+    const atomSubCls = h.makeNode('ATOM_SUB_CLS', '“复 Hilbert 空间 H 的 m 重张量积 H⊗ᵐ 上的加性集体算子和 dΓₘ(B) 的基本性质”相关命题', 12);
+    const atomLeaf = h.makeNode('ATOM_LEAF_1', '【命题 >> 复 Hilbert 空间 H 的 m 重张量积 H⊗ᵐ 上的加性集体算子和 dΓₘ(B) 的基本性质】exp(dΓₘ(B))=(exp(B))⊗ᵐ', 3);
+    h.nodes.get('ROOT_CLS').addChild(hostProp);
+    hostProp.addChild(reqContainer);
+    hostProp.appendTextComment('marginnote4app://note/REQ_TEMP_CLS');
+    const retainedComment = '证明说明仍需保留 marginnote4app://note/REQ_TEMP_CLS 及其结论';
+    hostProp.appendTextComment(retainedComment);
+    hostProp.appendTextComment('marginnote4app://note/REQ_TEMP_CLS_OTHER');
+    hostProp.removeCommentByIndex = idx => { hostProp.comments.splice(idx, 1); };
+    reqContainer.addChild(atomSubCls);
+    atomSubCls.addChild(atomLeaf);
+    h.calls.length = 0;
+
+    const gradPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'sw-graduate-001',
+      meta: { title: '有限维 Schur–Weyl 所需知识归位主库' },
+      indexSources: ['main'],
+      newClassifications: [
+        {
+          slotId: '$slot:main_tensor_mother',
+          parentId: 'ROOT_CLS',
+          title: '“复 Hilbert 空间 H 的 m 重张量积 H⊗ᵐ”相关命题',
+          classificationSubtype: '命题'
+        }
+      ],
+      newLeafShells: [],
+      scopedCleanups: [
+        {
+          op: 'move',
+          noteId: 'ATOM_SUB_CLS',
+          expectedParentId: 'REQ_TEMP_CLS',
+          targetParentId: '$slot:main_tensor_mother'
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'REQ_TEMP_CLS',
+          expectedParentId: 'HOST_SW_PROP'
+        }
+      ]
+    };
+
+    const p = h.api.preview(h.owner, gradPlan);
+    assert.equal(p.stats.hasPinPlan, false);
+    assert.match(h.api.describe(p), /局部卡片整理与归位/);
+    const receipt = await h.api.apply(h.owner, gradPlan, p);
+    assert.equal(receipt.status, 'complete');
+    assert.equal(h.broadcasts.length, 0, 'Pinless graduation plan must not broadcast to MNPinner');
+    assert.equal(h.getClipboard(), '', 'Pinless graduation plan must not overwrite clipboard');
+    assert.equal(atomSubCls.parentNote.noteId, receipt.slotMap['$slot:main_tensor_mother']);
+    assert.equal(reqContainer.parentNote, null, 'Emptied “所需知识” container detached cleanly');
+    assert.equal(hostProp.childNotes.length, 0);
+    assert.ok(!hostProp.comments.some(c => c.text === 'marginnote4app://note/REQ_TEMP_CLS'), 'Standalone stale container link removed');
+    assert.ok(hostProp.comments.some(c => c.text === retainedComment), 'Mixed user commentary containing the container URL must survive');
+    assert.ok(hostProp.comments.some(c => c.text === 'marginnote4app://note/REQ_TEMP_CLS_OTHER'), 'A note ID with the same prefix must survive');
+    assert.ok(!h.calls.some(c => c[0] === 'hud'), 'Successful pinless organization must remain silent');
+    assert.ok(cleanedContainCalls >= 1, 'Old parent classification contain link cleaned up');
+    assert.ok(h.calls.some(c => c[0] === 'linkParentNote' && c[1] === 'ATOM_SUB_CLS'), 'Moved subtree relinked to new main parent');
+    assert.ok(h.calls.some(c => c[0] === 'index' && c[1] === 'ATOM_LEAF_1' && c[2] === 'main'), 'Descendant leaf inside moved subtree promoted to main index');
+    assert.ok(removedIndices.some(r => r[0] === 'ATOM_LEAF_1' && r[1] === 'intermediate'), 'Graduated leaf retired from intermediate index');
+
+    // Guard: refuse remove_empty_container if a child was NOT moved out
+    const hNotEmpty = createHarness();
+    const p2 = hNotEmpty.makeNode('P2', '【命题 >> X】主命题', 3);
+    const req2 = hNotEmpty.makeNode('REQ2', '“所需知识”相关命题', 12);
+    const remChild = hNotEmpty.makeNode('STILL_HERE', '【命题 >> X】未迁出子卡', 3);
+    hNotEmpty.nodes.get('ROOT_CLS').addChild(p2);
+    p2.addChild(req2);
+    req2.addChild(remChild);
+    assert.throws(() => hNotEmpty.api.preview(hNotEmpty.owner, {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'bad-remove-nonempty',
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      scopedCleanups: [{ op: 'remove_empty_container', noteId: 'REQ2' }]
+    }), /chapter-prep-container-not-empty/);
+    checks++;
+  }
+
+  // 9. Static invariant: no full-notebook snapshot or forbidden calls
   assert.ok(!/currentNotebook\b|NativeReferences|savedb\(|exportNotebook/.test(source.replace(/^\/\*[^]*?\*\//, '')));
   console.log('Chapter prep plans: ' + checks + ' scenarios passed (PDF-excerpt parent support, Native Undo reconciliation, file-picker lifecycle, MNLog diagnostics, Pin backfill & AddonBroadcast).');
 })().catch(err => {

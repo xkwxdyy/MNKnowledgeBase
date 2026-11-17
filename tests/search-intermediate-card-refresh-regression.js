@@ -66,6 +66,7 @@ const context = {
     },
   },
   IntermediateKnowledgeIndexer: {
+    isLiteratureNote() { return false; },
     upsertIncrementalIndexEntry(note, options) {
       intermediateCalls.push({ note, options });
       return {

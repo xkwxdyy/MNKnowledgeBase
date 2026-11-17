@@ -3213,7 +3213,7 @@ class KnowledgeBaseTemplate {
     if (note && (force || this.isIntermediateKnowledge(note))) this.pendingIntermediateCompletionIds.add(String(note.noteId));
   }
 
-  static isIntermediateKnowledge(note) {
+  static isIntermediateKnowledge(note, ancestorBoundary = null) {
     if (!note || this.isRequiredPropositionsClassification(note)) return false;
     if (this.pendingIntermediateCompletionIds.has(String(note.noteId))) return true;
     if (this.ifTemplateMerged(note)) return false;
@@ -3221,6 +3221,8 @@ class KnowledgeBaseTemplate {
     let parent = note.parentNote;
     while (parent && !seen.has(String(parent.noteId))) {
       if (this.isRequiredPropositionsClassification(parent)) return true;
+      // Proof steps belong to the selected proposition; its outer grouping is not a source branch.
+      if (ancestorBoundary && String(parent.noteId) === String(ancestorBoundary.noteId)) break;
       seen.add(String(parent.noteId)); parent = parent.parentNote;
     }
     return false;
@@ -7979,7 +7981,7 @@ class KnowledgeBaseTemplate {
 
   // Legacy cards already contain HTML fields; mergeTemplate's any-HTML guard is
   // deliberately unchanged for ordinary cards. Fill only missing template headers.
-  static ensureLegacyCardTemplate(note, noteType) {
+  static ensureLegacyCardTemplate(note, noteType, options = {}) {
     const type = this.types[noteType];
     if (!type) throw new Error("无法确定旧卡片类型，未执行制卡");
     const configuredTemplate = this.requireMakeCardTemplate(type.templateNoteId, noteType);
@@ -7996,7 +7998,10 @@ class KnowledgeBaseTemplate {
       copy.removeCommentsByIndexArr(Array.from({ length: copy.comments.length }, (_, i) => i)
         .filter(i => !retained.includes(i)).reverse());
       copy.title = "";
-      copy.mergeInto(note);
+      // Import parent repair must retain native identity and existing links;
+      // semantic mergeInto also rewrites links and inherits review enrollment.
+      if (options.preserveLinks === true) note.merge(copy.note);
+      else copy.mergeInto(note);
     }
     const application = this.previewOldTemplateCard(note).blocks.find(block => block.field === "应用");
     if (application && typeof note.moveCommentsByIndexArr === "function") {
@@ -28878,7 +28883,10 @@ class IntermediateKnowledgeIndexer {
     let indexStage = 'prepare';
     try {
       // A picture without text is not searchable until OCR supplies a title.
-      if (note && note.noteId && !String(note.title || '').trim() && !this.hasTextComment(note)) {
+      const extendedContent = options.buildOptions && options.buildOptions.includeAllText && typeof KnowledgeBaseUnifiedIndex !== 'undefined'
+        ? String(note?.noteTitle || '').trim() || KnowledgeBaseUnifiedIndex.cardText(note, { template: KnowledgeBaseTemplate, main: KnowledgeBaseIndexer })
+        : '';
+      if (note && note.noteId && !String(note.title || '').trim() && !this.hasTextComment(note) && !extendedContent) {
         KnowledgeBaseTemplate._finishMakeCardPerf(perf, { status: 'skipped', reason: 'empty-content' });
         return { success: false, skipped: true, reason: 'empty-content', removedCount: 0, removedIds: [], mode: options.mode || 'light', indexPrefix: options.indexPrefix || 'intermediate-kb-index' };
       }
@@ -28940,10 +28948,15 @@ class IntermediateKnowledgeIndexer {
       if (!Array.isArray(buildDiagnostic.reasons)) buildDiagnostic.reasons = [];
       delete buildDiagnostic.reason;
       indexStage = 'build';
-      const entry = this.buildIndexEntry(note, resolvedMode, Object.assign({}, options.buildOptions || {}, {
+      const buildOptions = Object.assign({}, options.buildOptions || {}, {
         usageScore: previousUsageScore,
         diagnostic: buildDiagnostic,
-      }));
+      });
+      const entry = buildOptions.includeAllText && typeof KnowledgeBaseUnifiedIndex !== 'undefined'
+        ? KnowledgeBaseUnifiedIndex.buildEntry({ note, options: buildOptions }, 'intermediate', resolvedMode, {
+          template: KnowledgeBaseTemplate, main: KnowledgeBaseIndexer, secondary: this,
+        }, previousUsageScore)
+        : this.buildIndexEntry(note, resolvedMode, buildOptions);
       KnowledgeBaseTemplate._recordMakeCardPerf(perf, "buildIndexEntry", stepStart, {
         hasEntry: !!entry,
       });
@@ -29288,6 +29301,7 @@ class KnowledgeBaseUtils {
       'searchPerf',     // #408, #416
       'startupPerf',    // #408, #416
       'chapterPrep',    // chapter reading prep & MNPinner backfill diagnostics
+      'researchAtoms',  // research atomic card JSON import diagnostics
       'planEntry',      // organization/chapter-prep menu & receipt diagnostics
     ].some(prefix => normalizedSource === prefix || normalizedSource.indexOf(prefix + '.') === 0)
   }
@@ -34511,7 +34525,7 @@ class HtmlMarkdownUtils {
     const protectedPaths = [];
     nodes.forEach((note, index) => {
       if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note) ||
-          (typeof KnowledgeBaseTemplate.isIntermediateKnowledge === "function" && KnowledgeBaseTemplate.isIntermediateKnowledge(note))) {
+          (typeof KnowledgeBaseTemplate.isIntermediateKnowledge === "function" && KnowledgeBaseTemplate.isIntermediateKnowledge(note, rootNote))) {
         if (Array.isArray(paths[index])) protectedPaths.push(paths[index]);
       }
     });

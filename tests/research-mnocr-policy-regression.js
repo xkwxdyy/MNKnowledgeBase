@@ -72,7 +72,15 @@ function researchFixture(active = true) {
       : failure === 'format' ? Promise.resolve('$x_n$') : failure === 'empty' ? Promise.resolve(' ')
       : Promise.reject(Error(failure === 'truncated' ? 'completion-length' : 'http-503'))
     const task = h.context.Network.OCRToTitle(note, 1, false, 'all', { ocrDiagnosticTarget: diagnostic })
-    if (failure === 'timeout') { await flush(); h.timers.find(t => t.seconds >= 1).resolve() }
+    if (failure === 'timeout') {
+      await flush();
+      // Transport receives the remaining deadline, which can be 0.999 seconds
+      // after setup consumes a millisecond of the one-second request budget.
+      assert.equal(h.timers.length, 1, 'Schedule one deadline for the pending primary transport');
+      const timeout = h.timers[0];
+      assert(timeout.seconds > 0 && timeout.seconds <= 1, 'Use the remaining positive request budget');
+      timeout.resolve();
+    }
     assert.equal(await task, true)
     assert.equal(diagnostic.finalModel, 'qwen3.8-flash-nothinking')
     assert.equal(diagnostic.attempts.length, 2)

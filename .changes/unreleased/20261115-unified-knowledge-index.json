@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "topic": "unified-knowledge-index",
+  "changes": [
+    {
+      "id": "unified-knowledge-index-20261115",
+      "type": "added",
+      "zh": "索引知识库时同时更新文献和课题，收录卡片本身及可读取的正文、评论和相关归类内容，统一供搜索与索引导出使用。",
+      "changelog": true,
+      "announce": false
+    }
+  ]
+}

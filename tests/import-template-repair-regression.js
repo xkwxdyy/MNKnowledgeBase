@@ -104,4 +104,41 @@ for (const damaged of [false,true]) {
   T.processNote(note,'命题',{syncIndex:false});
   assert.deepEqual(note.comments,expected);count++;
 }
+// Exercise the chapter parent's in-place path with the production field parser,
+// template clone/merge and content movement (only native Note APIs are fake).
+for (const body of [
+  [{ type: 'TextNote', text: '原定义正文' }, { type: 'LinkNote', noteid: 'EXISTING' }, { type: 'PaintNote', paint: 'HASH', drawing: 'DRAW' }],
+  [{ type: 'PaintNote', paint: 'HASH', drawing: 'DRAW' }],
+  [{ type: 'HtmlNote', text: '应用：', html: '<div class="configured-field" style="font-size:32px;color:blue">应用：</div>' }, { type: 'TextNote', text: '已有应用内容' }, { type: 'LinkNote', noteid: 'EXISTING' }]
+]) {
+  const r = runtime(), T = r.T;
+  const fields = ['相关链接', '概念背景', '相关思考', '应用'];
+  T.types['定义'] = { prefixName: '定义', colorIndex: 2, templateNoteId: 'DEF_TEMPLATE', fields };
+  T.types['命题'].prefixName = '命题';
+  r.templates.set('DEF_TEMPLATE', new r.Note(fields.map(r.realHeader), 'DEF_TEMPLATE'));
+  r.c.KnowledgeBasePlanCore = { same: (a,b) => JSON.stringify(a) === JSON.stringify(b) };
+  r.c.KnowledgeBasePlanRuntime = {};
+  r.c.KnowledgeBaseIndexer = { cleanHighlightMarkers: title => title };
+  r.c.MNNote.clone = id => r.templates.get(id).clone();
+  const chapter = fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8');
+  vm.runInContext(chapter.replace('return { validate, preview, describe, apply,', 'return { prepareShellParent, validate, preview, describe, apply,') + '\nthis.parentPrep = KnowledgeBaseChapterPrep;', r.c);
+  const outer = new r.Note([], 'OUTER'); outer.noteTitle = '【命题 >> 上级命题】保留原命题';
+  const note = new r.Note(body); note.noteTitle = '【定义 >> 原有上下文】; 原定义'; note.colorIndex = 2; note.parentNote = outer;
+  note.inReview = true; outer.childNotes.push(note);
+  const title = note.title, parentComments = clone(outer.comments);
+  for (const forbidden of ['makeCard', 'renewNote', 'toNoExcerptVersion', 'linkParentNote', 'addToReview', 'syncFinalMakeCardIndex']) {
+    T[forbidden] = () => { throw Error('In-place parent repair must not call ' + forbidden); };
+  }
+  assert.equal(r.c.parentPrep.prepareShellParent(note, '归类'), true);
+  assert(T.findFieldObjectByNormalizedName(note, '相关链接'));
+  assert.equal(T.hasCompleteMakeCardFields(note, '定义'), true);
+  assert.equal(note.noteId, 'CARD'); assert.equal(note.title, title); assert.equal(note.parentNote, outer);
+  assert.equal(note.inReview, true); assert.deepEqual(outer.comments, parentComments);
+  for (const comment of body) assert.equal(note.comments.filter(c => JSON.stringify(c) === JSON.stringify(comment)).length, 1, 'Keep every original body/link/media occurrence');
+  assert.equal(r.stats().merges, 1);
+  const complete = clone(note.comments);
+  assert.equal(r.c.parentPrep.prepareShellParent(note, '归类'), false);
+  assert.deepEqual(note.comments, complete); assert.equal(r.stats().merges, 1);
+  count++;
+}
 console.log(`Import template repair: ${count} scenarios passed with production parser, occurrence mapping, merge verification, original body/media preservation, idempotence and make entry routing`);

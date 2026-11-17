@@ -65,9 +65,6 @@ function run() {
   assert.match(mainSource, /collectLiteratureReadingIndexPlan/);
   assert.match(mainSource, /mode: 'regular', shouldIndex: true/);
   assert.match(mainSource, /forcedIntermediate: true/);
-  assert.match(mainSource, /debug\.entryPlans = collected\.entryPlans/);
-  assert.match(mainSource, /skipNoteTypes: \[\]/);
-  assert.match(mainSource, /progressNotification: false/);
   assert.match(utilsSource, /if \(progressNotificationEnabled\) \{/);
   assert.match(utilsSource, /options\.progressNotification !== false/);
 

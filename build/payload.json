@@ -1,4 +1,5 @@
 [
+  "KnowledgeBaseCascadingMenu.js",
   "KnowledgeBaseChapterPrep.js",
   "KnowledgeBaseCommentMove.js",
   "KnowledgeBaseDefinitionConcept.js",
@@ -17,9 +18,11 @@
   "KnowledgeBasePlanEntry.js",
   "KnowledgeBasePlanIndexRecovery.js",
   "KnowledgeBasePlanRuntime.js",
+  "KnowledgeBaseResearchAtoms.js",
   "KnowledgeBaseResearchCore.js",
   "KnowledgeBaseScopedPlan.js",
   "KnowledgeBaseTitleRename.js",
+  "KnowledgeBaseUnifiedIndex.js",
   "close.png",
   "comment-manager.html",
   "definition-merge-workbench.html",

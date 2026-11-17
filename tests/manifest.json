@@ -10,6 +10,7 @@
     "ai-card-search-native-lifecycle-regression.js",
     "async-multi-notebook-refresh-regression.js",
     "auto-move-structural-link-regression.js",
+    "cascading-menu-regression.js",
     "chapter-prep-plan-regression.js",
     "classification-multiple-belonging-regression.js",
     "collection-lifecycle-regression.js",
@@ -93,6 +94,7 @@
     "quick-reading-preprocess-performance-regression.js",
     "reading-history-preservation-regression.js",
     "reading-scene-commands-regression.js",
+    "research-atoms-import-regression.js",
     "research-core-regression.js",
     "research-menu-refresh-regression.js",
     "research-mnocr-policy-regression.js",
@@ -138,7 +140,8 @@
     "title-link-word-prefix-regression.js",
     "title-refactor-workbench-open-regression.js",
     "title-rename-menu-regression.js",
-    "title-spacing-regression.js"
+    "title-spacing-regression.js",
+    "unified-knowledge-index-regression.js"
   ],
   "integration": [
     "definition-concept-toolbar-regression.js",

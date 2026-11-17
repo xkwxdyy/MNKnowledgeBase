@@ -217,7 +217,7 @@ function harness(options = {}) {
   });
   context.global = context;
   context.globalThis = context;
-  const identityStart = source.indexOf('  static isIntermediateKnowledge(note) {');
+  const identityStart = source.indexOf('  static isIntermediateKnowledge(note,');
   const identityEnd = source.indexOf('  static excludeWorkflowClassificationFromIndex(', identityStart);
   assert.ok(identityStart > 0 && identityEnd > identityStart);
   vm.runInContext('class WorkflowIdentity {\n' + source.slice(identityStart, identityEnd) + '\n}\nthis.WorkflowIdentity=WorkflowIdentity;', context);
@@ -231,6 +231,7 @@ function harness(options = {}) {
   assert.equal(typeof context.HtmlMarkdownUtils.runProofMergeWithCheckFolding, 'function');
   return {
     Note, api: context.HtmlMarkdownUtils, nativeCalls, wrapperCalls, fresh,
+    pendingCompletionIds: context.KnowledgeBaseTemplate.pendingIntermediateCompletionIds,
     captureMethods(notes) {
       return notes.flatMap(note => methodNames.map(name => ({ note, name, value: note[name], descriptor: Object.getOwnPropertyDescriptor(note, name) })));
     },
@@ -611,6 +612,37 @@ test('deep protected nodes exclude their ancestors and complete subtrees without
   intermediate.addChild(new h.Note('INTERMEDIATE-PROOF'));
   assert.deepEqual(Array.from(h.api.getProofMergeCandidates(root), note => note.noteId), [localSafe.noteId, ordinary.noteId, 'ORDINARY-LEAF']);
   assert.deepEqual(Array.from(h.api.getProofMergeCandidates(root, [ancestor, category, unfinished, intermediate])), []);
+});
+
+test('proof steps remain mergeable when the selected proposition is inside an outer required-knowledge group', () => {
+  for (const templated of [false, true]) {
+    const h = harness();
+    const outer = new h.Note('OUTER', [], { title: '所需命题' });
+    const root = outer.addChild(new h.Note('ROOT', [], { knowledge: true, templated }));
+    const step = root.addChild(new h.Note('STEP', [comment('before', 'proof'), check('checked'), drawing('after')]));
+    step.addChild(new h.Note('LEAF', [comment('leaf', 'detail')]));
+    const formal = root.addChild(new h.Note('FORMAL', [], { knowledge: true, templated: true }));
+    formal.addChild(new h.Note('FORMAL-PROOF'));
+    const required = root.addChild(new h.Note('INNER-REQUIRED', [], { title: '所需命题' }));
+    required.addChild(new h.Note('INNER-KNOWLEDGE'));
+    const pending = root.addChild(new h.Note('PENDING'));
+    h.pendingCompletionIds.add(pending.noteId);
+    assert.deepEqual(Array.from(h.api.getProofMergeCandidates(root), note => note.noteId), ['STEP', 'LEAF']);
+    assert.equal(h.api.hasDescendantWithTitle(root), true);
+    h.api.runProofMergeWithCheckFolding(root, null, () => h.api.upwardMergeWithStyledComments(root, 'level1'));
+    assert.deepEqual(root.childNotes.map(note => note.noteId), ['FORMAL', 'INNER-REQUIRED', 'PENDING']);
+    assert.deepEqual(foldedTags(root), ['before', 'checked']);
+    assert.equal(root.comments.find(value => value.testTag === 'after').collapsed, false);
+    assert.equal(root.parentNote, outer);
+    assert.equal(formal.childNotes.length, 1);
+    assert.equal(required.childNotes.length, 1);
+  }
+});
+
+test('selecting a required-knowledge group still protects its intermediate children', () => {
+  const h = harness(), group = new h.Note('GROUP', [], { title: '所需命题' });
+  group.addChild(new h.Note('INTERMEDIATE')).addChild(new h.Note('PROOF'));
+  assert.deepEqual(Array.from(h.api.getProofMergeCandidates(group)), []);
 });
 
 test('explicit source selection refuses protected ancestors before invoking the merge operation', () => {

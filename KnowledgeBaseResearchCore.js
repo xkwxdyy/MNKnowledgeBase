@@ -445,7 +445,7 @@ var KnowledgeBaseResearchCore = (function () {
       s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.closed = true
     }
     function disconnect(instance) { close(instance); session(instance).closed = true }
-    return { dispatch: dispatch, state: state, processExcerpt: processExcerpt, isSceneActive: isSceneActive, close: close, disconnect: disconnect, connect: function (instance) { session(instance).closed = false } }
+    return { indexProjectIds: function () { return Object.keys(stored.notebooks).reduce(function (ids, key) { return ids.concat(((stored.notebooks[key] || {}).projects || []).map(function (project) { return text(project.anchorNoteId || project.id) }).filter(Boolean)) }, []) }, dispatch: dispatch, state: state, processExcerpt: processExcerpt, isSceneActive: isSceneActive, close: close, disconnect: disconnect, connect: function (instance) { session(instance).closed = false } }
   }
   var runtime
   function getRuntime() {
