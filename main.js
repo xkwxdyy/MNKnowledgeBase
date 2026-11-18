@@ -1965,6 +1965,15 @@ JSB.newAddon = function(mainPath){
               )
               break;
             }
+            case 'exportResearchProjectIndex': {
+              const projectId = config.params.projectId || config.params.id || ''
+              const anchorNoteId = config.params.anchorNoteId || config.params.targetNoteId || config.params.noteId || ''
+              await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(
+                self,
+                () => KnowledgeBasePlanEntry.exportResearchProjectIndex(self, { projectId, anchorNoteId })
+              )
+              break;
+            }
             default:
               MNUtil.showHUD('不支持的操作：' + action)
               break;
@@ -3311,6 +3320,7 @@ JSB.newAddon = function(mainPath){
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
       this.menuSeparator(),
       this.indentedTableItem('🔄 索引知识库', 'updateSearchIndex:'),
+      this.indentedTableItem('📝 索引课题与过程知识库', 'updateIntermediateKnowledgeIndex:'),
       this.indentedTableItem('📚 索引文献归类知识库', 'updateLiteratureClassificationIndex:'),
       this.indentedTableItem('➕ 补充索引选中子脑图', 'supplementSelectedSubtreeIndex:'),
     ]
@@ -3824,32 +3834,55 @@ JSB.newAddon = function(mainPath){
   }
 
 
-  MNKnowledgeBaseClass.prototype.getUnifiedIndexDependencies = function() {
+  MNKnowledgeBaseClass.prototype.getUnifiedIndexDependencies = function(sources = ['main', 'intermediate', 'literature-classification']) {
     const owner = this
     const databaseFolder = MNUtil.dbFolder
     const assertCurrent = () => {
       if (MNUtil.dbFolder !== databaseFolder) throw new Error('数据库已切换，索引已停止，请重新执行')
     }
-    const projectRoot = KnowledgeBaseTemplate.normalizeNoteIdForCompare(ROOT_NOTE_IDS.researchProjects)
-    const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
-    const registered = new Set(KnowledgeBaseResearchCore.getRuntime().indexProjectIds()
-      .map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value)))
+    const includesResearch = sources.includes('intermediate')
+    const projectRoot = includesResearch ? KnowledgeBaseTemplate.normalizeNoteIdForCompare(ROOT_NOTE_IDS.researchProjects) : ''
+    const debug = includesResearch ? KnowledgeBaseConfig.getIntermediateIndexDebugConfig() : {}
+    let lastIndexCheckpoint = null
+    const registered = new Set(includesResearch ? KnowledgeBaseResearchCore.getRuntime().indexProjectIds()
+      .map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value)) : [])
     return {
       folder: databaseFolder + '/data',
       assertCurrent,
-      read: path => { assertCurrent(); return MNUtil.readJSON(path) },
+      read: path => {
+        assertCurrent()
+        // Native JSON dictionaries reorder keys; verified writes need the same
+        // plain JSON representation that writeJSON serializes to disk.
+        return MNUtil.isfileExists(path) ? JSON.parse(MNUtil.readText(path)) : undefined
+      },
       write: (path, data) => { assertCurrent(); return MNUtil.writeJSON(path, data) },
       yield: async () => { await MNUtil.delay(0.001); assertCurrent() },
       prepareMain: () => {
         if (typeof SynonymManager !== 'undefined' && typeof SynonymManager.reloadLibrary === 'function') SynonymManager.reloadLibrary()
       },
       template: KnowledgeBaseTemplate,
+      buildOptions: includesResearch ? {
+        titleOnly: !!debug.titleOnly, skipTemplateCheck: !!debug.skipTemplateCheck,
+        skipTemplatedBuild: !!debug.skipTemplatedBuild,
+      } : {},
+      minimalDiagnostics: !!(includesResearch && debug.titleOnly && debug.skipTemplateCheck && debug.skipTemplatedBuild && debug.skipMergedChildMap),
+      useSelectedRoots: !!(includesResearch && debug.useSelectedRoots),
       skipIds: new Set((debug.skipNoteIds || []).map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value))),
       skipChildIds: new Set((debug.skipChildNoteIds || []).map(value => KnowledgeBaseTemplate.normalizeNoteIdForCompare(value))),
       main: KnowledgeBaseIndexer,
       secondary: IntermediateKnowledgeIndexer,
       checkpoint: (source, noteId, stage, detail) => {
         if (source !== 'intermediate') return
+        const terminal = stage === 'completed' || stage === 'failed'
+        if (!terminal) {
+          lastIndexCheckpoint = { noteId, stage }
+          const interval = Math.max(0, Math.floor(Number(debug.checkpointInterval) || 0))
+          if (!debug.checkpointStages && (!interval || (Number(detail && detail.processedCount) || 0) % interval !== 0)) return
+        } else if (stage === 'failed' && lastIndexCheckpoint) {
+          noteId = lastIndexCheckpoint.noteId
+          detail = Object.assign({}, detail, { failedStage: lastIndexCheckpoint.stage })
+        }
+        if (terminal) lastIndexCheckpoint = null
         try {
           assertCurrent()
           MNUtil.writeJSON(databaseFolder + '/data/intermediate-index-last.json', {
@@ -3863,7 +3896,7 @@ JSB.newAddon = function(mainPath){
       isLiterature: note => IntermediateKnowledgeIndexer.isLiteratureNote(note),
       isProject: (note, context) => registered.has(KnowledgeBaseTemplate.normalizeNoteIdForCompare(note.noteId)) ||
         (!!projectRoot && KnowledgeBaseTemplate.normalizeNoteIdForCompare(context.root.noteId) === projectRoot && context.depth <= 1),
-      relatedClassifications: note => KnowledgeBaseTemplate.extractNoteLinkUrlsFromField(note, '相关链接', { rawComments: true })
+      relatedClassifications: note => (debug.titleOnly && debug.skipTemplateCheck && debug.skipTemplatedBuild ? [] : KnowledgeBaseTemplate.extractNoteLinkUrlsFromField(note, '相关链接', { rawComments: true }))
         .map(url => {
           const linked = resolveAvailableNote(url)
           if (!linked) throw new Error('课题关联卡片无法读取：' + KnowledgeBaseTemplate.extractNoteIdFromLinkUrl(url))
@@ -3877,26 +3910,113 @@ JSB.newAddon = function(mainPath){
     }
   }
 
+  MNKnowledgeBaseClass.prototype.createUnifiedIndexFeedback = function(sources) {
+    const names = { main: '主知识库', intermediate: '课题与过程知识库', 'literature-classification': '文献知识库' }
+    let notificationId = 'mnkb-progress-index-' + sources.join('-')
+    let api, startedAt = 0, lastUpdate = 0, lastLog = 0, lastPhase = '', displayError = false, manuallyClosed = false, clearedAtStart
+    const closed = () => {
+      if (manuallyClosed) return true
+      const removed = api && typeof api.getNotificationStatus === 'function' ? api.getNotificationStatus(notificationId) : null
+      if (removed && removed.reason === 'clearAllNotifications' && removed.time !== clearedAtStart && Date.parse(removed.time) >= startedAt) manuallyClosed = true
+      return manuallyClosed
+    }
+    const present = () => {
+      const status = typeof api.getNotificationStatus === 'function' ? api.getNotificationStatus() : null
+      return status && Array.isArray(status.notifications) ? status.notifications.some(item => item.id === notificationId) : null
+    }
+    const create = async option => {
+      const receipt = await api.progress(option.title, option.desc, option.progress || 0, {
+        id: notificationId, source: '知识库索引', autoCloseSeconds: 0, onManualClose: () => { manuallyClosed = true },
+      })
+      if (!receipt || receipt.success !== true) throw new Error('无法显示索引进度通知；索引未开始')
+      notificationId = receipt.id || notificationId
+      if (!closed() && present() === false) throw new Error('索引进度卡片未能显示')
+    }
+    const update = async option => {
+      try {
+        if (closed()) return
+        if (typeof MNNotification === 'undefined' || MNNotification !== api) throw new Error('通知服务已变更')
+        const receipt = await api.updateNotification(notificationId, option)
+        if (receipt === false || (receipt && receipt.success === false)) throw new Error(receipt.error || '通知更新失败')
+        if (closed()) return
+        if (present() === false) {
+          await create(option)
+          if (closed()) return
+          await api.updateNotification(notificationId, option)
+          if (!closed() && present() === false) throw new Error('索引进度卡片未能显示')
+        }
+      } catch (error) {
+        KnowledgeBaseUtils.addErrorLog(error, 'indexProgressNotification', {}, false)
+        if (!displayError) { displayError = true; MNUtil.showHUD('索引进度通知显示失败：' + String(error && error.message || error)) }
+      }
+    }
+    const feedback = {
+      active: false,
+      start: async () => {
+        feedback.active = true
+        if (KnowledgeBaseConfig.getConfig('notificationCenterEnabled') === false) throw new Error('通知中心已关闭，无法显示索引进度；索引未开始')
+        if (typeof subscriptionUtils !== 'undefined' && subscriptionUtils && [false, 0, '0'].includes(subscriptionUtils.addonConnected)) throw new Error('MN Utils 通知服务未连接；索引未开始')
+        if (typeof MNNotification === 'undefined' || typeof MNNotification.progress !== 'function' || typeof MNNotification.updateNotification !== 'function') throw new Error('索引进度通知不可用；索引未开始')
+        api = MNNotification
+        startedAt = Date.now()
+        const previous = typeof api.getNotificationStatus === 'function' ? api.getNotificationStatus(notificationId) : null
+        clearedAtStart = previous && previous.reason === 'clearAllNotifications' ? previous.time : undefined
+        await create({ title: '正在准备索引', desc: sources.map(source => names[source]).join('、'), progress: 0 })
+        if (!closed() && typeof api.showNotification === 'function') await api.showNotification()
+      },
+      update: async (source, state) => {
+        const now = Date.now(), phase = source + ':' + state.phase
+        if (phase === lastPhase && now - lastUpdate < 500) return
+        const stages = { preparing: '读取已有索引', scanning: '扫描卡片', building: '构建索引', saving: '保存与校验' }
+        const count = state.processedCount || 0, total = state.totalCount || 0
+        const desc = state.phase === 'scanning' ? `已扫描 ${count} 项` : state.phase === 'building' ? `已处理 ${count}/${total} 张，已收录 ${state.validCount || 0} 张` : state.phase === 'saving' ? `已收录 ${state.validCount || 0} 张` : '正在读取索引范围和使用记录'
+        if (phase !== lastPhase || now - lastLog >= 2000) {
+          KnowledgeBaseUtils.emitRuntimeLog('INFO', { source: 'unifiedIndex', message: '索引进度', detail: Object.assign({ indexSource: source, elapsedMs: now - startedAt }, state) })
+          lastLog = now
+        }
+        lastPhase = phase; lastUpdate = now
+        const fraction = state.phase === 'saving' ? 0.95 : state.phase === 'building' && total ? count / total * 0.9 : 0
+        await update({ title: names[source] + '：' + stages[state.phase], desc: desc + `\n已运行 ${Math.floor((now - startedAt) / 1000)} 秒`, type: 'progress',
+          progress: Math.floor((sources.indexOf(source) + fraction) / sources.length * 100), autoCloseSeconds: 0 })
+      },
+      finish: async results => {
+        if (!api) return
+        const failures = results.filter(result => result.error)
+        const desc = results.map(result => (names[result.source] || '索引准备') + '：' + (result.error || `已完成 ${result.manifest && result.manifest.metadata.totalCards || 0} 张`)).join('\n')
+        await update({ type: failures.length ? 'error' : 'success', title: failures.length ? (failures.length === results.length ? '索引失败' : '索引部分失败') : '索引完成',
+          desc, progress: failures.length ? 0 : 100, autoCloseSeconds: 0, actions: [] })
+      },
+    }
+    return feedback
+  }
+
   MNKnowledgeBaseClass.prototype.updateUnifiedKnowledgeIndexInternal = async function(options = {}) {
     if (this.popoverController) this.popoverController.dismissPopoverAnimated(true)
-    const sources = options.sources || ['main', 'intermediate', 'literature-classification']
-    let mode = KnowledgeBaseConfig.getSearchIndexMode()
+    const sources = options.sources || ['main']
+    let mode = 'light'
     if (sources.includes('main')) {
       const choice = await MNUtil.userSelect('选择索引模式', '', ['🚀 轻量索引', '💪 全量索引（含同义词）'])
       if (choice === 0) return { cancelled: true }
       mode = choice === 1 ? 'light' : 'full'
     }
     const names = { main: '主知识库', intermediate: '课题与过程知识库', 'literature-classification': '文献知识库' }
-    const deps = this.getUnifiedIndexDependencies()
+    const feedback = this.createUnifiedIndexFeedback(sources)
     const tasks = sources.map(source => {
-      let rootIds, scopeError
+      let rootIds, scopeError, deps
       try {
+        deps = this.getUnifiedIndexDependencies([source])
+        deps.progress = state => feedback.update(source, state)
         if (source === 'main' && !ROOT_NOTE_IDS.defaultKnowledgeBase) throw new Error('主知识库根卡片尚未配置，原有索引已保留')
-        rootIds = source === 'main'
-          ? [ROOT_NOTE_IDS.defaultKnowledgeBase, ROOT_NOTE_IDS.supplementaryKnowledgeBase].filter(Boolean)
-          : source === 'intermediate'
-            ? this.getResearchProcessRootIds().concat([ROOT_NOTE_IDS.researchProjects], KnowledgeBaseResearchCore.getRuntime().indexProjectIds()).filter(Boolean)
-            : this.getLiteratureClassificationRootIds()
+        if (source === 'intermediate' && deps.useSelectedRoots) {
+          rootIds = this.getSelectedNotes().map(note => note.noteId).filter(Boolean)
+          if (!rootIds.length) throw new Error('已启用仅索引选中根卡片，但当前没有选中卡片；原有索引已保留')
+        } else {
+          rootIds = source === 'main'
+            ? [ROOT_NOTE_IDS.defaultKnowledgeBase, ROOT_NOTE_IDS.supplementaryKnowledgeBase].filter(Boolean)
+            : source === 'intermediate'
+              ? this.getResearchProcessRootIds().concat([ROOT_NOTE_IDS.researchProjects], KnowledgeBaseResearchCore.getRuntime().indexProjectIds()).filter(Boolean)
+              : this.getLiteratureClassificationRootIds()
+        }
       } catch (error) { scopeError = error }
       return { source, build: async () => {
         if (scopeError) throw scopeError
@@ -3908,7 +4028,17 @@ JSB.newAddon = function(mainPath){
         return manifest
       } }
     })
-    const results = await KnowledgeBaseUnifiedIndex.run(tasks)
+    let results
+    try {
+      results = await KnowledgeBaseUnifiedIndex.run(tasks, {
+        start: () => feedback.start(), finish: value => feedback.finish(value),
+        error: error => feedback.active ? feedback.finish([{ source: sources[0], error: String(error && error.message || error) }]) : undefined,
+      })
+    } catch (error) {
+      const message = String(error && error.message || error)
+      MNUtil.showHUD(message)
+      return { success: false, error: message, results: [] }
+    }
     this._webViewSearchDataCache = null
     this._keywordSearchCardsCache = null
     this._searchDataMutationRevision = (this._searchDataMutationRevision || 0) + 1

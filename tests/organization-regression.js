@@ -553,5 +553,25 @@ const text = text => ({ type: 'markdownComment', text });
   assert.equal(urResult.success,false,'plain source retirement must also be verified after the native group');
   assert.equal(urResult.requiresUndo,true); assert.equal(unretired.notes.get('B'),urSource);
 
+  // Cross-type knowledge merge: 思想方法 -> 命题 maps 原理 -> 证明 while rejecting 定义 -> 命题
+  assert.equal(Core.canMergeTypes('思想方法', '命题'), true);
+  assert.equal(Core.canMergeTypes('命题', '思想方法'), true);
+  assert.equal(Core.canMergeTypes('定义', '命题'), false);
+  assert.throws(() => Core.buildPlan({ revision: 'v1', sourceId: 'D1', targetId: 'P1',
+    sourceNodes: [node('D1', [], '定义')], targetNodes: [node('P1', [], '命题')] }, 'merge'), /相同知识类型/);
+  const cross = runtime();
+  const tmSource = new cross.Note('TM-SRC', '思想方法', [field('原理'), text('net convergence proof'), field('相关思考'), text('tm thought')]);
+  tmSource.colorIndex = 9;
+  const propTarget = new cross.Note('PROP-TGT', '命题', [field('证明'), text('existing proof'), field('相关思考'), field('应用')]);
+  const callerCard = new cross.Note('CALLER', '命题', [field('证明'), text('by [tm](marginnote4app://note/TM-SRC)')]);
+  const crossPlan = await cross.prepare(tmSource, propTarget, 'merge');
+  const crossRes = await cross.call('organizationexecute', crossPlan);
+  assert.equal(crossRes.success, true, crossRes.error);
+  const mergedProofField = cross.T.findFieldObjectByNormalizedName(propTarget, '证明');
+  assert.ok(mergedProofField.excludingFieldBlockIndexArr.some(idx => propTarget.comments[idx].text === 'net convergence proof'),
+    'cross-type 思想方法 -> 命题 merge must map 原理 body into target 证明 field');
+  assert.ok(callerCard.comments.some(c => c.text && c.text.includes('marginnote4app://note/PROP-TGT')),
+    'incoming citations to merged 思想方法 card must point to retained 命题 base card');
+
   console.log('organization: semantic validation, recursive review, native plan execution, preservation, stale revisions, single undo, replay and AI boundaries passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

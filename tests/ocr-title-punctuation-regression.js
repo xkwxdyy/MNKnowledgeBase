@@ -44,7 +44,14 @@ function extractPostProcessor(source, configName, configEndMarker) {
   const method = source.slice(methodStart, methodEnd).replace('static ', '')
   const postProcessOCRResult = vm.runInContext(`({${method}}).postProcessOCRResult`, context)
 
+  const decorationStart = source.indexOf('  static cleanReadingOCRDecoration')
+  const decorationEnd = source.indexOf('\n  static ', decorationStart + 10)
+  const decorationMethod = decorationStart >= 0
+    ? vm.runInContext(`({${source.slice(decorationStart, decorationEnd).replace('static ', '')}}).cleanReadingOCRDecoration`, context)
+    : undefined
+
   return (value, options = {}) => postProcessOCRResult.call({
+    cleanReadingOCRDecoration: decorationMethod,
     OCRPostProcessingRules: context.config.postProcessingRules,
     normalizeOCRTitlePunctuation: extractNormalizer(source),
   }, value, options)

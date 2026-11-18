@@ -48,20 +48,23 @@ vm.createContext(context);
 vm.runInContext(refreshPatch, context);
 
 (async () => {
-  // The real shared refresh implementation mutates comments but never notifies the map renderer.
-  const refreshStart = xdyyutilsSource.indexOf('MNNote.prototype._refreshWithoutUndoGrouping = function');
+  const refreshStart = xdyyutilsSource.indexOf('MNNote.prototype.refresh = async function');
   const refreshEnd = xdyyutilsSource.indexOf('MNNote.prototype.clearFailedLinks', refreshStart);
   assert.ok(refreshStart >= 0 && refreshEnd > refreshStart);
   let commentUndoGroups = 0;
-  const commentNote = { comments: [], appendMarkdownComment(text) { this.comments.push(text); },
-    removeCommentByIndex(index) { this.comments.splice(index, 1); } };
-  context.MNNote = function() { this.note = commentNote; this.noteId = 'REAL-REFRESH-PROBE'; };
+  context.MNNote = function() { this.notebookId = 'NOTEBOOK-OF-CARD'; };
+  Object.defineProperty(context.MNNote.prototype, 'note', {
+    get() { throw new Error('refresh must not read or mutate comments'); },
+  });
   context.MNUtil.undoGroupingNotRefresh = block => { commentUndoGroups++; block(); };
   vm.runInContext(xdyyutilsSource.slice(refreshStart, refreshEnd), context);
   await new context.MNNote().refresh();
-  assert.deepStrictEqual(commentNote.comments, []);
-  assert.equal(commentUndoGroups, 1, 'shared note.refresh adds an independent no-refresh undo group');
-  assert.deepStrictEqual(refreshes, [], 'shared note.refresh alone cannot guarantee a host map redraw');
+  assert.equal(commentUndoGroups, 0, 'shared note.refresh must not create an undo group');
+  assert.deepStrictEqual(refreshes, [], 'shared note.refresh must schedule the host update');
+  context.pendingDelays.shift().resolve();
+  await Promise.resolve();
+  assert.deepStrictEqual(refreshes, ['NOTEBOOK-OF-CARD']);
+  refreshes.length = 0;
 
   // The production link path must use the immediate native API and invalidate older pending refreshes.
   const controller = fs.readFileSync(path.join(rootDir, 'knowledgebaseWebController.js'), 'utf8');
@@ -76,7 +79,7 @@ vm.runInContext(refreshPatch, context);
   context.pendingDelays[0].resolve();
   await Promise.resolve(); await Promise.resolve();
   assert.deepStrictEqual(refreshes, ['NOTEBOOK-CURRENT'], 'link redraw must cancel an older trailing redraw');
-  assert.equal(commentUndoGroups, 1, 'link redraw must not create more comment undo groups');
+  assert.equal(commentUndoGroups, 0, 'link redraw must not create a comment undo group');
   refreshes.length = 0; context.pendingDelays.length = 0;
 
   context.MNUtil.refreshAfterDBChanged('NOTEBOOK-PENDING');

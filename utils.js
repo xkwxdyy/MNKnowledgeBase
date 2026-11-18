@@ -1887,6 +1887,7 @@ class KnowledgeBaseTemplate {
 
   static getSafeComments(note, preferMNComments = true) {
     if (!note || this.isNSNullLike(note)) return [];
+    if (preferMNComments && Array.isArray(note._mnkbReadOnlyIndexComments)) return note._mnkbReadOnlyIndexComments.slice();
     let raw, readFailed = false;
     try { raw = note.comments; } catch (_) { readFailed = true; }
     if (!preferMNComments && Array.isArray(raw)) return raw.slice();
@@ -2614,7 +2615,7 @@ class KnowledgeBaseTemplate {
           let ownerNote = null
           try { ownerNote = MNNote.new(ownerId, false) } catch (_) { ownerNote = null }
           if (!ownerNote) return false
-          const comments = this.getSafeComments(ownerNote, true)
+          const comments = this.getSafeComments(ownerNote, false)
           return comments.some((comment) => {
             const type = String(comment?.type || "")
             if (!["HtmlComment", "HtmlNote", "MarkdownComment"].includes(type)) return false
@@ -3002,8 +3003,8 @@ class KnowledgeBaseTemplate {
     const originalTitle = note.title
     const originalNoteTitle = note.noteTitle
     const originalColorIndex = note.colorIndex
-    this.sanitizeNoteCommentsForMake(note)
     try {
+      this.sanitizeNoteCommentsForMake(note)
       this.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType })
       this.autoMoveNewContent(note, noteType)
     } finally {
@@ -3016,8 +3017,8 @@ class KnowledgeBaseTemplate {
       if (typeof originalColorIndex !== "undefined" && note.colorIndex !== originalColorIndex) {
         note.colorIndex = originalColorIndex
       }
+      this.refreshNotes(note)
     }
-    this.refreshNotes(note)
 
     if (options.deferFinalIndexSync !== true) {
       this.syncFinalMakeCardIndex(note, {
@@ -3254,7 +3255,7 @@ class KnowledgeBaseTemplate {
   }
 
   static createRequiredKnowledgeClassification(note) {
-    return this.createRequiredPropositionsClassification(note, { title: "所需知识", refresh: false });
+    return this.createRequiredPropositionsClassification(note, { title: "所需知识" });
   }
 
   static createRequiredPropositionsClassification(note, options = {}) {
@@ -3288,9 +3289,6 @@ class KnowledgeBaseTemplate {
       throw callbackError;
     }
     if (!completed) throw new Error("所需知识归类创建未完成");
-    // Native grouping refreshes the view. The direct scene shortcut must not add
-    // empty-comment refresh writes after its undo group has closed.
-    if (options.refresh !== false) this.refreshTemplateCreationNotes(note, created);
     this.focusCreatedTemplateNote(created);
     return created;
   }
@@ -3356,6 +3354,7 @@ class KnowledgeBaseTemplate {
       const wasLegacy = this.isOldTemplateCard(note) || note._kbNeedsLegacyTemplate === true
       const preserveExistingFieldContent = options.preserveExistingFieldContent === true || this.hasCompleteMakeCardFields(note, lockedNoteType)
 
+      this.refreshNotes(note)
       let stepStart = this._makeCardPerfNow();
       this.sanitizeNoteCommentsForMake(note)
       this._recordMakeCardPerf(perf, "sanitizeNoteCommentsForMake", stepStart);
@@ -3526,14 +3525,6 @@ class KnowledgeBaseTemplate {
     stepStart = this._makeCardPerfNow();
     const cleanupLinkResult = this.cleanupMakeCardClassificationLinkFields(note)
     this._recordMakeCardPerf(perf, "cleanupMakeCardClassificationLinkFields", stepStart, cleanupLinkResult);
-
-    stepStart = this._makeCardPerfNow();
-    this.refreshNotes(note) // 刷新卡片
-    this._recordMakeCardPerf(perf, "refreshNotes", stepStart);
-    // KnowledgeBaseUtils.log("完成 refreshNotes", "templateMergedCardMake", {
-    //   step: "refreshNotes",
-    //   noteId: note.noteId
-    // })
 
     // KnowledgeBaseUtils.log("templateMergedCardMake 执行完成", "templateMergedCardMake", {
     //   noteId: note.noteId
@@ -4612,6 +4603,7 @@ class KnowledgeBaseTemplate {
       return false;
     }
 
+    if (targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
     targetMNNote.appendNoteLink(sourceMNNote, "To");
     this.moveCommentsArrToField(targetMNNote, "Z", "应用", true);
     this.removeDuplicateLinksInField(targetMNNote, "应用");
@@ -6574,8 +6566,12 @@ class KnowledgeBaseTemplate {
     if (index !== undefined) {
       const original = this.getSafeCommentText(comments[index]);
       const next = `${this.stripClassificationBelongingMarker(original)} ${marker}`;
-      if (next !== original) parent.replaceWithMarkdownComment(next, index);
+      if (next !== original) {
+        if (parent.notebookId !== note.notebookId) this.refreshNote(parent);
+        parent.replaceWithMarkdownComment(next, index);
+      }
     } else {
+      if (parent.notebookId !== note.notebookId) this.refreshNote(parent);
       // Keep prose containing links intact; the owned standalone entry carries undoable provenance.
       const display = this.getInlineLinkDisplayTextForField(parent, note, fieldName);
       parent.appendMarkdownComment(`${this.makeMarkdownInlineNoteLink(display, note.noteURL, { listItem: true })} ${marker}`);
@@ -6607,7 +6603,10 @@ class KnowledgeBaseTemplate {
       const info = this.getStandaloneNoteLinkInfoFromComment(comments[index]);
       return info && this.normalizeNoteIdForCompare(info.noteId) === normalized;
     });
-    if (indices.length) owner.removeCommentsByIndexArr(indices.sort((a, b) => b - a));
+    if (indices.length) {
+      this.refreshNote(owner);
+      owner.removeCommentsByIndexArr(indices.sort((a, b) => b - a));
+    }
     return indices.length;
   }
 
@@ -6681,8 +6680,15 @@ class KnowledgeBaseTemplate {
     const parentIds = Array.from(new Set(this.extractNoteLinkUrlsFromField(note, '所属')
       .map(url => this.normalizeNoteIdForCompare(this.extractNoteIdFromLinkUrl(url))).filter(Boolean))).sort();
     for (const plan of plans) {
-      this.upsertParentChildInlineLink(plan.parent, note, plan.targetField);
-      this.writeClassificationBelongingRecord(plan.parent, note, plan.targetField, plan, parentIds);
+      let result;
+      try {
+        result = this.upsertParentChildInlineLink(plan.parent, note, plan.targetField);
+        this.writeClassificationBelongingRecord(plan.parent, note, plan.targetField, plan, parentIds);
+      } catch (error) {
+        if (plan.parent.notebookId !== note.notebookId) this.refreshNote(plan.parent);
+        throw error;
+      }
+      if (result && result.updated && plan.parent.notebookId !== note.notebookId) this.refreshNote(plan.parent);
     }
     return { checked: candidates.size, removed, synchronized: plans.length };
   }
@@ -6731,15 +6737,25 @@ class KnowledgeBaseTemplate {
     let childRelatedUpdated = 0;
     let relatedChecked = 0;
     let relatedUpdated = 0;
-    notesToClean.forEach(candidate => {
-      const childRelatedResult = this.syncChildRelatedClassificationNativeLinksForNote(candidate);
-      childRelatedChecked += childRelatedResult.checked || 0;
-      childRelatedUpdated += childRelatedResult.updated || 0;
-      const relatedResult = this.syncClassificationRelatedInlineLinksForNote(candidate);
-      relatedChecked += relatedResult.checked || 0;
-      relatedUpdated += relatedResult.updated || 0;
-      removed += this.cleanupClassificationLinkFields(candidate);
-    });
+    for (const candidate of notesToClean) {
+      const crossNotebook = candidate.notebookId !== note.notebookId;
+      try {
+        const childRelatedResult = this.syncChildRelatedClassificationNativeLinksForNote(candidate);
+        const relatedResult = this.syncClassificationRelatedInlineLinksForNote(candidate);
+        const removedFromCandidate = this.cleanupClassificationLinkFields(candidate);
+        childRelatedChecked += childRelatedResult.checked || 0;
+        childRelatedUpdated += childRelatedResult.updated || 0;
+        relatedChecked += relatedResult.checked || 0;
+        relatedUpdated += relatedResult.updated || 0;
+        removed += removedFromCandidate;
+        if (crossNotebook && (childRelatedResult.updated || relatedResult.updated || removedFromCandidate)) {
+          this.refreshNote(candidate);
+        }
+      } catch (error) {
+        if (crossNotebook) this.refreshNote(candidate);
+        throw error;
+      }
+    }
 
     return { checked: notesToClean.length, removed, childRelatedChecked, childRelatedUpdated, relatedChecked, relatedUpdated };
   }
@@ -7662,53 +7678,17 @@ class KnowledgeBaseTemplate {
   }
 
   /**
-   * 刷新卡片
+   * 请求宿主在当前写入结束后更新所属学习集。
    */
   static refreshNote(note) {
-    note.note.appendMarkdownComment("")
-    note.note.removeCommentByIndex(note.note.comments.length-1)
+    const notebookId = note && note.notebookId
+    if (notebookId && typeof MNUtil !== "undefined" && typeof MNUtil.refreshAfterDBChanged === "function") {
+      MNUtil.refreshAfterDBChanged(notebookId)
+    }
   }
+
   static refreshNotes(note) {
-    // if (note.descendantNodes.descendant.length > 0) {
-    //   note.descendantNodes.descendant.forEach(descendantNote => {
-    //     this.refreshNote(descendantNote)
-    //   })
-    // }
-    // if (note.ancestorNodes.length > 0) {
-    //   note.ancestorNodes.forEach(ancestorNote => {
-    //     this.refreshNote(ancestorNote)
-    //   })
-    // }
-    if (note.parentNote) {
-      this.refreshNote(note.parentNote)
-    }
-
-    this.refreshNote(note) // 刷新当前卡片
-
-    // 刷新所有子卡片，不需要孙卡片
-    if (note.childNotes.length > 0) {
-      note.childNotes.forEach(childNote => {
-        this.refreshNote(childNote)
-      })
-    }
-    
-    // 刷新当前卡片链接到的其他卡片
-    // 这样可以确保双向链接的卡片都能显示正确的新标题
-    if (note.MNComments && note.MNComments.length > 0) {
-      note.MNComments.forEach(comment => {
-        if (comment && comment.type === "linkComment") {
-          try {
-            // 直接使用 URL 获取链接的卡片
-            const linkedNote = MNNote.new(comment.text);
-            if (linkedNote) {
-              this.refreshNote(linkedNote);
-            }
-          } catch (error) {
-            // 忽略无法刷新的链接卡片
-          }
-        }
-      });
-    }
+    this.refreshNote(note)
   }
 
   /**
@@ -8021,6 +8001,7 @@ class KnowledgeBaseTemplate {
     this.requireMakeCardTemplate(this.types[noteType].templateNoteId, noteType);
     let result;
     const run = () => {
+      this.refreshNotes(note);
       result = this.processOldTemplateCard(note, { refresh: false });
       this.ensureLegacyCardTemplate(result, noteType);
       this.templateMergedCardMake(result, noteType, { preserveExistingFieldContent: true });
@@ -8556,10 +8537,15 @@ class KnowledgeBaseTemplate {
     }
     try {
       if (!note || !current()) { log('presentation.skipped', { reason: 'context-changed' }); return false }
-      this.refreshNoteLocally(note, false, { stage: options.stage || 'ocr' })
-      if (typeof MNUtil.xdyyRefreshAfterDBChangedNow === 'function') MNUtil.xdyyRefreshAfterDBChangedNow(notebookId)
-      else if (MNUtil.app && typeof MNUtil.app.refreshAfterDBChanged === 'function') MNUtil.app.refreshAfterDBChanged(notebookId)
-      else throw new Error('refresh-unavailable')
+      if (typeof MNUtil.xdyyRefreshAfterDBChangedNow === 'function') {
+        if (MNUtil.xdyyRefreshAfterDBChangedNow(notebookId) === false) {
+          if (typeof MNUtil.refreshAfterDBChanged === 'function') MNUtil.refreshAfterDBChanged(notebookId)
+          log('presentation.skipped', { reason: 'refresh-deferred' })
+          return false
+        }
+      } else if (MNUtil.app && typeof MNUtil.app.refreshAfterDBChanged === 'function') {
+        MNUtil.app.refreshAfterDBChanged(notebookId)
+      } else throw new Error('refresh-unavailable')
       log('view.refreshed')
       if (options.focus !== false) {
         // Wait for the refreshed mind map before selecting the converted card, never the excerpt it replaced.
@@ -8669,119 +8655,6 @@ class KnowledgeBaseTemplate {
       try {
         KnowledgeBaseUtils.addErrorLog(error, "refreshNoteLocally")
       } catch (_) {}
-    }
-  }
-
-  static refreshTemplateCreationNotes(sourceNote, createdNote, diagnosticSession = null) {
-    diagnosticSession = diagnosticSession || KnowledgeBaseUtils.getActivePersistentDiagnosticSession()
-    const notes = []
-    const seenIds = new Set()
-    const pushNote = (note) => {
-      if (!note) { return }
-      let noteId = ""
-      try {
-        noteId = note.noteId || (note.note && note.note.noteId) || ""
-      } catch (_) {}
-      const key = noteId || String(notes.length)
-      if (seenIds.has(key)) { return }
-      seenIds.add(key)
-      notes.push(note)
-    }
-    pushNote(sourceNote)
-    try { pushNote(sourceNote && sourceNote.parentNote) } catch (_) {}
-    pushNote(createdNote)
-    try { pushNote(createdNote && createdNote.parentNote) } catch (_) {}
-
-    const noteBriefs = notes.map((note) => this.getDiagnosticNoteBrief(note))
-    KnowledgeBaseUtils.log("模板创建后局部刷新排队", "addTemplate:refreshTemplateCreationNotes", {
-      sourceNoteId: sourceNote ? (sourceNote.noteId || (sourceNote.note && sourceNote.note.noteId) || "") : "",
-      createdNoteId: createdNote ? (createdNote.noteId || (createdNote.note && createdNote.note.noteId) || "") : "",
-      noteCount: notes.length,
-      notes: noteBriefs,
-    })
-    if (diagnosticSession) {
-      KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, "refreshTemplateCreationNotes.queued", {
-        sourceNoteId: sourceNote ? (sourceNote.noteId || (sourceNote.note && sourceNote.note.noteId) || "") : "",
-        createdNoteId: createdNote ? (createdNote.noteId || (createdNote.note && createdNote.note.noteId) || "") : "",
-        noteCount: notes.length,
-        notes: noteBriefs,
-      })
-    }
-
-    const refreshAll = (stage = "immediate") => {
-      KnowledgeBaseUtils.log("模板创建后局部刷新执行", "addTemplate:refreshTemplateCreationNotes", {
-        stage,
-        noteCount: notes.length,
-        notes: noteBriefs,
-      })
-      if (diagnosticSession) {
-        KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, "refreshTemplateCreationNotes.execute", {
-          stage,
-          noteCount: notes.length,
-          notes: noteBriefs,
-        })
-      }
-      notes.forEach((note) => this.refreshNoteLocally(note, false, {
-        diagnosticSession,
-        stage,
-      }))
-    }
-    refreshAll("immediate")
-    if (typeof MNUtil !== "undefined" && MNUtil && typeof MNUtil.delay === "function") {
-      MNUtil.delay(0.1).then(() => refreshAll("delay-0.1s"))
-    }
-  }
-
-  static refreshCreatedTemplateNotesForFocus(createdNotes, diagnosticSession = null) {
-    diagnosticSession = diagnosticSession || KnowledgeBaseUtils.getActivePersistentDiagnosticSession()
-    const notes = []
-    const seenIds = new Set()
-    const pushNote = (note) => {
-      if (!note) { return }
-      let noteId = ""
-      try {
-        noteId = note.noteId || (note.note && note.note.noteId) || ""
-      } catch (_) {}
-      const key = noteId || String(notes.length)
-      if (seenIds.has(key)) { return }
-      seenIds.add(key)
-      notes.push(note)
-    }
-    if (Array.isArray(createdNotes)) {
-      createdNotes.forEach(pushNote)
-    } else {
-      pushNote(createdNotes)
-    }
-    if (!notes.length) { return }
-
-    const noteBriefs = notes.map((note) => this.getDiagnosticNoteBrief(note))
-    const focusNote = notes[notes.length - 1]
-    const refreshCreated = (stage = "immediate", useRefreshAllForFocus = false) => {
-      KnowledgeBaseUtils.log("模板创建后新卡片有界刷新执行", "addTemplate:refreshCreatedTemplateNotesForFocus", {
-        stage,
-        noteCount: notes.length,
-        notes: noteBriefs,
-        useRefreshAllForFocus,
-      })
-      if (diagnosticSession) {
-        KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, `refreshCreatedTemplateNotesForFocus.${stage}`, {
-          stage,
-          noteCount: notes.length,
-          notes: noteBriefs,
-          useRefreshAllForFocus,
-        })
-      }
-      notes.forEach((note) => this.refreshNoteLocally(note, useRefreshAllForFocus && note === focusNote, {
-        diagnosticSession,
-        stage: `createdForFocus.${stage}`,
-      }))
-    }
-
-    // 先用轻量 refresh 更新所有新卡片；最终 DB refresh 落地后，只对聚焦目标补一次 refreshAll。
-    // 所有刷新都必须早于 0.2s 的最终定位，否则后续刷新会清掉脑图定位状态。
-    refreshCreated("immediate", false)
-    if (typeof MNUtil !== "undefined" && MNUtil && typeof MNUtil.delay === "function") {
-      MNUtil.delay(0.15).then(() => refreshCreated("delay-0.15s", true))
     }
   }
 
@@ -9431,16 +9304,18 @@ class KnowledgeBaseTemplate {
     // 归类父链会被 MarginNote 的手动拖动直接改写，缓存不能跨越一次结构移动。
     // 只有缓存父卡仍是当前直接父卡时才复用；多层链路与空结果均重新遍历，避免
     // 制卡后续同步把旧归类链接重新写回。
+    const directParent = note.parentNote;
+    const ownId = this.normalizeNoteIdForCompare(note.noteId);
+    const directParentId = this.normalizeNoteIdForCompare(directParent && directParent.noteId);
+    if (directParent === note || (ownId && directParentId === ownId)) throw new Error('归类父链存在循环引用：' + ownId);
     if (this.classificationParentCache.has(note)) {
       const cached = this.classificationParentCache.get(note);
-      const directParent = note.parentNote;
       const cachedParentId = this.normalizeNoteIdForCompare(cached && cached.noteId);
-      const directParentId = this.normalizeNoteIdForCompare(directParent && directParent.noteId);
       const cachedParentIsCurrentDirectParent = !!(
         cachedParentId &&
         directParentId &&
         cachedParentId === directParentId &&
-        this.getNoteType(directParent) === "归类"
+        this.getNoteType(directParent, true, false) === "归类"
       );
       const cachedEmptyParentIsStillCurrent = !cached && !directParent;
       if (cachedParentIsCurrentDirectParent || cachedEmptyParentIsStillCurrent) {
@@ -9449,14 +9324,18 @@ class KnowledgeBaseTemplate {
       this.classificationParentCache.delete(note);
     }
 
-    let parentNote = note.parentNote;
-    let depth = 0;
+    let parentNote = directParent;
+    const seenObjects = new Set([note]);
+    const seenIds = new Set(ownId ? [ownId] : []);
 
     while (parentNote) {
-      depth++;
-      // 直接调用 getNoteType，不传递 depth
-      // 因为这是在遍历父节点链，不是递归调用
-      if (this.getNoteType(parentNote) === "归类") {
+      const parentId = this.normalizeNoteIdForCompare(parentNote.noteId);
+      if (seenObjects.has(parentNote) || (parentId && seenIds.has(parentId))) throw new Error('归类父链存在循环引用：' + parentId);
+      seenObjects.add(parentNote);
+      if (parentId) seenIds.add(parentId);
+      // A parent is a classification only by its own title, never by recursively
+      // inheriting a type from its ancestors. The outer loop owns that traversal.
+      if (this.getNoteType(parentNote, true, false) === "归类") {
         // KnowledgeBaseUtils.log("找到归类父卡片", "getFirstClassificationParentNote", {
         //   noteId: note.noteId,
         //   classificationParentNoteId: parentNote.noteId,
@@ -9777,6 +9656,11 @@ class KnowledgeBaseTemplate {
       const notesToCheck = new Set();
       const targetNoteId = this.extractNoteIdFromLinkUrl(targetNoteURL);
       if (targetNoteId) notesToCheck.add(String(targetNoteId).toUpperCase());
+      if (Array.isArray(options.extraIncomingIds)) {
+        options.extraIncomingIds.forEach(extraId => {
+          if (extraId) notesToCheck.add(String(extraId).toUpperCase());
+        });
+      }
 
       // 添加源卡片链接到的卡片（通过 linkComment）
       sourceNote.MNComments.forEach(comment => {
@@ -10031,10 +9915,17 @@ class KnowledgeBaseTemplate {
     if (!keepOnlyExcerpt) {
       const targetFields = new Set(this.parseNoteComments(targetNote).htmlCommentsObjArr
         .map(field => this.normalizeFieldName(field.text)));
+      const safeSourceComments = this.getSafeComments(sourceNote, true);
       this.parseNoteComments(sourceNote).htmlCommentsObjArr.forEach(field => {
         const fieldName = this.normalizeFieldName(field.text);
         if (skippedFields.has(fieldName) || field.excludingFieldBlockIndexArr.length === 0) return;
-        const targetFieldName = this.normalizeFieldName(this.resolveFieldName(fieldMapping[fieldName] || fieldName, targetType));
+        if (fieldName === "所属" || fieldName === "包含") {
+          const hasNonStructural = field.excludingFieldBlockIndexArr.some(idx => !this.getStandaloneNoteLinkInfoFromComment(safeSourceComments[idx]));
+          if (!hasNonStructural) return;
+          return;
+        }
+        const mappedName = targetFields.has(fieldName) ? fieldName : (fieldMapping[fieldName] || fieldName);
+        const targetFieldName = this.normalizeFieldName(this.resolveFieldName(mappedName, targetType));
         if (!["摘录", "摘录区"].includes(targetFieldName) && !targetFields.has(targetFieldName)) {
           throw new Error(`合并失败：目标卡片缺少字段“${targetFieldName}”，请补齐字段后重试`);
         }
@@ -10053,7 +9944,14 @@ class KnowledgeBaseTemplate {
     }
 
     KnowledgeBaseUtils.log("开始执行", "renewKnowledgeNotesInTransaction");
-    this.updateAllIncomingLinks(sourceNote.noteURL, targetNote.noteURL);
+    const updatedIncomingIds = [];
+    this.updateAllIncomingLinks(sourceNote.noteURL, targetNote.noteURL, {
+      refresh: options.refreshIncoming !== false && refreshTarget,
+      extraIncomingIds: options.extraIncomingIds,
+      onUpdated: updatedNote => {
+        if (updatedNote && updatedNote.noteId) updatedIncomingIds.push(String(updatedNote.noteId));
+      }
+    });
 
     const finishMerge = () => {
       if (refreshTarget && typeof targetNote.refresh === "function") {
@@ -10066,6 +9964,7 @@ class KnowledgeBaseTemplate {
         success: true,
         sourceNoteId: String(sourceNote.noteId || ""),
         targetNoteId: String(targetNote.noteId || ""),
+        changedIncomingIds: updatedIncomingIds.filter(cid => cid !== String(sourceNote.noteId || "") && cid !== String(targetNote.noteId || ""))
       };
     };
 
@@ -10106,7 +10005,30 @@ class KnowledgeBaseTemplate {
         return;
       }
 
-      const targetFieldName = fieldMapping[fieldName] || fieldName;
+      if (fieldName === "所属" || fieldName === "包含") {
+        const safeComments = this.getSafeComments(sourceNote, true);
+        const nonStructuralIndices = currentFieldObj.excludingFieldBlockIndexArr.filter(
+          idx => !this.getStandaloneNoteLinkInfoFromComment(safeComments[idx])
+        );
+        if (nonStructuralIndices.length === 0) {
+          sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
+          return;
+        }
+        const targetFieldSet = new Set(this.parseNoteComments(targetNote).htmlCommentsObjArr.map(f => this.normalizeFieldName(f.text)));
+        const fallbackField = targetFieldSet.has(fieldName) ? fieldName : (targetFieldSet.has("相关思考") ? "相关思考" : "摘录");
+        const extracted = this.extractComments(sourceNote, nonStructuralIndices, {
+          createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false,
+        });
+        this.mergeKnowledgeSourceChecked(targetNote, extracted);
+        this.cleanupExtractedContentLinks(sourceNote, nonStructuralIndices);
+        sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
+        this.autoMoveNewContentToField(targetNote, fallbackField, toBottom, false);
+        return;
+      }
+
+      const targetFieldNamesNow = new Set(this.parseNoteComments(targetNote).htmlCommentsObjArr.map(f => this.normalizeFieldName(f.text)));
+      const mappedTargetField = targetFieldNamesNow.has(fieldName) ? fieldName : (fieldMapping[fieldName] || fieldName);
+      const targetFieldName = this.normalizeFieldName(this.resolveFieldName(mappedTargetField, targetType));
       if (currentFieldObj.excludingFieldBlockIndexArr.length === 0) {
         sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
         return;
@@ -10160,14 +10082,37 @@ class KnowledgeBaseTemplate {
   static renewKnowledgeNotes(targetNote, sourceNote, options = {}) {
     try {
       let mergeOptions = options;
+      let repairTargetTemplateRole = "";
       if (typeof KnowledgeBaseMergeTransaction !== "undefined" && typeof KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup === "function") {
-        mergeOptions = { ...options, _preparedMerge: KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup(this, targetNote, sourceNote, options) };
+        try {
+          mergeOptions = { ...options, _preparedMerge: KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup(this, targetNote, sourceNote, options) };
+        } catch (prepError) {
+          const msg = prepError && prepError.message ? String(prepError.message) : String(prepError);
+          const candidateRole = (typeof this.getNoteType === "function" && this.getNoteType(targetNote))
+            || (typeof this.getNoteTypeByColor === "function" && this.getNoteTypeByColor(targetNote && targetNote.colorIndex))
+            || "";
+          const canAutoRepairTarget = /缺少字段/.test(msg)
+            && candidateRole
+            && this.types
+            && this.types[candidateRole]
+            && typeof this.hasHtmlCommentSafe === "function"
+            && this.hasHtmlCommentSafe(targetNote)
+            && typeof this.ensureLegacyCardTemplate === "function"
+            && typeof this.requireMakeCardTemplate === "function";
+          if (!canAutoRepairTarget) throw prepError;
+          repairTargetTemplateRole = candidateRole;
+          mergeOptions = { ...options };
+          delete mergeOptions._preparedMerge;
+        }
       }
       let result = null, failure = null, completed = false, accepting = true, entered = false;
       const execute = () => {
         if (!accepting || entered) return;
         entered = true;
         try {
+          if (repairTargetTemplateRole) {
+            this.ensureLegacyCardTemplate(targetNote, repairTargetTemplateRole, { preserveLinks: true });
+          }
           result = this.renewKnowledgeNotesInTransaction(targetNote, sourceNote, mergeOptions);
           if (result && (result.success || result.committed) && !result.requiresUndo && typeof options.afterMergeInTransaction === "function") {
             options.afterMergeInTransaction(result);
@@ -10291,15 +10236,34 @@ class KnowledgeBaseTemplate {
    * @returns {Object} 字段映射表
    */
   static buildFieldMapping(sourceType, targetType) {
-    const mapping = {};
-    
-    // 特殊处理：思想方法 -> 命题
-    if (sourceType === '思想方法' && targetType === '命题') {
-      mapping['原理'] = '证明';
+    const mapping = {
+      '关键词、标签': '关键词',
+    };
+
+    const mainFieldByTarget = {
+      '命题': '证明',
+      '例子': '证明',
+      '思想方法': '原理',
+      '反例': '反例',
+    };
+    const targetMainField = mainFieldByTarget[targetType];
+    if (targetMainField) {
+      for (const srcMain of [
+        '证明', '原理', '核心思路', '反例',
+        '所需知识', '所需命题', '所需知识命题', '所需结论',
+        '证明关键点', '证明过程相关知识', '证明体现的思想方法',
+      ]) {
+        if (srcMain !== targetMainField) mapping[srcMain] = targetMainField;
+      }
     }
-    
-    // 后续可以添加更多特殊映射规则
-    
+
+    for (const legacyThought of [
+      '归纳总结', 'remark', '解释', '相关定理性质', '相关反例',
+      '相关定义', '相关命题', '相关概念',
+    ]) {
+      mapping[legacyThought] = '相关思考';
+    }
+
     return mapping;
   }
 
@@ -12347,14 +12311,14 @@ class KnowledgeBaseTemplate {
     const commentText = this.getSafeCommentText(comment).trim();
     if (!commentText) return null;
 
-    if (commentType === "linkComment") {
+    if (commentType === "linkComment" || ((commentType === "markdownComment" || commentType === "textComment") && /^marginnote[34]app:\/\/note\/[A-Za-z0-9-]+$/i.test(commentText))) {
       const noteId = this.extractNoteIdFromLinkUrl(commentText);
       if (!noteId) return null;
       return {
         url: commentText,
         noteId,
         displayText: "",
-        native: true,
+        native: commentType === "linkComment",
       };
     }
 
@@ -15520,6 +15484,7 @@ class KnowledgeBaseTemplate {
         try {
           if (typeof options.beforeCreate === "function") options.beforeCreate()
           mutationStarted = true
+          if (note.notebookId && typeof MNUtil.refreshAfterDBChanged === "function") MNUtil.refreshAfterDBChanged(note.notebookId)
           block()
           if (typeof options.afterCreate === "function") options.afterCreate(lastClassificationNote)
           completed = true
@@ -15568,13 +15533,6 @@ class KnowledgeBaseTemplate {
         KnowledgeBaseUtils.log(e, "addTemplate:logError");
       }
       if (lastClassificationNote) {
-        KnowledgeBaseUtils.persistentDiagnosticStage(diagnosticSession, 'finalizeTemplateCreation.skipBroadRefreshNotes', {
-          reason: 'avoid_link_heavy_refresh_freeze',
-          sourceNoteId: note ? note.noteId : '',
-          createdNoteId: lastClassificationNote ? lastClassificationNote.noteId : '',
-        })
-        this.refreshTemplateCreationNotes(note, lastClassificationNote, diagnosticSession);
-        this.refreshCreatedTemplateNotesForFocus(createdTemplateNotes.length ? createdTemplateNotes : [lastClassificationNote], diagnosticSession);
         this.scheduleTemplateCreationSearchRefresh(createdTemplateNotes.length ? createdTemplateNotes : [lastClassificationNote], diagnosticSession);
         if (focusLastNote) {
           this.focusCreatedTemplateNote(lastClassificationNote, 0.3, diagnosticSession);
@@ -16295,6 +16253,7 @@ class KnowledgeBaseTemplate {
       lines.forEach((line) => {
         const titles = this.buildTemplateChainTitles(line, mode, baseTitle)
         if (!titles.length) { return }
+        if (note.notebookId && typeof MNUtil.refreshAfterDBChanged === "function") MNUtil.refreshAfterDBChanged(note.notebookId)
         if (mode === "sibling") {
           createSiblingChain(note, titles)
         } else if (mode === "up") {
@@ -16309,8 +16268,6 @@ class KnowledgeBaseTemplate {
     })
 
     if (result.lastNote) {
-      this.refreshTemplateCreationNotes(note, result.lastNote)
-      this.refreshCreatedTemplateNotesForFocus(result.createdNotes && result.createdNotes.length ? result.createdNotes : [result.lastNote])
       this.scheduleTemplateCreationSearchRefresh(result.createdNotes)
       if (focusLastNote) {
         this.focusCreatedTemplateNote(result.lastNote, 0.3)
@@ -16850,6 +16807,45 @@ class KnowledgeBaseTemplate {
    * 
    * @param {MNNote} note - 要处理的卡片
    */
+  static replaceRoleFirstFieldInTransaction(note, targetType) {
+    const fieldMapping = {
+      "命题": "证明",
+      "例子": "证明",
+      "反例": "反例",
+      "思想方法": "原理"
+    };
+    const targetField = fieldMapping[targetType];
+    if (!targetField) return false;
+    const commentsObj = this.parseNoteComments(note);
+    const htmlCommentsObjArr = commentsObj && Array.isArray(commentsObj.htmlCommentsObjArr)
+      ? commentsObj.htmlCommentsObjArr
+      : [];
+    if (htmlCommentsObjArr.length === 0) return false;
+    const firstFieldObj = htmlCommentsObjArr[0];
+    const firstFieldText = this.normalizeFieldName(String(firstFieldObj.text || ""));
+    if (firstFieldText === targetField || !["证明", "原理", "反例"].includes(firstFieldText)) {
+      return false;
+    }
+    const rawIndices = typeof this.getRawCommentIndicesForManagerIndices === "function"
+      ? this.getRawCommentIndicesForManagerIndices(note, [firstFieldObj.index])
+      : [firstFieldObj.index];
+    if (!Array.isArray(rawIndices) || rawIndices.length !== 1 || !Number.isInteger(rawIndices[0])) {
+      throw new Error("无法唯一定位待替换的首字段评论位置");
+    }
+    const rawFirstIndex = rawIndices[0];
+    const templateNoteId = this.singleHtmlCommentTemplateNoteIds && this.singleHtmlCommentTemplateNoteIds[targetField];
+    if (!templateNoteId) {
+      throw new Error("未找到目标字段的模板卡片 ID: " + targetField);
+    }
+    note.removeCommentByIndex(rawFirstIndex);
+    this.cloneAndMergeById(note, templateNoteId);
+    const newFieldIndex = note.comments.length - 1;
+    if (newFieldIndex !== rawFirstIndex) {
+      note.moveComment(newFieldIndex, rawFirstIndex);
+    }
+    return true;
+  }
+
   static replaceFirstFieldIfNeeded(note) {
     try {
       // 获取标题中的类型（当前类型）
@@ -16874,66 +16870,14 @@ class KnowledgeBaseTemplate {
       if (!targetTypes.includes(targetType) || !targetTypes.includes(titleType)) {
         return;
       }
-      
-      // 确定需要替换的字段名
-      let fieldMapping = {
-        "命题": "证明",
-        "例子": "证明", 
-        "反例": "反例",
-        "思想方法": "原理"
-      };
-      
-      // 解析评论，找到第一个 HtmlComment 字段
-      let commentsObj = this.parseNoteComments(note);
-      let htmlCommentsObjArr = commentsObj.htmlCommentsObjArr;
-      
-      if (htmlCommentsObjArr.length === 0) {
-        return; // 没有字段，不需要处理
-      }
-      
-      // 获取第一个字段的信息
-      let firstFieldObj = htmlCommentsObjArr[0];
-      let firstFieldIndex = firstFieldObj.index; // 使用 index 而不是 fieldIndex
-      let firstFieldText = firstFieldObj.text; // 字段的文本内容
-      
-      // 命题和例子的字段相同，不需要替换
-      if ((titleType === "命题" && targetType === "例子") || 
+      if ((titleType === "命题" && targetType === "例子") ||
           (titleType === "例子" && targetType === "命题")) {
-        return;
-      }
-      
-      // 检查第一个字段是否已经是目标字段
-      if (firstFieldText === fieldMapping[targetType]) {
-        return;
-      }
-      
-      let currentField = fieldMapping[titleType];
-      let targetField = fieldMapping[targetType];
-      
-      // 如果字段相同，不需要替换
-      if (currentField === targetField) {
         return;
       }
       
       MNUtil.undoGrouping(() => {
         try {
-          // 获取新字段的模板内容
-          let templateNoteId = this.singleHtmlCommentTemplateNoteIds[targetField];
-          if (!templateNoteId) {
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', "未找到目标字段的模板卡片 ID: " + targetField);
-            return;
-          }
-          
-          // 先删除原来的第一个字段
-          note.removeCommentByIndex(firstFieldIndex);
-          
-          // 克隆并合并只包含新字段的模板卡片
-          this.cloneAndMergeById(note, templateNoteId);
-          
-          // 新字段被添加到最后，需要移动到第一个位置（原字段的位置）
-          let newFieldIndex = note.comments.length - 1; // 新字段在最后
-          note.moveComment(newFieldIndex, firstFieldIndex);
-          
+          this.replaceRoleFirstFieldInTransaction(note, targetType);
         } catch (error) {
           KnowledgeBaseUtils.emitRuntimeLog('ERROR', "替换字段时出错: " + error.toString());
         }
@@ -23462,12 +23406,7 @@ class KnowledgeBaseTemplate {
       this.changeTitle(note, false, "定义", { syncContainLinks: false }) // 修改卡片标题
       this.changeNoteColor(note, "定义") // 修改卡片颜色
       this.linkParentNote(note, false) // 链接广义的父卡片（可能是链接归类卡片）
-      if (options.refresh !== false) {
-        this.refreshNote(note)
-        if (note.parentNote) {
-          this.refreshNote(note.parentNote)
-        }
-      }
+      if (options.refresh !== false) this.refreshNote(note)
 
       return note
     } catch (error) {
@@ -23774,6 +23713,79 @@ class KnowledgeBaseIndexer {
       links.push({ noteId, url });
     });
     return links;
+  }
+
+  /**
+   * 导出证明类字段内的有序评论结构快照（仅采集非空证明卡片，不读取图片或手写字节）。
+   * 供章节预备与局部整理阶段审查旧式割裂证明（text + linkComment）并安全生成 proofUpgrades。
+   */
+  static extractProofComments(note, noteType) {
+    if (!note || !["命题", "例子", "反例", "思想方法"].includes(noteType)) return [];
+    try {
+      const commentsObj = KnowledgeBaseTemplate.parseNoteComments(note);
+      const fields = commentsObj && Array.isArray(commentsObj.htmlCommentsObjArr)
+        ? commentsObj.htmlCommentsObjArr
+        : [];
+      if (fields.length === 0) return [];
+      const comments = KnowledgeBaseTemplate.getSafeComments(note, true);
+      if (comments.length === 0) return [];
+      const targetNorm = KnowledgeBaseTemplate.normalizeFieldName(
+        KnowledgeBaseTemplate.resolveFieldName("证明", noteType)
+      );
+      if (!targetNorm) return [];
+      const out = [];
+      for (const field of fields) {
+        const fieldNorm = KnowledgeBaseTemplate.normalizeFieldName(field && field.text ? field.text : "");
+        if (fieldNorm !== targetNorm) continue;
+        const indices = Array.isArray(field.excludingFieldBlockIndexArr)
+          ? field.excludingFieldBlockIndexArr
+          : [];
+        for (const index of indices) {
+          if (out.length >= 60) break;
+          const cm = comments[index];
+          if (!cm) continue;
+          const cType = KnowledgeBaseTemplate.getSafeCommentType(cm);
+          const hasDrawing = Boolean(cm.paint || cm.drawing)
+            || cType === "drawingComment"
+            || cType.includes("Drawing");
+          const hasImage = Boolean(cm.q_hpic || cm.image)
+            || cType === "imageComment"
+            || cType === "mergedImageComment";
+          if (hasDrawing || hasImage) {
+            out.push({ index, kind: hasDrawing ? "drawing" : "image" });
+            continue;
+          }
+          const rawText = String(KnowledgeBaseTemplate.getSafeCommentText(cm) || cm.markdown || cm.q_htext || "").trim();
+          if (cType === "linkComment" || cType === "LinkNote") {
+            const linkId = typeof KnowledgeBaseTemplate.extractNoteIdFromLinkUrl === "function"
+              ? String(KnowledgeBaseTemplate.extractNoteIdFromLinkUrl(rawText) || "").trim().toUpperCase()
+              : "";
+            if (linkId) {
+              out.push({ index, kind: "link", linkNoteId: linkId });
+            } else if (rawText) {
+              out.push({ index, kind: "text", text: rawText.slice(0, 2000) });
+            }
+            continue;
+          }
+          if (!rawText) continue;
+          let kind = "text";
+          if (cType === "markdownComment" || Boolean(cm.markdown)) {
+            kind = /^<span\b/i.test(rawText) ? "htmlmd" : "markdown";
+          } else if (cType === "mergedTextComment") {
+            kind = "mergedExcerpt";
+          }
+          out.push({
+            index,
+            kind,
+            text: rawText.length <= 2000 ? rawText : `${rawText.slice(0, 1999)}…`,
+          });
+        }
+        if (out.length >= 60) break;
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
   }
 
   /**
@@ -24247,6 +24259,12 @@ class KnowledgeBaseIndexer {
       entry.searchText = this.buildSearchText(parsedTitle, noteType, keywordsContent);
       const supplementalSearchText = this.extractSupplementalSearchText(note, noteType);
       entry.proofLinks = this.extractProofLinks(note, noteType);
+      const proofComments = typeof this.extractProofComments === "function"
+        ? this.extractProofComments(note, noteType)
+        : [];
+      if (proofComments.length > 0) {
+        entry.proofComments = proofComments;
+      }
       entry.searchEvidence = this.buildSearchEvidence(
         entry,
         keywordsContent,
@@ -35276,6 +35294,73 @@ class HtmlMarkdownUtils {
           maxLevel = Math.max(...nodesWithInfo.map(item => item.level));
       }
 
+      const isNullish = v => v === undefined || v === null || (typeof v === 'object' && String(v) === '[object NSNull]');
+      const strVal = v => isNullish(v) ? '' : String(v);
+      const extractNodeIdFromUrl = rawUrl => {
+          const m = strVal(rawUrl).trim().match(/^marginnote\d*app:\/\/note\/([^\s/?#)]+)/i);
+          return m ? m[1].toUpperCase() : '';
+      };
+      const originalNonLeafIds = new Set();
+      allDescendants.forEach(node => {
+          const ch = node && node.childNotes;
+          if (Array.isArray(ch) && ch.length > 0) {
+              originalNonLeafIds.add(strVal(node.noteId));
+          }
+          const p = node && node.parentNote;
+          if (p && p.noteId) {
+              originalNonLeafIds.add(strVal(p.noteId));
+          }
+      });
+
+      function isStructuralParentLinkComment(c, parentIdUpper) {
+          if (!c || isNullish(c)) return false;
+          const hasExcerptPayload = !!strVal(c.q_htext).trim() || (!isNullish(c.q_hpic) && !!c.q_hpic);
+          if (hasExcerptPayload) return false;
+          const cType = strVal(c.type);
+          if (cType === 'LinkNote' || cType === 'linkComment') {
+              const linked = strVal(c.noteid || c.noteId).trim().toUpperCase() || extractNodeIdFromUrl(c.text);
+              return !!linked && linked === parentIdUpper;
+          }
+          if (cType === 'TextNote' || cType === 'textComment' || cType === 'markdownComment') {
+              const linked = extractNodeIdFromUrl(c.text);
+              return !!linked && linked === parentIdUpper;
+          }
+          return false;
+      }
+
+      function isCleanSingleInferenceComment(c) {
+          if (!c || isNullish(c)) return false;
+          if (!isNullish(c.drawing) && c.drawing) return false;
+          if (!isNullish(c.paint) && c.paint) return false;
+          if (!isNullish(c.audio) && c.audio) return false;
+          if (!isNullish(c.q_hpic) && c.q_hpic) return false;
+          const cType = strVal(c.type);
+          if (!['TextNote', 'textComment', 'markdownComment'].includes(cType)) return false;
+          const txt = strVal(c.text).trim();
+          if (!txt || /[\r\n]/.test(txt)) return false;
+          if (/^(?:-\s+)?<span\b/i.test(txt)) return false;
+          if (/<span\b[^>]*\bid\s*=\s*["']check["'][^>]*>/i.test(txt)) return false;
+          if (/^\s*证明[:：]?\s*$/.test(txt)) return false;
+          if (/^(?:-\s+)?marginnote\d*app:\/\/note\/[^\s]+$/i.test(txt)) return false;
+          return true;
+      }
+
+      function isCleanUntitledInferenceLeaf(currentNode, parentNode, rawTitleText) {
+          if (rawTitleText) return false;
+          const curId = strVal(currentNode && currentNode.noteId);
+          const parentIdUpper = strVal(parentNode && parentNode.noteId).toUpperCase();
+          if (!curId || !parentIdUpper || originalNonLeafIds.has(curId)) return false;
+          if (strVal(currentNode.excerptText).trim()) return false;
+          if (!isNullish(currentNode.excerptPic) && currentNode.excerptPic) return false;
+          const currentChildren = currentNode.childNotes;
+          if (Array.isArray(currentChildren) && currentChildren.length > 0) return false;
+          const rawComments = Array.from(currentNode.comments || []);
+          if (rawComments.length === 0 || rawComments.length > 2) return false;
+          const contentComments = rawComments.filter(c => !isStructuralParentLinkComment(c, parentIdUpper));
+          if (contentComments.length !== 1) return false;
+          return isCleanSingleInferenceComment(contentComments[0]);
+      }
+
       // (移除 aggregatedRawTextFromChildren Map，因为不再需要向上聚合标题文本)
 
       /**
@@ -35330,16 +35415,49 @@ class HtmlMarkdownUtils {
       // 从最深层级开始，逐层向上处理
       for (let currentTreeIndexLevel = maxLevel; currentTreeIndexLevel >= 1; currentTreeIndexLevel--) {
           const nodesAtThisLevel = nodesWithInfo.filter(item => item.level === currentTreeIndexLevel);
+          let pendingUntitledRun = null;
+
+          const flushUntitledRun = () => {
+              const run = pendingUntitledRun;
+              pendingUntitledRun = null;
+              if (!run || run.count < 2 || !run.parentNode) return;
+              const p = run.parentNode;
+              if (typeof p.removeCommentByIndex !== 'function' || typeof p.appendMarkdownComment !== 'function') return;
+              const pComments = Array.from(p.comments || []);
+              const collected = [];
+              for (let idx = pComments.length - 1; idx >= 0 && collected.length < run.count; idx--) {
+                  const c = pComments[idx];
+                  const cType = strVal(c && c.type);
+                  const linkedUpper = strVal(c && (c.noteid || c.noteId)).trim().toUpperCase();
+                  if (cType === 'LinkNote' && run.sourceIdsUpper.has(linkedUpper) &&
+                      !strVal(c.q_htext).trim() && (isNullish(c.q_hpic) || !c.q_hpic)) {
+                      continue;
+                  }
+                  if (!isCleanSingleInferenceComment(c)) {
+                      return;
+                  }
+                  collected.push({ index: idx, text: strVal(c.text).trim() });
+              }
+              if (collected.length !== run.count) return;
+              const orderedTexts = collected.slice().reverse().map(entry => entry.text);
+              const joinedText = orderedTexts.join(' ');
+              for (const entry of collected) {
+                  p.removeCommentByIndex(entry.index);
+              }
+              p.appendMarkdownComment(joinedText);
+          };
 
           for (const item of nodesAtThisLevel) {
               const currentNode = item.node;
               const parentNode = currentNode.parentNote;
 
               if (!parentNode) {
+                  flushUntitledRun();
                   MNUtil.error(`层级 ${currentTreeIndexLevel} 的笔记 ${currentNode.id || '(无ID)'} 没有父笔记。已跳过。`);
                   continue;
               }
               if (String(parentNode.noteId) !== String(rootFocusNote.noteId) && !allDescendantIds.has(String(parentNode.noteId))) {
+                  flushUntitledRun();
                   MNUtil.warn(`笔记 ${currentNode.id} 的父笔记 ${parentNode.id} 不在 rootFocusNote 后代笔记的合并范围内。已跳过此笔记的合并。`);
                   continue;
               }
@@ -35366,6 +35484,13 @@ class HtmlMarkdownUtils {
                   rawTextFromTitle = "";
               }
               rawTextFromTitle = rawTextFromTitle.trim();
+
+              const parentIdStr = String(parentNode.noteId);
+              const canConcatUntitled = typeof currentNode.mergeInto === 'function' &&
+                  isCleanUntitledInferenceLeaf(currentNode, parentNode, rawTextFromTitle);
+              if (!canConcatUntitled || (pendingUntitledRun && pendingUntitledRun.parentId !== parentIdStr)) {
+                  flushUntitledRun();
+              }
 
               // 3. 如果提供了 firstLevelType，将标题转换为带样式的评论
               if (firstLevelType) {
@@ -35411,11 +35536,29 @@ class HtmlMarkdownUtils {
 
               // 5. 执行 currentNode（现在已无标题，但包含其原有评论、子节点等）到 parentNode 的结构性合并。
               if (typeof currentNode.mergeInto === 'function') {
+                  const curIdUpper = strVal(currentNode.noteId).toUpperCase();
                   currentNode.mergeInto(parentNode);
+                  if (canConcatUntitled) {
+                      if (!pendingUntitledRun) {
+                          pendingUntitledRun = {
+                              parentNode,
+                              parentId: parentIdStr,
+                              count: 1,
+                              sourceIdsUpper: new Set([curIdUpper]),
+                          };
+                      } else {
+                          pendingUntitledRun.parentNode = parentNode;
+                          pendingUntitledRun.count += 1;
+                          pendingUntitledRun.sourceIdsUpper.add(curIdUpper);
+                      }
+                  }
               } else {
+                  flushUntitledRun();
                   MNUtil.warn(`笔记 ${currentNode.id || '(无ID)'} 上未找到 mergeInto 方法。结构性合并已跳过。`);
               }
           }
+
+          flushUntitledRun();
       }
       
       rootFocusNote.focusInMindMap(0.5);

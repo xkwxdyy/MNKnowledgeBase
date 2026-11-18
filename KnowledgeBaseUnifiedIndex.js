@@ -2,9 +2,12 @@
  * Only verified generations become visible; indexing never edits source cards. */
 var KnowledgeBaseUnifiedIndex = (function () {
   'use strict'
-  var busy = false
+  var busySources = new Set()
   var targetTypes = ['定义', '命题', '例子', '反例', '归类', '思想方法', '问题']
   function id(note) { return String(note && note.noteId || '').trim().toUpperCase() }
+  async function report(deps, phase, processedCount, totalCount, validCount) {
+    if (deps.progress) await deps.progress({ phase: phase, processedCount: processedCount || 0, totalCount: totalCount || 0, validCount: validCount || 0 })
+  }
   function normalize(value) {
     var text = String(value || '').trim()
     var match = text.match(/(?:marginnote4app:\/\/note\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
@@ -21,6 +24,37 @@ var KnowledgeBaseUnifiedIndex = (function () {
     })
     return notes
   }
+  function readOnlyNote(note, deps) {
+    if (Array.isArray(note._mnkbReadOnlyIndexComments)) return note
+    var template = deps.template
+    // Index readers need comment text/types, never MNComment.new's backlink,
+    // summary-link or native comment-state processing. Keep raw comments intact.
+    var rawComments = deps.minimalDiagnostics ? [] : template.getSafeComments(note, false)
+    var comments = rawComments.map(function (comment, index) {
+      var type = template.getSafeCommentType(comment)
+      if (['TextNote', 'HtmlNote', 'LinkNote'].indexOf(type) < 0) return comment
+      var text = template.getSafeCommentText(comment)
+      if (type === 'TextNote') {
+        type = /^#\S/.test(text) ? 'tagComment' : /^marginnote\dapp:\/\/note\//.test(text)
+          ? (text.indexOf('summary') >= 0 ? 'summaryComment' : 'linkComment')
+          : comment.markdown ? 'markdownComment' : 'textComment'
+      } else if (type === 'HtmlNote') type = 'HtmlComment'
+      else if (type === 'LinkNote') {
+        type = comment.q_hblank ? 'blankImageComment' : comment.draft ? 'mergedChildMapComment'
+          : comment.q_hpic && !template.isNSNullLike(comment.q_hpic) ? 'mergedImageComment'
+          : comment.markdown ? 'mergedMarkdownComment' : 'mergedTextComment'
+        if (!text) text = template.getSafeCommentText({ text: comment.q_htext })
+      }
+      return { type: type, text: text, detail: comment, index: index, noteid: comment && comment.noteid }
+    })
+    var view = Object.create(note)
+    Object.defineProperties(view, {
+      comments: { value: rawComments },
+      MNComments: { value: comments },
+      _mnkbReadOnlyIndexComments: { value: comments },
+    })
+    return view
+  }
   async function collect(rootNotes, source, deps) {
     var queue = [], visited = new Set(), entries = new Map()
     rootNotes.forEach(function (root) {
@@ -30,13 +64,20 @@ var KnowledgeBaseUnifiedIndex = (function () {
       var previous = entries.get(id(note))
       if (!previous || previous.rank <= rank) entries.set(id(note), { note: note, options: plan, rank: rank })
     }
+    var lastYield = Date.now()
     for (var i = 0; i < queue.length; i++) {
-      if (i % 50 === 0) await deps.yield()
+      if (i % 20 === 0 || Date.now() - lastYield >= 8) {
+        await report(deps, 'scanning', visited.size, queue.length)
+        await deps.yield(); lastYield = Date.now()
+      }
       var item = queue[i], note = item.note, key = id(note)
+      queue[i] = null
       if (!key) throw new Error('索引子卡片无法读取')
       var visitKey = [key, item.mode, item.type, item.mode === 'main' ? id(item.root) : ''].join('|')
       if (visited.has(visitKey)) continue
       visited.add(visitKey)
+      if (deps.checkpoint) deps.checkpoint(source, key, 'collect.beforeComments', { processedCount: i, queuedCount: queue.length })
+      note = readOnlyNote(note, deps)
       var mode = item.mode, type = item.type, template = deps.template
       var plan = { includeAllText: true }, rank = 1
       if (deps.checkpoint) deps.checkpoint(source, key, 'collect.beforeChildNotes', { processedCount: i, queuedCount: queue.length })
@@ -85,6 +126,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     return Array.from(entries.values()).filter(function (item) { return source === 'main' || !deps.skipIds || !deps.skipIds.has(id(item.note)) })
   }
   function cardText(note, deps) {
+    note = readOnlyNote(note, deps)
     var parts = [], seen = new Set(), template = deps.template
     function append(value, html) {
       var text = String(value || '')
@@ -94,17 +136,18 @@ var KnowledgeBaseUnifiedIndex = (function () {
       if (text && !seen.has(text)) { seen.add(text); parts.push(text) }
     }
     append(note.text); append(deps.main.extractExcerptAreaText(note))
-    Array.from(note.MNComments || []).concat(Array.from(note.comments || [])).forEach(function (comment) {
+    note.MNComments.forEach(function (comment) {
       var type = template.getSafeCommentType(comment)
       if (['textComment', 'markdownComment', 'mergedTextComment', 'HtmlComment'].indexOf(type) >= 0) append(template.getSafeCommentText(comment), type === 'HtmlComment' || type === 'markdownComment')
     })
     return parts.join(' ')
   }
   function buildEntry(item, source, mode, deps, score) {
-    var note = item.note, options = Object.assign({ skipRenewLinks: true, usageScore: score || 0, diagnostic: { steps: [], reasons: [] } }, item.options)
+    var note = readOnlyNote(item.note, deps), options = Object.assign({ skipRenewLinks: true, usageScore: score || 0, diagnostic: { steps: [], reasons: [] } }, source === 'main' ? {} : deps.buildOptions, item.options)
     var entry = source === 'main' ? deps.main.buildIndexEntry(note, mode, options) : deps.secondary.buildIndexEntry(note, mode, options)
     if (options.diagnostic.reason === 'build-exception') throw new Error('卡片索引构建失败：' + id(note))
     if (source === 'main' || deps.template.isRequiredPropositionsClassification(note)) return entry
+    if (options.titleOnly) return entry
     var content = cardText(note, deps), title = deps.main.normalizeSupplementalSearchText(note.noteTitle || note.title || '')
     if (!entry && (title || content)) entry = { id: note.noteId, title: title, type: deps.template.getNoteType(note) || '历史卡片', parentId: note.parentNoteId || null, isTemplated: false, usageScore: score || 0 }
     if (!entry) return null
@@ -132,19 +175,22 @@ var KnowledgeBaseUnifiedIndex = (function () {
   }
   async function buildGeneration(rootNotes, source, mode, deps) {
     if (deps.assertCurrent) deps.assertCurrent()
-    if (source === 'main' && deps.prepareMain) deps.prepareMain()
     var prefix = source === 'main' ? 'kb-search-index-' + mode : source === 'intermediate' ? 'intermediate-kb-index' : 'literature-classification-kb-index'
     var path = deps.folder + '/' + prefix + '-manifest.json'
     var incrementalPath = deps.folder + '/' + (source === 'main' ? 'kb-incremental-index' : source === 'intermediate' ? 'intermediate-kb-incremental-index' : prefix + '-incremental-index') + '.json'
     var previous = deps.read(path), incremental = deps.read(incrementalPath)
     var baseline = JSON.stringify(incremental), previousSignature = JSON.stringify(previous)
+    await report(deps, 'preparing', 0, rootNotes.length)
+    await deps.yield()
+    if (source === 'main' && deps.prepareMain) deps.prepareMain()
     var generation = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
     var manifest = { metadata: { version: source === 'main' ? '3.0' : '2.0', type: source, mode: mode, indexPrefix: prefix, generation: generation, totalCards: 0, totalParts: 0, partSize: 500, targetTypes: targetTypes, rootIds: rootNotes.map(id), tempFiles: [] }, parts: [] }
     var scores = source === 'main' ? deps.main.getPersistedUsageScoreMap(mode) : deps.secondary.getPersistedUsageScoreMap(prefix)
     var items = await collect(rootNotes, source, deps), batch = []
     function writeVerified(file, payload) {
+      var expected = JSON.stringify(payload)
       if (deps.assertCurrent) deps.assertCurrent()
-      if (deps.write(file, payload) === false || JSON.stringify(deps.read(file)) !== JSON.stringify(payload)) throw new Error('索引文件保存校验失败：' + file.split('/').pop())
+      if (deps.write(file, payload) === false || JSON.stringify(deps.read(file)) !== expected) throw new Error('索引文件保存校验失败：' + file.split('/').pop())
     }
     function flush() {
       if (!batch.length) return
@@ -153,13 +199,19 @@ var KnowledgeBaseUnifiedIndex = (function () {
       manifest.parts.push({ partNumber: number, filename: filename, cardCount: batch.length, count: batch.length })
       batch = []
     }
+    var lastYield = Date.now()
     for (var i = 0; i < items.length; i++) {
-      if (i % 50 === 0) await deps.yield()
+      if (i % 20 === 0 || Date.now() - lastYield >= 8) {
+        await report(deps, 'building', i, items.length, manifest.metadata.totalCards)
+        await deps.yield(); lastYield = Date.now()
+      }
       if (deps.checkpoint) deps.checkpoint(source, id(items[i].note), 'beforeBuildEntry', { processedCount: i, totalEstimatedCount: items.length })
       var entry = buildEntry(items[i], source, mode, deps, scores.get(String(items[i].note.noteId)))
       if (entry) { batch.push(entry); manifest.metadata.totalCards += 1 }
       if (batch.length >= manifest.metadata.partSize) flush()
     }
+    await report(deps, 'saving', items.length, items.length, manifest.metadata.totalCards)
+    await deps.yield()
     flush()
     if (deps.assertCurrent) deps.assertCurrent()
     if (JSON.stringify(deps.read(incrementalPath)) !== baseline || JSON.stringify(deps.read(path)) !== previousSignature) throw new Error('索引期间已有索引更新，请重新执行')
@@ -171,24 +223,35 @@ var KnowledgeBaseUnifiedIndex = (function () {
       writeVerified(path, manifest)
       writeVerified(incrementalPath, { metadata: { version: source === 'main' ? 'incremental-1.0' : 'intermediate-incremental-1.0', cardCount: 0, lastUpdated: manifest.metadata.lastUpdated }, cards: [] })
     } catch (error) {
-      if (previous) deps.write(path, previous)
-      else deps.write(path, { metadata: { totalCards: 0, totalParts: 0 }, parts: [] })
-      if (incremental) deps.write(incrementalPath, incremental)
+      var restoreFailures = []
+      function restore(file, payload) {
+        try { writeVerified(file, payload) }
+        catch (_) { restoreFailures.push(file.split('/').pop()) }
+      }
+      restore(path, previous || { metadata: { totalCards: 0, totalParts: 0 }, parts: [] })
+      if (incremental) restore(incrementalPath, incremental)
+      if (restoreFailures.length) throw new Error(String(error && error.message || error) + '；旧索引恢复校验失败：' + restoreFailures.join('、'))
       throw error
     }
     return manifest
   }
-  async function run(tasks) {
-    if (busy) throw new Error('知识库索引正在运行，请等待本次处理结束')
-    busy = true
+  async function run(tasks, lifecycle) {
+    var sources = Array.from(new Set(tasks.map(function (task) { return task.source })))
+    if (sources.some(function (source) { return busySources.has(source) })) throw new Error('该来源的知识库索引正在运行，请等待本次处理结束')
+    sources.forEach(function (source) { busySources.add(source) })
     var results = []
     try {
+      if (lifecycle && lifecycle.start) await lifecycle.start()
       for (var task of tasks) {
         try { results.push({ source: task.source, manifest: await task.build() }) }
         catch (error) { results.push({ source: task.source, error: String(error && error.message || error) }) }
       }
+      if (lifecycle && lifecycle.finish) await lifecycle.finish(results)
       return results
-    } finally { busy = false }
+    } catch (error) {
+      if (lifecycle && lifecycle.error) await lifecycle.error(error)
+      throw error
+    } finally { sources.forEach(function (source) { busySources.delete(source) }) }
   }
   return { roots: roots, collect: collect, cardText: cardText, buildEntry: buildEntry, build: build, run: run }
 })()

@@ -268,7 +268,7 @@ async function test(name, fn) {
         return owner.addChild(h.grouping('CREATED', `“${title}”相关${type}`));
       };
       h.Template.linkParentNote = child => h.calls.links.push(child.noteId);
-      h.Template.refreshTemplateCreationNotes = (owner, child) => h.calls.refresh.push([owner.noteId, child.noteId]);
+      h.Template.refreshTemplateCreationNotes = () => assert.fail('grouping must rely on the undo refresh');
       const created = h.Template.createRequiredPropositionsClassification(parent);
       assert.equal(h.Template.createRequiredPropositionsClassification(parent), created);
       assert.equal(h.calls.create, existingTitle ? 0 : 1);
@@ -306,7 +306,8 @@ async function test(name, fn) {
         h.context.MNUtil.delay = seconds => new Promise(resolve => scheduled.push({ seconds, resolve }));
         let inGroup = false;
         h.context.MNUtil.undoGrouping = run => {
-          inGroup = true; try { run(); } finally { inGroup = false; events.push('group-finished'); }
+          inGroup = true;
+          try { run(); } finally { inGroup = false; events.push('group-finished', 'host-refresh-requested'); }
         };
         const group = h.grouping('TARGET', existingTitle || '所需知识');
         group.focusInMindMap = duration => {
@@ -315,13 +316,12 @@ async function test(name, fn) {
         if (existingTitle) parent.addChild(group);
         h.Template.createClassificationNoteAsChildNote = owner => owner.addChild(group);
         h.Template.linkParentNote = () => {};
-        h.Template.refreshTemplateCreationNotes = () => events.push('refresh');
+        h.Template.refreshTemplateCreationNotes = () => assert.fail('extra refresh after the grouping write');
         assert.equal(h.Template[method](parent), group);
         assert.equal(events.includes('focus:TARGET'), false, 'focus must wait for native refresh');
         assert.equal(scheduled.length, 1, 'new and reused groupings must both schedule focus');
         assert.equal(scheduled[0].seconds, 0.2);
-        if (!existingTitle) assert.deepEqual(events, method === 'createRequiredKnowledgeClassification'
-          ? ['group-finished'] : ['group-finished', 'refresh']);
+        assert.deepEqual(events, existingTitle ? [] : ['group-finished', 'host-refresh-requested']);
         scheduled[0].resolve(); await Promise.resolve(); await Promise.resolve();
         assert.equal(events.at(-1), 'focus:TARGET');
         assert.deepEqual(h.calls.errors, []); assert.deepEqual(h.calls.hud, []);

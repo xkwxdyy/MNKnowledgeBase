@@ -30,7 +30,13 @@ async function fixture({ missing = false, unknown = false, cancel = false, chang
       async userSelect() { events.push(['choose']); if (changed) old.title = 'changed'; return cancel ? 0 : 2; } },
     _xdyy_getSafeFocusNotesFromContext: ctx => ctx.focusNotes,
     _xdyy_invalidateKnowledgeBaseTemplateCaches() {},
-    _xdyy_runUndoGroupingWithoutGlobalDBRefresh(fn) { events.push(['undo']); if (!skipCallback) {try {fn();} catch (_) {}} events.push(['dbRefresh']); context.MNUtil._needRefreshAfterDBChanged = refreshTicks > 0; },
+    _xdyy_runUndoGroupingWithoutGlobalDBRefresh(fn, trigger) {
+      events.push(['undo']);
+      if (!skipCallback) { try { fn(); } catch (_) {} }
+      events.push(['dbRefresh']);
+      if (trigger.cardRefreshNotes?.length) trigger.notifiedNotebookIds = new Set(['BOOK']);
+      else context.MNUtil._needRefreshAfterDBChanged = refreshTicks > 0;
+    },
     _xdyy_refreshNotesAfterMakeCardDBRefresh(notes) { events.push(['refresh', ...notes.map(n => n.noteId)]); },
   };
   Object.assign(context, {
@@ -65,7 +71,7 @@ async function fixture({ missing = false, unknown = false, cancel = false, chang
   const callbackFailed=await fixture({make:false,callbackFailure:true}); assert.match(callbackFailed.error.message,/archive copy failed/); assert.equal(callbackFailed.error.requiresUndo,true); assert.equal(callbackFailed.events.some(e=>e[0]==='focus'),false);
   const skipped=await fixture({skipCallback:true}); assert.match(skipped.error.message,/未同步完成/); assert.equal(skipped.error.requiresUndo,false);
   const ordinaryOld=await fixture({ordinary:true}); assert.equal(ordinaryOld.error,undefined); assert.equal(ordinaryOld.events.some(e=>e[0]==='refresh'),false); assert(ordinaryOld.events.some(e=>e[0]==='selectionGuard')); assert.deepEqual(ordinaryOld.events.find(e=>e[0]==='focus'),['focus','NEW']);
-  const ordinaryNew=await fixture({ordinary:true,newCard:true}); assert.equal(ordinaryNew.error,undefined); assert.equal(ordinaryNew.events.some(e=>e[0]==='refresh'),true); assert.equal(ordinaryNew.events.some(e=>e[0]==='selectionGuard'),false);
+  const ordinaryNew=await fixture({ordinary:true,newCard:true}); assert.equal(ordinaryNew.error,undefined); assert.equal(ordinaryNew.events.some(e=>e[0]==='refresh'),false); assert.deepEqual(ordinaryNew.events.find(e=>e[0]==='focus'),['focus','NEW']); assert.equal(ordinaryNew.events.some(e=>e[0]==='selectionGuard'),false);
   const cancelled = await fixture({ unknown:true, cancel:true }); assert.equal(cancelled.error, undefined); assert.equal(cancelled.events.length,1);
   const selected = await fixture({ unknown:true }); assert.equal(selected.error, undefined); assert.equal(selected.events.find(e => e[0] === 'make')[2], '命题');
   console.log('Toolbar legacy actions: final object, preflight, type selection/cancellation, stale selection and refresh identity passed');

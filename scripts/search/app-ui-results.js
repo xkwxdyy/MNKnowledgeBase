@@ -418,14 +418,14 @@ const CARD_ACTIONS_BASE = Object.freeze([
   { icon: '📄', svg: CARD_ACTION_SVG_ICONS.doc, title: '在文档中定位第一条摘录', action: 'focus-doc' },
   { icon: '🔄', svg: CARD_ACTION_SVG_ICONS.refresh, title: '重新解析并更新索引', action: 'refresh-search-index' },
   { icon: '🔗', svg: CARD_ACTION_SVG_ICONS.biLink, title: '双向链接（二次点击确认）；长按：HTML 卡片 → 脑图选中卡片', action: 'bi-link' },
-  { lines: ['行内', '链接'], title: '复制行内链接', action: 'copy-link', isText: true },
-  { lines: ['复制', 'URL'], title: '复制卡片 URL', action: 'copy-url', isText: true },
+  { label: '行内链接', title: '复制行内链接', action: 'copy-link', isText: true },
+  { label: '复制 URL', title: '复制卡片 URL', action: 'copy-url', isText: true },
   { icon: '📌', svg: CARD_ACTION_SVG_ICONS.pin, title: 'Pin 住卡片（长按：Pin 到 Focus）', action: 'pin-card' },
   { icon: '🌐', svg: CARD_ACTION_SVG_ICONS.localSearch, title: '以此卡为根，局部搜索子孙卡片', action: 'local-search' },
 ]);
 
 const CARD_ACTIONS_WITH_TEMPLATE = Object.freeze([
-  { lines: ['增加', '模板'], title: '增加模板', action: 'add-template', isText: true },
+  { label: '增加模板', svg: CARD_ACTION_SVG_ICONS.addTemplate, title: '增加模板', action: 'add-template', isText: true },
   ...CARD_ACTIONS_BASE,
 ]);
 
@@ -434,16 +434,6 @@ function getCardActions(card) {
     return CARD_ACTIONS_WITH_TEMPLATE;
   }
   return CARD_ACTIONS_BASE;
-}
-
-function appendInlineTextLines(element, lines) {
-  if (!element || !Array.isArray(lines) || !lines.length) return;
-  lines.forEach((line, index) => {
-    if (index > 0) {
-      element.appendChild(document.createElement('br'));
-    }
-    element.appendChild(document.createTextNode(line));
-  });
 }
 
 function sanitizeMarkedHtmlNode(node) {
@@ -717,8 +707,14 @@ function createCardActionIconElement(actionConfig) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = `card-action-icon${actionConfig.isText ? ' text-icon' : ''}`;
-  if (Array.isArray(actionConfig.lines) && actionConfig.lines.length) {
-    appendInlineTextLines(btn, actionConfig.lines);
+  if (actionConfig.label) {
+    // 文字按钮单行显示；空间不足时由浏览器自然折行，不再强制拆成两行。
+    // 带图标的文字按钮（增加模板）在宽格中显示图标，窄格只保留文字。
+    if (actionConfig.svg) btn.innerHTML = actionConfig.svg;
+    const label = document.createElement('span');
+    label.className = 'card-action-label';
+    label.textContent = actionConfig.label;
+    btn.appendChild(label);
   } else if (actionConfig.svg) {
     // 静态常量 SVG，不包含任何卡片数据。
     btn.innerHTML = actionConfig.svg;

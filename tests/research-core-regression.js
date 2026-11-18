@@ -416,7 +416,11 @@ async function tests() {
       KnowledgeBaseUtils: { addErrorLog: error => { throw error } },
     }
     vm.createContext(context)
-    vm.runInContext('class Template {' + actualMake + '}\nthis.KnowledgeBaseTemplate = Template', context)
+    const refreshStart = source.indexOf('  static refreshNote(note) {')
+    const refreshEnd = source.indexOf('\n  /**', refreshStart)
+    assert(refreshStart > 0 && refreshEnd > refreshStart)
+    vm.runInContext('class Template {' + actualMake + source.slice(refreshStart, refreshEnd) +
+      '}\nthis.KnowledgeBaseTemplate = Template', context)
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {
       types: { 归类: { colorIndex: 0 } }, checkExcerptShellLocation() {},

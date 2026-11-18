@@ -694,4 +694,64 @@ test('ordinary siblings inside a retained ancestor merge there and retain their 
   assert.equal(ancestor.comments.at(-1).collapsed, false);
 });
 
+test('consecutive clean untitled single-inference sibling cards concatenate into one space-joined paragraph on upward merge', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  const stepGoal = root.addChild(new h.Note('STEP-INJ', [], { title: '证明 $f$ 是单射' }));
+  stepGoal.addChild(new h.Note('INF-1', [comment('inf-1', '任取 $u,v\\in X$ 满足 $f(u)=f(v)$。', { markdown: true })], { title: '' }));
+  stepGoal.addChild(new h.Note('INF-2', [link('parent-link-2', 'STEP-INJ'), comment('inf-2', '两边作用左逆 $\\varphi$，[由左逆恒等式](marginnote4app://note/REF-1) 得 $\\varphi(f(u))=\\varphi(f(v))$。', { markdown: true })], { title: '' }));
+  stepGoal.addChild(new h.Note('INF-3', [comment('inf-3', '化简即得 $u=v$，故 $f$ 是单射。', { markdown: true })], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root), 'level1');
+  });
+
+  const mdComments = root.comments.filter(c => c.type === 'TextNote');
+  assert.equal(mdComments.length, 2, 'Should produce exactly 1 heading comment + 1 concatenated paragraph comment');
+  assert.match(mdComments[0].text, /<span id="level1"/);
+  assert.equal(
+    mdComments[1].text,
+    '任取 $u,v\\in X$ 满足 $f(u)=f(v)$。 两边作用左逆 $\\varphi$，[由左逆恒等式](marginnote4app://note/REF-1) 得 $\\varphi(f(u))=\\varphi(f(v))$。 化简即得 $u=v$，故 $f$ 是单射。'
+  );
+  assert.deepEqual(foldedTags(root), []);
+});
+
+test('untitled sibling cards with Check marker or >2 comments break concatenation and preserve Check folding', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  root.addChild(new h.Note('U1', [comment('u1', '第一条干净推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U2', [comment('u2', '第二条干净推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U3-CHECKED', [
+    comment('u3-orig', '待自己核验的积分等号。', { markdown: true }),
+    check('u3-check'),
+    drawing('u3-handwriting'),
+  ], { title: '' }));
+  root.addChild(new h.Note('U4', [comment('u4', '核验后的第四条推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U5', [comment('u5', '收尾第五条推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U6-MULTI', [
+    link('u6-parent', 'ROOT'),
+    comment('u6-a', '已有第一段。', { markdown: true }),
+    comment('u6-b', '用户手动补充的第二段（总评论数=3>2）。', { markdown: true }),
+  ], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root));
+  });
+
+  const nonShells = root.comments.filter(c => c.type !== 'LinkNote');
+  assert.equal(nonShells.length, 7);
+  assert.equal(nonShells[0].text, '第一条干净推断。 第二条干净推断。');
+  assert.equal(nonShells[0].collapsed, false);
+  assert.equal(nonShells[1].testTag, 'u3-orig');
+  assert.equal(nonShells[1].collapsed, true);
+  assert.equal(nonShells[2].testTag, 'u3-check');
+  assert.equal(nonShells[2].collapsed, true);
+  assert.equal(nonShells[3].testTag, 'u3-handwriting');
+  assert.equal(nonShells[3].collapsed, false);
+  assert.equal(nonShells[4].text, '核验后的第四条推断。 收尾第五条推断。');
+  assert.equal(nonShells[4].collapsed, false);
+  assert.equal(nonShells[5].testTag, 'u6-a');
+  assert.equal(nonShells[6].testTag, 'u6-b');
+});
+
 console.log(`proof merge Check folding regression: ${passed} scenarios passed`);

@@ -240,7 +240,7 @@ async function run() {
     /MNKB Handwriting OCR Performance/,
     'drawing parsing and rasterization must emit phase timings',
   );
-  assert.match(utilsSource, /MNKB OCR Performance/, 'network/provider OCR must emit a separate timing');
+  assert.match(utilsSource, /logOCRStage\('network.finished', \{ provider, durationMs:/, 'network/provider OCR must emit a separate timing');
   assert.throws(
     () => service.renderDrawingDataURI('%%%'),
     /Base64|base64/,

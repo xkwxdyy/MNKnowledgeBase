@@ -537,16 +537,10 @@ var KnowledgeBaseResearchCore = (function () {
       // DefinitionConcept already presents deferred cards after its outer undo group.
       if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' && KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, make)) return { note: note, pending: true }
       if (!options || !options.present) return { note: make(note), pending: false }
-      // Port Toolbar makeNote's final DB refresh, result/parent refresh and focus; keep the shared card maker.
+      // Present the final result after the write group has requested the host redraw.
       var processed
       maker.runUndoGroupingWithoutGlobalDBRefresh(function () { processed = make(note) }, { feature: 'mnknowledgebase.research.makeCard', finalRefreshAfterDBChanged: true })
-      if (!valid || valid()) {
-        maker.refreshNoteLocally(processed, true)
-        var parent
-        try { parent = processed.parentNote } catch (_) {}
-        if (parent && text(parent.noteId) !== text(processed.noteId)) maker.refreshNoteLocally(parent, false)
-        processed.focusInMindMap(0.3)
-      }
+      if (!valid || valid()) processed.focusInMindMap(0.3)
       var addedToReview = false
       try { addedToReview = !!(options && options.addToReview && MNUtil.isNoteInReview(processed.noteId)) } catch (_) {}
       return { note: processed, pending: false, addedToReview: addedToReview, reviewTask: reviewTask }

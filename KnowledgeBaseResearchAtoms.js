@@ -600,26 +600,89 @@ var KnowledgeBaseResearchAtoms = (function () {
     return '';
   }
 
-  function detectActiveProjectCandidate(owner, studySetId) {
+  function extractLinkedIdsFromField(wrapped, fieldName) {
+    if (!wrapped || !T || typeof T.extractNoteLinkUrlsFromField !== 'function' || typeof T.extractNoteIdFromLinkUrl !== 'function') {
+      return [];
+    }
+    try {
+      const urls = T.extractNoteLinkUrlsFromField(wrapped, fieldName, { rawComments: true }) || [];
+      return urls.map(u => text(T.extractNoteIdFromLinkUrl(u)).trim()).filter(Boolean);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function getRegisteredProjectsInfo(owner, studySetId) {
+    const byAnchorId = new Map();
+    const byProjectId = new Map();
+    let active = null;
     try {
       if (typeof KnowledgeBaseResearchCore === 'undefined' || !KnowledgeBaseResearchCore || typeof KnowledgeBaseResearchCore.getRuntime !== 'function') {
-        return null;
+        return { byAnchorId, byProjectId, active };
       }
       const state = KnowledgeBaseResearchCore.getRuntime().state(owner);
-      const active = state && state.activeProject;
-      if (!active || !active.anchorNoteId) return null;
-      if (state.notebookId && String(state.notebookId) !== studySetId) return null;
-      const res = resolveCardIdentity(owner, String(active.anchorNoteId), 'detectActiveProject');
-      return {
-        mode: 'activeProject',
-        noteId: res.resolvedId,
-        requestedId: String(active.anchorNoteId),
-        title: res.title,
-        projectTitle: normalizeSpaces(active.title || res.title)
-      };
-    } catch (_) {
-      return null;
-    }
+      if (state && state.notebookId && String(state.notebookId) !== studySetId) {
+        return { byAnchorId, byProjectId, active };
+      }
+      const list = Array.isArray(state && state.projects) ? state.projects : [];
+      for (const p of list) {
+        const rawAnchor = text(p && (p.anchorNoteId || p.id)).trim();
+        if (!rawAnchor) continue;
+        try {
+          const res = resolveCardIdentity(owner, rawAnchor, 'registeredProject');
+          const entry = {
+            id: text(p.id || p.projectId || res.resolvedId).trim() || res.resolvedId,
+            anchorNoteId: res.resolvedId,
+            requestedAnchorId: rawAnchor,
+            title: normalizeSpaces(p.title || res.title),
+            anchorTitle: res.title
+          };
+          byAnchorId.set(res.resolvedId, entry);
+          byProjectId.set(entry.id, entry);
+        } catch (_) {}
+      }
+      const rawActive = state && state.activeProject;
+      if (rawActive) {
+        const actAnchor = typeof rawActive === 'object'
+          ? text(rawActive.anchorNoteId || rawActive.id || rawActive.projectId).trim()
+          : text(rawActive).trim();
+        if (actAnchor) {
+          if (byProjectId.has(actAnchor)) {
+            const p = byProjectId.get(actAnchor);
+            active = {
+              mode: 'activeProject',
+              projectId: p.id,
+              noteId: p.anchorNoteId,
+              requestedId: p.requestedAnchorId,
+              title: p.anchorTitle,
+              projectTitle: p.title
+            };
+          } else {
+            const res = resolveCardIdentity(owner, actAnchor, 'detectActiveProject');
+            const pTitle = typeof rawActive === 'object' ? normalizeSpaces(rawActive.title || res.title) : res.title;
+            const pid = typeof rawActive === 'object' ? (text(rawActive.id || rawActive.projectId).trim() || res.resolvedId) : actAnchor;
+            if (!byAnchorId.has(res.resolvedId)) {
+              const entry = { id: pid, anchorNoteId: res.resolvedId, requestedAnchorId: actAnchor, title: pTitle, anchorTitle: res.title };
+              byAnchorId.set(res.resolvedId, entry);
+              byProjectId.set(pid, entry);
+            }
+            active = {
+              mode: 'activeProject',
+              projectId: pid,
+              noteId: res.resolvedId,
+              requestedId: actAnchor,
+              title: res.title,
+              projectTitle: pTitle
+            };
+          }
+        }
+      }
+    } catch (_) {}
+    return { byAnchorId, byProjectId, active };
+  }
+
+  function detectActiveProjectCandidate(owner, studySetId) {
+    return getRegisteredProjectsInfo(owner, studySetId).active;
   }
 
   function resolveAnchorCandidates(owner, explicitTargetNoteId) {
@@ -661,8 +724,96 @@ var KnowledgeBaseResearchAtoms = (function () {
       }
       selected = null;
     }
-    const requiresChoice = !!(selected && activeProject && selected.noteId !== activeProject.noteId);
-    return { selected, activeProject, requiresChoice };
+    // Deterministic priority: single selected card > active project (zero extra chooser dialog).
+    return { selected, activeProject, requiresChoice: false };
+  }
+
+  function resolveRoleFallbackAnchor(owner, baseRes, targetRole, studySetId, projectsInfo) {
+    const visited = new Set([baseRes.resolvedId]);
+    let curRaw = baseRes.raw;
+    let curWrapped = baseRes.wrapped;
+    for (let hop = 0; hop < 64 && curRaw; hop += 1) {
+      let nextId = '';
+      if (curRaw.parentNote && text(curRaw.parentNote.noteId).trim()) {
+        nextId = text(curRaw.parentNote.noteId).trim();
+      } else {
+        const belongingIds = extractLinkedIdsFromField(curWrapped, '所属');
+        if (belongingIds.length > 0) nextId = belongingIds[0];
+      }
+      if (!nextId || visited.has(nextId)) break;
+      let ancRes = null;
+      try {
+        ancRes = resolveCardIdentity(owner, nextId, 'roleFallback');
+      } catch (_) {
+        break;
+      }
+      if (!ancRes || visited.has(ancRes.resolvedId)) break;
+      visited.add(ancRes.resolvedId);
+
+      if (projectsInfo.byAnchorId.has(ancRes.resolvedId)) {
+        const p = projectsInfo.byAnchorId.get(ancRes.resolvedId);
+        return {
+          res: ancRes,
+          targetMode: 'roleFallbackProject',
+          projectTitle: p.title,
+          isProjectAnchor: true
+        };
+      }
+      if (isClassificationNote(ancRes.wrapped)) {
+        if (parseClassificationSubtype(ancRes.wrapped) === targetRole) {
+          return {
+            res: ancRes,
+            targetMode: 'roleFallbackClassification',
+            projectTitle: '',
+            isProjectAnchor: false
+          };
+        }
+        curRaw = ancRes.raw;
+        curWrapped = ancRes.wrapped;
+        continue;
+      }
+      return {
+        res: ancRes,
+        targetMode: 'roleFallbackAncestor',
+        projectTitle: '',
+        isProjectAnchor: false
+      };
+    }
+
+    for (const p of projectsInfo.byAnchorId.values()) {
+      try {
+        const pWrapped = getWrapped(p.anchorNoteId);
+        const pField = detectAnchorCardType(pWrapped, isClassificationNote(pWrapped)) === '归类' ? '包含' : '相关链接';
+        const linkedIds = extractLinkedIdsFromField(pWrapped, pField);
+        if (linkedIds.some(id => visited.has(id))) {
+          const pRes = resolveCardIdentity(owner, p.anchorNoteId, 'roleFallbackLinkedProject');
+          return {
+            res: pRes,
+            targetMode: 'roleFallbackProject',
+            projectTitle: p.title,
+            isProjectAnchor: true
+          };
+        }
+      } catch (_) {}
+    }
+
+    if (projectsInfo.active && projectsInfo.active.noteId) {
+      try {
+        const actRes = resolveCardIdentity(owner, projectsInfo.active.noteId, 'roleFallbackActiveProject');
+        return {
+          res: actRes,
+          targetMode: 'roleFallbackProject',
+          projectTitle: projectsInfo.active.projectTitle || '',
+          isProjectAnchor: true
+        };
+      } catch (_) {}
+    }
+    return {
+      res: baseRes,
+      targetMode: 'selectedCard',
+      projectTitle: '',
+      isProjectAnchor: false
+    };
   }
 
   function isHostChildInStudySet(rawChild, studySetId) {
@@ -714,6 +865,27 @@ var KnowledgeBaseResearchAtoms = (function () {
     return null;
   }
 
+  function findProjectOfficialClassification(anchorNote, anchorCardType, role, candidateTopics, studySetId) {
+    const exactChild = findChildClassificationByTopics(anchorNote, role, candidateTopics, studySetId);
+    if (exactChild) return exactChild;
+    const children = Array.from((anchorNote && anchorNote.childNotes) || []);
+    for (const rawChild of children) {
+      if (!isHostChildInStudySet(rawChild, studySetId)) continue;
+      const wrapped = MNNote.new(rawChild, false) || rawChild;
+      if (!isClassificationNote(wrapped) || isRequiredKnowledgeClassification(wrapped)) continue;
+      if (parseClassificationSubtype(wrapped) === role) return wrapped;
+    }
+    const relField = anchorCardType === '归类' ? '包含' : '相关链接';
+    for (const linkedId of extractLinkedIdsFromField(anchorNote, relField)) {
+      const rawLinked = MNUtil.getNoteById(linkedId, false);
+      if (!isHostChildInStudySet(rawLinked, studySetId)) continue;
+      const wrapped = MNNote.new(rawLinked, false) || rawLinked;
+      if (!isClassificationNote(wrapped) || isRequiredKnowledgeClassification(wrapped)) continue;
+      if (parseClassificationSubtype(wrapped) === role) return wrapped;
+    }
+    return null;
+  }
+
   function findReusableChild(parentNote, targetTitle, expectedRole, studySetId) {
     const normTarget = canonicalTitle(targetTitle);
     const children = Array.from((parentNote && parentNote.childNotes) || []);
@@ -734,9 +906,10 @@ var KnowledgeBaseResearchAtoms = (function () {
     return T.getEmptyCardTemplateSpec(role);
   }
 
-  function prepareContainerFieldHeaderIfNeeded(containerWrapped, containerCardType) {
-    // Proposition anchors use "所需知识" classification without forcing a single header onto an unmade card.
-    if (containerCardType === '命题') return null;
+  function prepareContainerFieldHeaderIfNeeded(containerWrapped, containerCardType, options = {}) {
+    // Unmade proposition anchors use "所需知识" classification without forcing a single header onto an unmade card,
+    // UNLESS the card is explicitly acting as a registered project anchor whose official classifications belong in 相关链接.
+    if (containerCardType === '命题' && !options.forceOfficialProjectHeader) return null;
     if (!T || typeof T.findFieldObjectByNormalizedName !== 'function') return null;
     const fieldName = containerCardType === '归类' ? '包含' : '相关链接';
     if (T.findFieldObjectByNormalizedName(containerWrapped, fieldName)) return null;
@@ -849,11 +1022,12 @@ var KnowledgeBaseResearchAtoms = (function () {
     return finalId;
   }
 
-  function createChildClassification(studySetId, anchorWrapped, anchorCardType, classificationTitle, role) {
-    if (anchorCardType === '命题' || anchorCardType === '定义') {
-      const parentHasRelations = T && typeof T.findFieldObjectByNormalizedName === 'function'
-        ? !!T.findFieldObjectByNormalizedName(anchorWrapped, '相关链接')
-        : true;
+  function createChildClassification(studySetId, anchorWrapped, anchorCardType, classificationTitle, role, options = {}) {
+    const parentFieldName = anchorCardType === '归类' ? '包含' : '相关链接';
+    const parentHasRelations = T && typeof T.findFieldObjectByNormalizedName === 'function'
+      ? !!T.findFieldObjectByNormalizedName(anchorWrapped, parentFieldName)
+      : true;
+    if (options.isOfficialProjectRoot || anchorCardType === '命题' || anchorCardType === '定义') {
       if (T && typeof T.createClassificationNoteAsChildNote === 'function') {
         const baseContent = classificationTitle.replace(/^“|”\s*相关.*$/g, '').trim();
         const created = T.createClassificationNoteAsChildNote(anchorWrapped, baseContent, role, false, false);
@@ -869,7 +1043,11 @@ var KnowledgeBaseResearchAtoms = (function () {
         return String(created.noteId);
       }
     }
-    return createEmptyShell(studySetId, anchorWrapped, '归类', classificationTitle);
+    const createdId = createEmptyShell(studySetId, anchorWrapped, '归类', classificationTitle);
+    if (parentHasRelations && T && typeof T.linkParentNote === 'function') {
+      try { T.linkParentNote(getWrapped(createdId)); } catch (_) {}
+    }
+    return createdId;
   }
 
   function detectAnchorCardType(anchorWrapped, anchorIsCls) {
@@ -888,6 +1066,7 @@ var KnowledgeBaseResearchAtoms = (function () {
 
   function preview(owner, input, options = {}) {
     const plan = validate(input), ctx = context(owner);
+    const projectsInfo = getRegisteredProjectsInfo(owner, ctx.studySetId);
     const isPerItemOnly = options.targetMode === 'perItemTargets' && plan.items.every(it => !!it.targetNoteId);
     const needsFallbackAnchor = plan.items.some(it => !it.targetNoteId);
     const explicitTarget = isPerItemOnly ? '' : text(options.targetNoteId || plan.targetNoteId).trim();
@@ -895,19 +1074,22 @@ var KnowledgeBaseResearchAtoms = (function () {
     if (needsFallbackAnchor || explicitTarget) {
       if (explicitTarget) {
         const res = resolveCardIdentity(owner, explicitTarget, 'previewTarget');
+        const regProj = projectsInfo.byAnchorId.get(res.resolvedId) || null;
         fallbackCandidate = {
           mode: options.targetMode || (plan.targetNoteId ? 'planTarget' : 'explicit'),
           noteId: res.resolvedId,
-          title: res.title
+          title: res.title,
+          projectTitle: (regProj && regProj.title) || ''
         };
       } else {
         const candidates = resolveAnchorCandidates(owner, '');
-        if (candidates.selected && !candidates.requiresChoice) {
-          fallbackCandidate = candidates.selected;
-        } else if (candidates.activeProject && !candidates.requiresChoice) {
+        if (candidates.selected) {
+          const regProj = projectsInfo.byAnchorId.get(candidates.selected.noteId) || null;
+          fallbackCandidate = Object.assign({}, candidates.selected, {
+            projectTitle: candidates.selected.projectTitle || (regProj && regProj.title) || ''
+          });
+        } else if (candidates.activeProject) {
           fallbackCandidate = candidates.activeProject;
-        } else if (candidates.requiresChoice) {
-          atomsFail('research-atoms-ambiguous-target', 'preview', '同时存在选中卡片与活动课题，请先选择导入目标。');
         } else {
           atomsFail('research-atoms-no-target', 'preview', '请先在脑图中选中一张目标卡片，或在课题研究中开始课题后再导入。');
         }
@@ -916,20 +1098,48 @@ var KnowledgeBaseResearchAtoms = (function () {
 
     const anchorMap = new Map();
     const anchorList = [];
+    let roleFallbackOccurred = false;
     const itemAnchorIds = plan.items.map(item => {
       const reqId = item.targetNoteId || (fallbackCandidate && fallbackCandidate.noteId) || '';
       need(reqId, 'research-atoms-no-target');
-      const aRes = resolveCardIdentity(owner, reqId, 'previewAnchor');
+      let aRes = resolveCardIdentity(owner, reqId, 'previewAnchor');
+      let effectiveMode = item.targetNoteId ? 'itemTarget' : (fallbackCandidate ? fallbackCandidate.mode : 'explicit');
+      let effectiveProjTitle = (!item.targetNoteId && fallbackCandidate && fallbackCandidate.projectTitle) || '';
+      let forcedProjectAnchor = false;
+
+      if (!item.targetNoteId && isClassificationNote(aRes.wrapped)) {
+        const baseSubtype = parseClassificationSubtype(aRes.wrapped);
+        if (baseSubtype && baseSubtype !== item.role) {
+          const fb = resolveRoleFallbackAnchor(owner, aRes, item.role, ctx.studySetId, projectsInfo);
+          if (fb && fb.res && fb.res.resolvedId !== aRes.resolvedId) {
+            aRes = fb.res;
+            effectiveMode = fb.targetMode;
+            effectiveProjTitle = fb.projectTitle || effectiveProjTitle;
+            forcedProjectAnchor = !!fb.isProjectAnchor;
+            roleFallbackOccurred = true;
+          }
+        }
+      }
+
       if (!anchorMap.has(aRes.resolvedId)) {
         const aWrapped = aRes.wrapped;
         const aIsCls = isClassificationNote(aWrapped);
         const aClsSubtype = aIsCls ? parseClassificationSubtype(aWrapped) : '';
         const aCardType = detectAnchorCardType(aWrapped, aIsCls);
+        const regProj = projectsInfo.byAnchorId.get(aRes.resolvedId) || null;
+        const isProjectAnchor = !!(
+          forcedProjectAnchor
+          || effectiveMode === 'activeProject'
+          || effectiveMode === 'projectAnchor'
+          || effectiveMode === 'roleFallbackProject'
+          || regProj
+        );
         const aInfo = {
           id: aRes.resolvedId,
           title: aRes.title,
-          projectTitle: (!item.targetNoteId && fallbackCandidate && fallbackCandidate.projectTitle) || '',
-          targetMode: item.targetNoteId ? 'itemTarget' : (fallbackCandidate ? fallbackCandidate.mode : 'explicit'),
+          projectTitle: effectiveProjTitle || (regProj && regProj.title) || '',
+          targetMode: effectiveMode,
+          isProjectAnchor,
           cardType: aCardType || '普通卡片',
           rawCardType: aCardType,
           isClassification: aIsCls,
@@ -944,7 +1154,7 @@ var KnowledgeBaseResearchAtoms = (function () {
     });
 
     const multiAnchor = anchorList.length > 1;
-    const primaryAnchor = anchorList[0];
+    const primaryAnchor = (fallbackCandidate && anchorMap.get(fallbackCandidate.noteId)) || anchorList[0];
 
     const neededRoles = ROLE_ORDER.filter(r => plan.items.some(item => item.role === r));
     const templateSpecs = {};
@@ -1017,7 +1227,7 @@ var KnowledgeBaseResearchAtoms = (function () {
             isRequiredKnowledge: isRequiredKnowledgeClassification(anchorWrapped),
             willCreateContainer: false
           };
-        } else if (anchorCardType === '定义') {
+        } else if (!aInfo.isProjectAnchor && anchorCardType === '定义') {
           rc = {
             key: rcKey,
             anchorId: aInfo.id,
@@ -1030,7 +1240,7 @@ var KnowledgeBaseResearchAtoms = (function () {
             isRequiredKnowledge: false,
             willCreateContainer: false
           };
-        } else if (anchorCardType === '命题') {
+        } else if (!aInfo.isProjectAnchor && anchorCardType === '命题') {
           const existingReq = findRequiredKnowledgeChildClassification(anchorWrapped, role, ctx.studySetId);
           if (existingReq && existingReq.noteId) {
             const cid = text(existingReq.noteId).trim();
@@ -1069,15 +1279,26 @@ var KnowledgeBaseResearchAtoms = (function () {
               anchorId: aInfo.id
             });
           }
-          const existingRoleCls = findChildClassificationByTopics(
-            anchorWrapped,
-            role,
-            [baseTopic, aInfo.projectTitle],
-            ctx.studySetId
-          );
+          const existingRoleCls = aInfo.isProjectAnchor
+            ? findProjectOfficialClassification(anchorWrapped, anchorCardType, role, [baseTopic, aInfo.projectTitle], ctx.studySetId)
+            : findChildClassificationByTopics(anchorWrapped, role, [baseTopic, aInfo.projectTitle], ctx.studySetId);
           if (existingRoleCls && existingRoleCls.noteId) {
             const cid = text(existingRoleCls.noteId).trim();
             touchedIds.add(cid);
+            const relField = anchorCardType === '归类' ? '包含' : '相关链接';
+            const anchorMissingHeader = T && typeof T.findFieldObjectByNormalizedName === 'function'
+              && !T.findFieldObjectByNormalizedName(anchorWrapped, relField);
+            const clsMissingParentLink = T && typeof T.hasNoteLinkInField === 'function'
+              && existingRoleCls.parentNote && text(existingRoleCls.parentNote.noteId).trim() === aInfo.id
+              && !T.hasNoteLinkInField(existingRoleCls, '所属', aInfo.id);
+            const needsLinkRepair = !!(aInfo.isProjectAnchor && (anchorMissingHeader || clsMissingParentLink));
+            if (needsLinkRepair) {
+              headerTargets.set(aInfo.id, {
+                wrapped: anchorWrapped,
+                cardType: anchorCardType,
+                forceOfficialProjectHeader: !!aInfo.isProjectAnchor
+              });
+            }
             rc = {
               key: rcKey,
               anchorId: aInfo.id,
@@ -1088,6 +1309,8 @@ var KnowledgeBaseResearchAtoms = (function () {
               containerTopic: parseClassificationTopic(existingRoleCls) || baseTopic,
               containerSubtype: role,
               isRequiredKnowledge: false,
+              isProjectOfficial: !!aInfo.isProjectAnchor,
+              repairParentLink: needsLinkRepair,
               willCreateContainer: false
             };
           } else {
@@ -1102,11 +1325,13 @@ var KnowledgeBaseResearchAtoms = (function () {
               containerTopic: baseTopic,
               containerSubtype: role,
               isRequiredKnowledge: false,
+              isProjectOfficial: !!aInfo.isProjectAnchor,
               willCreateContainer: true
             };
             headerTargets.set(aInfo.id, {
               wrapped: anchorWrapped,
-              cardType: anchorCardType
+              cardType: anchorCardType,
+              forceOfficialProjectHeader: !!aInfo.isProjectAnchor
             });
           }
         }
@@ -1269,10 +1494,12 @@ var KnowledgeBaseResearchAtoms = (function () {
     const totalNewClassifications = newContainerCount + newPrefixClsCount;
 
     const headerSpecs = [];
-    if (totalNewClassifications > 0) {
+    if (totalNewClassifications > 0 || headerTargets.size > 0) {
       templateSpecs['归类'] = assertTemplateSpecAvailable('归类');
       for (const target of headerTargets.values()) {
-        const spec = prepareContainerFieldHeaderIfNeeded(target.wrapped, target.cardType);
+        const spec = prepareContainerFieldHeaderIfNeeded(target.wrapped, target.cardType, {
+          forceOfficialProjectHeader: !!target.forceOfficialProjectHeader
+        });
         if (spec) headerSpecs.push(spec);
       }
     }
@@ -1348,10 +1575,12 @@ var KnowledgeBaseResearchAtoms = (function () {
         title: a.title,
         projectTitle: a.projectTitle || '',
         targetMode: a.targetMode,
+        isProjectAnchor: !!a.isProjectAnchor,
         cardType: a.cardType,
         rawCardType: a.rawCardType || ''
       })),
       multiAnchor,
+      roleFallbackOccurred,
       headerSpecs,
       roleContainers,
       roleRoutes,
@@ -1666,6 +1895,9 @@ var KnowledgeBaseResearchAtoms = (function () {
             if (!rc) continue;
             if (rc.containerId) {
               roleContainerIds[rcKey] = rc.containerId;
+              if (rc.repairParentLink && T && typeof T.linkParentNote === 'function') {
+                try { T.linkParentNote(getWrapped(rc.containerId)); } catch (_) {}
+              }
               continue;
             }
             const aInfo = anchorById.get(rc.anchorId || prepared.anchor.id) || prepared.anchor;
@@ -1673,21 +1905,33 @@ var KnowledgeBaseResearchAtoms = (function () {
             activeStep = 'createRoleContainer:' + rcKey;
             const existingCls = rc.isRequiredKnowledge
               ? findRequiredKnowledgeChildClassification(aWrapped, rc.role, prepared.context.studySetId)
-              : findChildClassificationByTopics(
-                  aWrapped,
-                  rc.role,
-                  [rc.containerTopic, aInfo.projectTitle],
-                  prepared.context.studySetId
-                );
+              : (rc.isProjectOfficial
+                  ? findProjectOfficialClassification(
+                      aWrapped,
+                      aInfo.rawCardType || '',
+                      rc.role,
+                      [rc.containerTopic, aInfo.projectTitle],
+                      prepared.context.studySetId
+                    )
+                  : findChildClassificationByTopics(
+                      aWrapped,
+                      rc.role,
+                      [rc.containerTopic, aInfo.projectTitle],
+                      prepared.context.studySetId
+                    ));
             if (existingCls && existingCls.noteId) {
               roleContainerIds[rcKey] = String(existingCls.noteId);
+              if (rc.isProjectOfficial && T && typeof T.linkParentNote === 'function') {
+                try { T.linkParentNote(existingCls); } catch (_) {}
+              }
             } else {
               const clsId = createChildClassification(
                 prepared.context.studySetId,
                 aWrapped,
-                aInfo.cardType,
+                aInfo.rawCardType || aInfo.cardType,
                 rc.containerTitle,
-                rc.role
+                rc.role,
+                { isOfficialProjectRoot: !!rc.isProjectOfficial }
               );
               roleContainerIds[rcKey] = clsId;
               createdClassificationIds.push(clsId);
@@ -1894,6 +2138,357 @@ var KnowledgeBaseResearchAtoms = (function () {
     }
   }
 
+  function buildProjectCardsIndexData(owner, options = {}) {
+    const ctx = context(owner);
+    const projectsInfo = getRegisteredProjectsInfo(owner, ctx.studySetId);
+    const reqProjectId = text(options.projectId).trim();
+    const reqAnchorId = text(options.anchorNoteId || options.targetNoteId || options.noteId).trim();
+
+    let regProject = null;
+    let anchorId = '';
+    if (reqProjectId && projectsInfo.byProjectId.has(reqProjectId)) {
+      regProject = projectsInfo.byProjectId.get(reqProjectId);
+      anchorId = regProject.anchorNoteId;
+    }
+    if (!anchorId && reqAnchorId) {
+      const res = resolveCardIdentity(owner, reqAnchorId, 'exportProjectIndex');
+      anchorId = res.resolvedId;
+      regProject = projectsInfo.byAnchorId.get(anchorId) || null;
+    }
+    if (!anchorId && reqProjectId) {
+      const res = resolveCardIdentity(owner, reqProjectId, 'exportProjectIndex');
+      anchorId = res.resolvedId;
+      regProject = projectsInfo.byAnchorId.get(anchorId) || null;
+    }
+    if (!anchorId && projectsInfo.active && projectsInfo.active.noteId) {
+      anchorId = projectsInfo.active.noteId;
+      regProject = projectsInfo.byAnchorId.get(anchorId) || null;
+    }
+    if (!anchorId) {
+      const selId = detectSelectedNoteId(owner, ctx.studySetId);
+      if (selId && selId !== '__MULTI__') {
+        const res = resolveCardIdentity(owner, selId, 'exportProjectIndexSelected');
+        anchorId = res.resolvedId;
+        regProject = projectsInfo.byAnchorId.get(anchorId) || null;
+      }
+    }
+    if (!anchorId) {
+      atomsFail('research-project-index-no-target', 'exportProjectIndex', '请先指定或开始课题，或在脑图中选中课题入口卡片后再导出索引。');
+    }
+
+    const anchorRes = resolveCardIdentity(owner, anchorId, 'exportProjectAnchor');
+    const anchorWrapped = anchorRes.wrapped;
+    const anchorIsCls = isClassificationNote(anchorWrapped);
+    const anchorCardType = detectAnchorCardType(anchorWrapped, anchorIsCls);
+    const anchorTopic = extractAnchorTopicName(anchorWrapped);
+    const projectTitle = (regProject && regProject.title) || anchorRes.title || anchorTopic || anchorId;
+    const isActive = !!(projectsInfo.active && projectsInfo.active.noteId === anchorRes.resolvedId);
+
+    const officialClassifications = {};
+    const extraRoots = [];
+    const directChildIds = new Set(
+      Array.from((anchorRes.raw && anchorRes.raw.childNotes) || [])
+        .map(c => text(c && c.noteId).trim())
+        .filter(Boolean)
+    );
+
+    for (const role of ROLE_ORDER) {
+      const clsWrapped = findProjectOfficialClassification(
+        anchorWrapped,
+        anchorCardType,
+        role,
+        [anchorTopic, projectTitle],
+        ctx.studySetId
+      );
+      if (clsWrapped && clsWrapped.noteId) {
+        const cid = text(clsWrapped.noteId).trim();
+        officialClassifications[role] = {
+          id: cid,
+          title: canonicalTitle(clsWrapped.noteTitle || clsWrapped.title)
+        };
+        if (!directChildIds.has(cid)) {
+          const rawCls = MNUtil.getNoteById(cid, false) || clsWrapped.note || clsWrapped;
+          extraRoots.push({ raw: rawCls, logicalParentId: anchorRes.resolvedId, depth: 1 });
+        }
+      } else {
+        officialClassifications[role] = null;
+      }
+    }
+
+    const relField = anchorCardType === '归类' ? '包含' : '相关链接';
+    for (const linkedId of extractLinkedIdsFromField(anchorWrapped, relField)) {
+      if (directChildIds.has(linkedId) || extraRoots.some(r => text(r.raw && r.raw.noteId).trim() === linkedId)) continue;
+      const rawLinked = MNUtil.getNoteById(linkedId, false);
+      if (!isHostChildInStudySet(rawLinked, ctx.studySetId)) continue;
+      const wrappedLinked = MNNote.new(rawLinked, false) || rawLinked;
+      if (isClassificationNote(wrappedLinked)) {
+        extraRoots.push({ raw: rawLinked, logicalParentId: anchorRes.resolvedId, depth: 1 });
+      }
+    }
+
+    const visited = new Set();
+    const cards = [];
+    const searchData = [];
+    const byRole = {};
+    let classificationCount = 0;
+    let leafCardCount = 0;
+    let unmadeCount = 0;
+
+    function detectHasFormalFields(wrapped, role) {
+      if (!T || typeof T.findFieldObjectByNormalizedName !== 'function') return false;
+      const checkFields = role === '归类'
+        ? ['包含', '所属']
+        : ['证明', '所需知识', '概念背景', '相关思考', '验证', '构造与验证', '核心思路', '探索记录', '相关链接'];
+      return checkFields.some(f => !!T.findFieldObjectByNormalizedName(wrapped, f));
+    }
+
+    function detectHasProofContent(wrapped) {
+      if (!T || typeof T.getSafeComments !== 'function') return false;
+      const comments = T.getSafeComments(wrapped, false) || [];
+      const proofHeaders = new Set(['证明', '验证', '构造与验证', '反例', '原理', '核心思路']);
+      const allHeaders = new Set(['相关链接', '证明', '所需知识', '相关思考', '应用', '概念背景', '验证', '构造与验证', '反例', '原理', '核心思路', '探索记录', '所属', '包含']);
+      let inProof = false;
+      for (const c of comments) {
+        const rawText = normalizeSpaces(c && (c.text || c.markdown || ''));
+        if (allHeaders.has(rawText)) {
+          inProof = proofHeaders.has(rawText);
+          continue;
+        }
+        if (inProof && (rawText.length > 0 || (c && c.type && c.type !== 'HtmlNote'))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function extractProofCommentsSnapshot(wrapped) {
+      if (!T || typeof T.getSafeComments !== 'function') return [];
+      const comments = T.getSafeComments(wrapped, false) || [];
+      const proofHeaders = new Set(['证明', '验证', '构造与验证', '反例', '原理', '核心思路']);
+      const allHeaders = new Set(['相关链接', '证明', '所需知识', '相关思考', '应用', '概念背景', '验证', '构造与验证', '反例', '原理', '核心思路', '探索记录', '所属', '包含']);
+      let inProof = false;
+      const out = [];
+      for (let idx = 0; idx < comments.length; idx++) {
+        const c = comments[idx];
+        const rawText = normalizeSpaces(c && (c.text || c.markdown || c.q_htext || ''));
+        const cType = T && typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(c) : String((c && c.type) || '');
+        if ((cType === 'HtmlNote' || cType === 'htmlComment' || allHeaders.has(rawText)) && allHeaders.has(rawText)) {
+          inProof = proofHeaders.has(rawText);
+          continue;
+        }
+        if (!inProof) continue;
+        const hasMedia = Boolean(c && (c.paint || c.drawing || c.q_hpic || c.image))
+          || ['drawingComment', 'imageComment', 'imageCommentWithDrawing', 'mergedImageComment', 'mergedImageCommentWithDrawing'].includes(cType);
+        let linkNoteId = '';
+        if (T && typeof T.getStandaloneNoteLinkInfoFromComment === 'function') {
+          try {
+            const info = T.getStandaloneNoteLinkInfoFromComment(c);
+            if (info && info.noteId) linkNoteId = String(info.noteId).trim();
+          } catch (_) {}
+        }
+        if (!linkNoteId && (cType === 'linkComment' || cType === 'LinkNote') && T && typeof T.extractNoteIdFromLinkUrl === 'function') {
+          try { linkNoteId = String(T.extractNoteIdFromLinkUrl(rawText) || '').trim(); } catch (_) {}
+        }
+        let kind = 'text';
+        if (hasMedia) {
+          kind = (Boolean(c && (c.paint || c.drawing)) || cType.includes('Drawing') || cType === 'drawingComment') ? 'drawing' : 'image';
+        } else if (linkNoteId && (cType === 'linkComment' || cType === 'LinkNote')) {
+          kind = 'link';
+        } else if (cType === 'markdownComment' || Boolean(c && c.markdown)) {
+          kind = /^<span\b/i.test(rawText) ? 'htmlmd' : 'markdown';
+        } else if (cType === 'mergedTextComment') {
+          kind = 'mergedExcerpt';
+        }
+        if (!hasMedia && !rawText && !linkNoteId) continue;
+        const item = { index: idx, kind };
+        if (rawText) item.text = String(c && (c.text || c.markdown || c.q_htext || '')).trim();
+        if (linkNoteId) item.linkNoteId = linkNoteId;
+        out.push(item);
+      }
+      return out;
+    }
+
+    function visitNode(rawNode, parentId, depth, isRootAnchor) {
+      if (!rawNode) return;
+      const id = text(rawNode.noteId).trim();
+      if (!id || visited.has(id)) return;
+      if (!isRootAnchor && !isHostChildInStudySet(rawNode, ctx.studySetId)) return;
+      visited.add(id);
+
+      const wrapped = MNNote.new(rawNode, false) || rawNode;
+      if (wrapped && !wrapped.note) wrapped.note = rawNode;
+
+      const isCls = isClassificationNote(wrapped);
+      const isReqCls = isCls && isRequiredKnowledgeClassification(wrapped);
+      let role = detectAnchorCardType(wrapped, isCls);
+      if (!role && T && typeof T.getNoteTypeByColor === 'function' && Number.isInteger(rawNode.colorIndex)) {
+        try { role = text(T.getNoteTypeByColor(rawNode.colorIndex)).trim(); } catch (_) {}
+      }
+      const normTitle = canonicalTitle(rawNode.noteTitle || rawNode.title);
+      const excerptRaw = normalizeSpaces(rawNode.excerptText || wrapped.excerptText || '');
+      const excerptPreview = excerptRaw.length > 400 ? (excerptRaw.slice(0, 399) + '…') : excerptRaw;
+      const templated = detectHasFormalFields(wrapped, role);
+
+      let cardState = 'raw-excerpt';
+      if (isRootAnchor) cardState = 'project-anchor';
+      else if (isReqCls) cardState = 'working-classification';
+      else if (templated) cardState = 'templated';
+      else if (normTitle.length > 0) cardState = 'rough-titled';
+
+      if (!isRootAnchor && !isReqCls && !templated) unmadeCount += 1;
+
+      const cardRecord = {
+        id,
+        parentId: parentId || null,
+        depth,
+        role: role || '',
+        cardState,
+        title: normTitle
+      };
+
+      if (isCls) {
+        classificationCount += 1;
+        cardRecord.classificationSubtype = parseClassificationSubtype(wrapped) || '';
+        cardRecord.topic = parseClassificationTopic(wrapped) || '';
+      } else if (!isRootAnchor && LEAF_ROLES.has(role)) {
+        leafCardCount += 1;
+        byRole[role] = (byRole[role] || 0) + 1;
+        const prefix = extractLeafPrefix(normTitle, role);
+        let body = '';
+        const tm = normTitle.match(/^【[^】]+】\s*(.*)$/);
+        if (tm) body = normalizeSpaces(tm[1]);
+        else body = normTitle;
+        if (prefix) cardRecord.prefix = prefix;
+        if (body) cardRecord.body = body;
+        const proofComments = extractProofCommentsSnapshot(wrapped);
+        cardRecord.hasProofText = proofComments.length > 0 || detectHasProofContent(wrapped);
+        if (proofComments.length > 0) cardRecord.proofComments = proofComments;
+        const proofIds = Array.from(new Set([
+          ...extractLinkedIdsFromField(wrapped, '证明'),
+          ...extractLinkedIdsFromField(wrapped, '所需知识')
+        ]));
+        if (proofIds.length > 0) cardRecord.proofLinkIds = proofIds;
+      }
+      if (excerptPreview) cardRecord.excerptPreview = excerptPreview;
+      cards.push(cardRecord);
+
+      if (!isRootAnchor && !isReqCls && normTitle.length > 0 && (isCls || LEAF_ROLES.has(role))) {
+        let built = null;
+        if (typeof KnowledgeBaseIndexer !== 'undefined' && KnowledgeBaseIndexer && typeof KnowledgeBaseIndexer.buildIndexEntry === 'function') {
+          try { built = KnowledgeBaseIndexer.buildIndexEntry(wrapped, 'light'); } catch (_) { built = null; }
+        }
+        if (!built) {
+          built = {
+            id,
+            type: role,
+            title: normTitle,
+            parentId: parentId || null,
+            indexSource: 'project-export'
+          };
+          if (isCls) {
+            built.classificationSubtype = cardRecord.classificationSubtype;
+            built.content = cardRecord.topic;
+          } else {
+            if (cardRecord.prefix) built.prefix = cardRecord.prefix;
+            if (cardRecord.body) built.titleLinkWords = cardRecord.body.replace(/^;\s*/, '');
+          }
+        } else if (!built.indexSource) {
+          built.indexSource = 'project-export';
+        }
+        searchData.push(built);
+      }
+
+      const children = Array.from(rawNode.childNotes || []);
+      for (const child of children) {
+        visitNode(child, id, depth + 1, false);
+      }
+      if (isRootAnchor) {
+        for (const extra of extraRoots) {
+          visitNode(extra.raw, extra.logicalParentId, extra.depth, false);
+        }
+      }
+    }
+
+    visitNode(anchorRes.raw, anchorRes.raw.parentNote ? text(anchorRes.raw.parentNote.noteId).trim() : null, 0, true);
+
+    return {
+      metadata: {
+        exportSchema: 'mnkb.project-cards-index.v1',
+        generatedAt: new Date().toISOString(),
+        studySetId: ctx.studySetId,
+        project: {
+          projectId: (regProject && regProject.id) || anchorRes.resolvedId,
+          anchorNoteId: anchorRes.resolvedId,
+          title: projectTitle,
+          anchorTitle: anchorRes.title,
+          isActive,
+          officialClassifications
+        },
+        stats: {
+          totalNodes: cards.length,
+          classifications: classificationCount,
+          leafCards: leafCardCount,
+          unmadeNodes: unmadeCount,
+          byRole
+        }
+      },
+      cards,
+      searchData
+    };
+  }
+
+  function exportProjectCardsIndex(owner, options = {}) {
+    const exportData = buildProjectCardsIndexData(owner, options);
+    let exportBasePath = (typeof MNUtil !== 'undefined' && MNUtil && (MNUtil.tempPath || MNUtil.tempFolder)) || '';
+    if (!exportBasePath && typeof NSSearchPathForDirectoriesInDomains === 'function') {
+      try {
+        const dirs = NSSearchPathForDirectoriesInDomains(9, 1, true);
+        exportBasePath = (dirs && dirs.firstObject) || '';
+      } catch (_) {}
+    }
+    if (!exportBasePath && typeof MNUtil !== 'undefined' && MNUtil && MNUtil.dbFolder) {
+      exportBasePath = String(MNUtil.dbFolder) + '/data';
+    }
+    need(exportBasePath, 'research-project-index-export-dir-missing');
+
+    const rawTitle = String(exportData.metadata.project.title || exportData.metadata.project.projectId || 'project');
+    const safeSlug = rawTitle.replace(/[\\/:*?"<>|\u0000-\u001f\s]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 36) || 'project';
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+    const filepath = exportBasePath.replace(/\/+$/, '') + '/kb-project-index-' + safeSlug + '-' + timestamp + '.json';
+
+    const wrote = typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.writeJSON === 'function'
+      ? MNUtil.writeJSON(filepath, exportData)
+      : Runtime.writeJSON(filepath, exportData);
+    need(wrote !== false, 'research-project-index-write-failed');
+
+    if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.saveFile === 'function') {
+      try {
+        MNUtil.saveFile(filepath, 'public.json');
+      } catch (_) {
+        MNUtil.saveFile(filepath, ['public.json']);
+      }
+    }
+
+    const stats = exportData.metadata.stats;
+    const hudMsg = '课题卡片索引已导出：共 ' + stats.totalNodes + ' 个节点（知识卡 ' + stats.leafCards + ' 张）';
+    try {
+      Application.sharedInstance().showHUD(hudMsg, owner.window, 2.2);
+    } catch (_) {}
+    logAtoms('INFO', 'exportProjectIndex.ok', hudMsg, {
+      projectId: exportData.metadata.project.projectId,
+      anchorNoteId: exportData.metadata.project.anchorNoteId,
+      filepath,
+      stats
+    });
+    return {
+      success: true,
+      filepath,
+      totalNodes: stats.totalNodes,
+      leafCards: stats.leafCards,
+      stats
+    };
+  }
+
   return {
     validate,
     buildRenderedTitle,
@@ -1901,6 +2496,8 @@ var KnowledgeBaseResearchAtoms = (function () {
     preview,
     describe,
     apply,
+    buildProjectCardsIndexData,
+    exportProjectCardsIndex,
     invalidate
   };
 })();

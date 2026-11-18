@@ -89,6 +89,7 @@ const methods = [
   extractStaticMethod('extractSearchableTextFromComment'),
   extractStaticMethod('extractSupplementalSearchText'),
   extractStaticMethod('extractProofLinks'),
+  extractStaticMethod('extractProofComments'),
   extractStaticMethod('extractExcerptAreaText'),
   extractStaticMethod('truncateSearchEvidenceText'),
   extractStaticMethod('buildSearchEvidence'),
@@ -146,6 +147,10 @@ for (const [type, field] of [['命题', '证明'], ['例子', '证明'], ['反�
     const entry = context.TestIndexer.buildIndexEntry(note, mode);
     assert.ok(entry, `${type}/${mode} must build`);
     assert.deepStrictEqual(plain(entry.proofLinks), expected);
+    assert.ok(Array.isArray(entry.proofComments) && entry.proofComments.length === 7, 'proofComments snapshot must capture structured proof comments');
+    assert.deepStrictEqual(plain(entry.proofComments[0]), { index: 1, kind: 'link', linkNoteId: a });
+    assert.deepStrictEqual(plain(entry.proofComments[1]), { index: 2, kind: 'markdown', text: `- [内嵌引用](${urlB})` });
+    assert.deepStrictEqual(plain(entry.proofComments[6]), { index: 7, kind: 'image' });
     assert.ok(!entry.searchText.includes(a.toLowerCase()), 'link identity must not pollute keyword search');
     assert.ok(!JSON.stringify(entry.searchEvidence).includes(a), 'links must not become AI text evidence');
     assert.deepStrictEqual(plain(context.TestIndexer.buildIndexEntry(note, mode).proofLinks), expected);

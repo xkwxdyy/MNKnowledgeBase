@@ -3,6 +3,11 @@
   'use strict';
   const id = node => String(node && (node.id || node.noteId) || '');
   const isClass = node => node && node.type === '归类';
+  function canMergeTypes(sourceType, targetType) {
+    if (!sourceType || !targetType || sourceType === '归类' || targetType === '归类') return false;
+    if (sourceType === targetType) return true;
+    return (sourceType === '思想方法' && targetType === '命题') || (sourceType === '命题' && targetType === '思想方法');
+  }
   function nodes(model) { return new Map([...(model.sourceNodes || []), ...(model.targetNodes || [])].map(n => [id(n), n])); }
   function descendants(map, rootId, stopAtClassification) {
     const result = [], seen = new Set([rootId]);
@@ -44,7 +49,7 @@
     if (descendants(map, model.sourceId, false).some(n => id(n) === model.targetId)) throw new Error('不能把来源卡片移入或合并到其子孙');
     if (intent === 'classification' && (!isClass(source) || !isClass(target))) throw new Error('合并归类要求两端均为归类卡片');
     if (intent === 'move' && !isClass(target)) throw new Error('归入操作的目标必须是归类卡片');
-    if (intent === 'merge' && (!source.type || !target.type || isClass(source) || isClass(target) || source.type !== target.type)) throw new Error('重复知识点合并要求相同知识类型');
+    if (intent === 'merge' && (isClass(source) || isClass(target) || !canMergeTypes(source.type, target.type))) throw new Error('重复知识点合并要求相同知识类型（或思想方法与命题互转合并）');
     if (intent === 'proof' && !['命题', '例子', '反例', '思想方法'].includes(target.type)) throw new Error('目标卡片不支持证明字段');
     const reviewed = intent === 'classification' ? review(model, choices) : { pairs: [{ sourceId: model.sourceId, targetId: model.targetId }], pending: [] };
     if (reviewed.pending.length) throw new Error('仍有下级归类尚未确认');
@@ -92,7 +97,7 @@
       JSON.stringify({ stage, source, candidates })
     ].join('\n');
   }
-  const api = { review, buildPlan, descendants, parseRelations, rankCandidates, prompt };
+  const api = { review, buildPlan, descendants, parseRelations, rankCandidates, prompt, canMergeTypes };
   root.KnowledgeBaseOrganization = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

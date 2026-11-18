@@ -2634,14 +2634,28 @@
       pointer-events: none;
     }
 
-    /* 文字图标样式 */
+    /* 文字图标样式：单行优先，空间不足时自然折行 */
     .card-action-icon.text-icon {
-      font-size: 11.5px;
-      line-height: 1.18;
+      gap: 5px;
+      font-size: 12px;
+      line-height: 1.2;
       padding: 2px 4px;
       text-align: center;
       font-weight: 600;
-      letter-spacing: 0.01em;
+      text-wrap: balance;
+    }
+
+    .card-action-icon.text-icon .ui-icon {
+      display: none;
+    }
+
+    /* 9 个操作（归类卡片）时“增加模板”占两格，两行恰好铺满，不留空位 */
+    .card-actions[data-count="9"] .card-action-icon[data-action="add-template"] {
+      grid-column: span 2;
+    }
+
+    .card-actions[data-count="9"] .card-action-icon[data-action="add-template"] .ui-icon {
+      display: inline-block;
     }
 
     .card-action-icon[data-action="add-template"] {
@@ -4854,8 +4868,9 @@ body.filters-collapsed .filters-panel {
     min-height: 40px;
   }
 
-  .topbar-actions #sidebarPanelBtn {
-    margin-left: auto;
+  /* 窄屏操作行：AI 入口占满剩余宽度，三个按钮连成一组，不留中间空洞 */
+  .topbar-actions #aiCardSearchBtn {
+    flex: 1 1 auto;
   }
 
   .card-actions[data-count="9"] {
@@ -5272,8 +5287,8 @@ body.sidebar-has-selection #sidebarPanelBtn:hover:not(:disabled),
     padding-inline: 8px;
   }
 
-  .auto-close-btn__label,
-  .sidebar-panel-btn__label {
+  /* “操作”文字保留：仅凭图标难以识别，窄屏也放得下；“操作后关闭”收为图标。 */
+  .auto-close-btn__label {
     position: absolute;
     left: 0;
     top: 0;
@@ -5292,6 +5307,15 @@ body.sidebar-has-selection #sidebarPanelBtn:hover:not(:disabled),
   .card-actions,
   .card-actions[data-count="9"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* 三列时 9 个操作正好三行，“增加模板”恢复单格且只显示文字 */
+  .card-actions[data-count="9"] .card-action-icon[data-action="add-template"] {
+    grid-column: auto;
+  }
+
+  .card-actions[data-count="9"] .card-action-icon[data-action="add-template"] .ui-icon {
+    display: none;
   }
 }
 
@@ -5514,6 +5538,28 @@ body.sidebar-modal-open .bottom-dock {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+}
+
+/* 窄屏：定位类按钮只留图标（已有 aria-label/title），让“脉络 / 整理”两个主按钮完整显示 */
+@media (max-width: 420px) {
+  .bottom-dock__icon-btn {
+    width: 36px;
+    padding: 0;
+  }
+
+  .bottom-dock__icon-btn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .bottom-dock__icon-btn .ui-icon {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 .bottom-dock__icon-btn.is-active {

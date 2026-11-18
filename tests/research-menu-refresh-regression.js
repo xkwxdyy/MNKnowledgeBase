@@ -54,7 +54,10 @@ function fixture() {
     convertTo: note => { converted = note }, makeTo: note => { made = note },
     fail: () => { makeError = Error('fixture make failure') },
     defer() { context.KnowledgeBaseDefinitionConcept = { getRuntime: () => ({ retarget() {}, deferMakeCard: (_, make) => { if (applying) return false; deferred = make; return true } }) } },
-    complete: note => { applying = true; return deferred(note) },
+    complete: note => {
+      applying = true
+      return T.runUndoGroupingWithoutGlobalDBRefresh(() => deferred(note), { feature: 'definitionConcept' })
+    },
     switchNotebook: () => { util.currentNotebookId = 'other' },
     leaveScene: () => { active = false },
   }
@@ -79,9 +82,9 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
     h.convertTo(converted)
     const result = await h.command(sourceNote)
     assert.equal(result.noteId, 'converted'); assert.equal(result.addedToReview, true); assert.equal(result.cardPending, false)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', 'converted'], ['local', 'parent'], ['focus', 'converted', 0.3]])
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', 'converted', 0.3]])
     assert(h.calls.findIndex(row => row[0] === 'undo.end') < h.calls.findIndex(row => row[0] === 'db'))
-    assert(h.calls.findIndex(row => row[0] === 'final.index') < h.calls.findIndex(row => row[0] === 'all'))
+    assert(h.calls.findIndex(row => row[0] === 'final.index') < h.calls.findIndex(row => row[0] === 'db'))
     assert.equal(h.T.getQuickReadingMakeCardPolicy().mode, 'rough')
   }
   {
@@ -89,14 +92,14 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
     sourceNote.colorIndex = 0; sourceNote.type = replacement.type = '归类'; h.makeTo(replacement)
     const result = await h.command(sourceNote)
     assert.equal(result.noteId, replacement.noteId)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', replacement.noteId], ['local', 'parent'], ['focus', replacement.noteId, 0.3]])
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', replacement.noteId, 0.3]])
   }
   {
     const h = fixture(), note = h.add('root')
     await h.command(note)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', 'root'], ['focus', 'root', 0.3]])
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', 'root', 0.3]])
     h.calls.length = 0; await h.command(note)
-    assert.equal(presentation(h).length, 3, 'repeated manual make still refreshes exactly once')
+    assert.equal(presentation(h).filter(row => row[0] === 'db').length, 1, 'repeated manual make still refreshes exactly once')
   }
   {
     const h = fixture(), parent = h.add('parent'), note = h.add('pending', parent)
@@ -118,5 +121,5 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
     h.fail(); await assert.rejects(h.command(note), /fixture make failure/)
     assert.equal(h.calls.some(row => row[0] === 'focus'), false)
   }
-  console.log('Research menu refresh: converted and replacement result, Toolbar DB/all/parent/focus order, final index, deferred presentation ownership, lifecycle guard, no review and error path passed')
+  console.log('Research menu refresh: converted and replacement result, host refresh and focus order, final index, deferred presentation ownership, lifecycle guard, no review and error path passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

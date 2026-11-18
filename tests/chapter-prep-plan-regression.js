@@ -1017,6 +1017,257 @@ function createHarness(options = {}) {
       scopedCleanups: [{ op: 'remove_empty_container', noteId: 'REQ2' }]
     }), /chapter-prep-container-not-empty/);
     checks++;
+
+    // 8b. Cross-role in-place conversion (思想方法 -> 命题), duplicateMerges (B -> A), and nested bottom-up 相关思想方法 container cleanup
+    const hTm = createHarness();
+    const removedTmIndices = [];
+    hTm.owner.removeSearchCardIndex = async (id, opts) => {
+      removedTmIndices.push([id, opts.indexSource]);
+      return { success: true };
+    };
+    const tmOuterCls = hTm.makeNode('TM_OUTER_CLS', '“证明对象相等”相关思想方法', 12);
+    const tmInnerCls = hTm.makeNode('TM_INNER_CLS', '“证明对象相等｜复数情形”相关思想方法', 12);
+    const tmKeepCls = hTm.makeNode('TM_KEEP_CLS', '“含人工思考的分支”相关思想方法', 12);
+    tmKeepCls.appendTextComment('人工保留思考，不应自动删除');
+    const tmConvertLeaf = hTm.makeNode('TM_CONV_1', '【思想方法 >> 证明复数等于零】证明模长等于零', 6);
+    tmConvertLeaf.appendTextComment('原思想方法中的推导正文');
+    const tmDupSource = hTm.makeNode('TM_DUP_SRC', '【思想方法 >> 拓扑闭包判定】存在收敛网', 6);
+    const propBaseTarget = hTm.makeNode('PROP_BASE_A', '【命题 >> 拓扑空间接触点的判定：充分条件】网的极限', 3);
+    const callerProp = hTm.makeNode('CALLER_PROP_1', '【命题 >> 闭集性质】测试引用', 3);
+    callerProp.appendTextComment('由 [网判据](marginnote4app://note/TM_DUP_SRC) 即得');
+    const existingPropCls = hTm.makeNode('PROP_JUDGE_CLS', '“复数 z=0 的判定：充分条件”相关命题', 12);
+    hTm.nodes.get('ROOT_CLS').addChild(tmOuterCls);
+    hTm.nodes.get('ROOT_CLS').addChild(tmKeepCls);
+    hTm.nodes.get('ROOT_CLS').addChild(existingPropCls);
+    hTm.nodes.get('ROOT_CLS').addChild(propBaseTarget);
+    hTm.nodes.get('ROOT_CLS').addChild(callerProp);
+    tmOuterCls.addChild(tmInnerCls);
+    tmInnerCls.addChild(tmConvertLeaf);
+    tmInnerCls.addChild(tmDupSource);
+
+    hTm.ctx.KnowledgeBaseTemplate.cleanupClassificationContainLink = () => {};
+    hTm.ctx.KnowledgeBaseTemplate.renewKnowledgeNotesInTransaction = (targetNote, sourceNote, opts) => {
+      assert.equal(opts.undoGrouping, false);
+      assert.equal(opts.deferIndexSync, true);
+      for (const cid of opts.extraIncomingIds || []) {
+        const cn = hTm.nodes.get(cid);
+        if (cn) {
+          cn.comments.forEach(cm => {
+            if (cm.text) cm.text = cm.text.replace('marginnote4app://note/' + sourceNote.noteId, 'marginnote4app://note/' + targetNote.noteId);
+          });
+        }
+      }
+      targetNote.comments.push({ type: 'TextNote', text: 'merged-from-' + sourceNote.noteId });
+      sourceNote.groupNoteId = targetNote.noteId;
+      sourceNote.removeFromParent();
+      return {
+        success: true,
+        sourceNoteId: sourceNote.noteId,
+        targetNoteId: targetNote.noteId,
+        changedIncomingIds: opts.extraIncomingIds || []
+      };
+    };
+
+    const tmPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'tm-to-prop-batch-test',
+      meta: { mode: 'graduate-cleanup', title: '思想方法转命题与归并测试' },
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      duplicateMerges: [
+        {
+          sourceId: 'TM_DUP_SRC',
+          targetId: 'PROP_BASE_A',
+          incomingCallerIds: ['CALLER_PROP_1'],
+          reason: '跨类型重复知识点归并'
+        }
+      ],
+      scopedCleanups: [
+        {
+          op: 'move_and_rename',
+          noteId: 'TM_CONV_1',
+          targetParentId: 'PROP_JUDGE_CLS',
+          newTitle: '【命题 >> 复数 z=0 的判定：充分条件】模长等于零：|z|=0'
+        },
+        {
+          op: 'rename',
+          noteId: 'PROP_BASE_A',
+          newTitle: '【命题 >> 拓扑空间接触点的判定：充分条件】网极限判据：存在收敛网'
+        },
+        // Intentionally place outer container BEFORE inner container in JSON to verify topological bottom-up removal!
+        {
+          op: 'remove_empty_container',
+          noteId: 'TM_OUTER_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'TM_INNER_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'TM_KEEP_CLS',
+          optional: true
+        }
+      ]
+    };
+
+    const tmPrev = hTm.api.preview(hTm.owner, tmPlan);
+    assert.equal(tmPrev.stats.duplicateMergeCount, 1);
+    assert.equal(tmPrev.stats.roleConversionCount, 1);
+    assert.match(hTm.api.describe(tmPrev), /重复知识点归并/);
+    const tmRec = await hTm.api.apply(hTm.owner, tmPlan, tmPrev);
+    assert.equal(tmRec.status, 'complete');
+    assert.equal(tmConvertLeaf.colorIndex, 3, 'Converted 思想方法 card switched to 命题 colorIndex');
+    assert.ok(tmConvertLeaf.comments.some(c => c.type === 'HtmlNote' && c.text === '证明'), 'First field header swapped from 核心思路/原理 to 证明');
+    assert.equal(tmConvertLeaf.parentNote.noteId, 'PROP_JUDGE_CLS');
+    assert.equal(propBaseTarget.noteTitle, '【命题 >> 拓扑空间接触点的判定：充分条件】网极限判据：存在收敛网');
+    assert.ok(callerProp.comments.some(c => c.text && c.text.includes('marginnote4app://note/PROP_BASE_A')), 'Caller proof link rewritten to base card A');
+    assert.equal(tmInnerCls.parentNote, null, 'Inner emptied 相关思想方法 container removed first');
+    assert.equal(tmOuterCls.parentNote, null, 'Outer emptied 相关思想方法 container removed bottom-up after inner');
+    assert.equal(tmKeepCls.parentNote.noteId, 'ROOT_CLS', 'Optional container with user thought safely skipped and preserved');
+    assert.ok(tmRec.skippedCleanupIds.includes('TM_KEEP_CLS'));
+    assert.ok(removedTmIndices.some(r => r[0] === 'TM_DUP_SRC' && r[1] === 'main'), 'Merged source B retired from search index');
+    const replayPrev = hTm.api.preview(hTm.owner, tmPlan);
+    assert.equal(replayPrev.replayed, true, 'Completed duplicateMerge + cleanup receipt replays idempotently');
+
+    // Also test optional duplicateMerge continuation repair when source B was already consumed in a prior interrupted run
+    const callerPartial1 = hTm.makeNode('CALLER_PARTIAL_1', '【命题：子代数闭包】还是子代数', 3);
+    callerPartial1.comments = [
+      { type: 'HtmlNote', text: '证明' },
+      { type: 'TextNote', markdown: true, text: '🚩 是线性子空间' },
+      { type: 'TextNote', text: 'marginnote4app://note/STEP_ANCHOR_1' },
+      { type: 'TextNote', markdown: true, text: '🚩 乘法封闭' },
+      { type: 'TextNote', text: 'marginnote3app://note/ALREADY_GONE_SRC' },
+      { type: 'TextNote', text: 'marginnote3app://note/ALREADY_GONE_SRC' }
+    ];
+    existingPropCls.addChild(callerPartial1);
+    const callerPartial2 = hTm.makeNode('CALLER_PARTIAL_2', '【命题：自伴子代数闭包】还是自伴的', 3);
+    callerPartial2.comments = [
+      { type: 'HtmlNote', text: '证明' },
+      { type: 'TextNote', text: 'marginnote4app://note/OTHER_DEP_1' }
+    ];
+    existingPropCls.addChild(callerPartial2);
+    hTm.ctx.KnowledgeBaseTemplate.replaceMarginNoteLinksByNoteId = (txt, srcId, tgtUrl) =>
+      String(txt).replace(new RegExp('marginnote[34]app://note/' + srcId, 'gi'), tgtUrl);
+    const contPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'tm-continuation-repair-test-r2',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      duplicateMerges: [
+        {
+          sourceId: 'ALREADY_GONE_SRC',
+          targetId: 'PROP_BASE_A',
+          optional: true,
+          incomingCallerIds: ['CALLER_PARTIAL_1', 'CALLER_PARTIAL_2'],
+          restoreCallerLinksAfter: [
+            { callerId: 'CALLER_PARTIAL_1', afterNoteId: 'STEP_ANCHOR_1' }
+          ],
+          reason: '修复中断合并残留的旧协议入向引用与被原生移除的步骤链接'
+        }
+      ]
+    };
+    const contPrev = hTm.api.preview(hTm.owner, contPlan);
+    const contRec = await hTm.api.apply(hTm.owner, contPlan, contPrev);
+    assert.equal(contRec.status, 'complete');
+    assert.equal(
+      callerPartial1.comments.filter(c => c.text && c.text.includes('PROP_BASE_A')).length,
+      3,
+      'Both dangling MN3 links rewritten and step-1 link restored after STEP_ANCHOR_1'
+    );
+    assert.ok(
+      callerPartial2.comments.some(c => c.text && c.text.includes('PROP_BASE_A')),
+      'Caller that lost its sole native link regains link to PROP_BASE_A'
+    );
+    checks++;
+  }
+
+  // 8b. Legacy history-card definition parent + deferred parent-link on legacy/untemplated moves
+  {
+    const hLeg = createHarness();
+    const oldHistRoot = hLeg.makeNode('HIST_DEF_CLS', '“区域上的解析函数族”相关定义', 12);
+    const legacyDef = hLeg.makeNode('LEGACY_DEF_A0', '【定义：复平面区域上的解析函数族】; 正规族', 2);
+    legacyDef.comments = [
+      { type: 'HtmlNote', text: '证明' },
+      { type: 'HtmlNote', text: '所属' },
+      { type: 'HtmlNote', text: '归纳总结' }
+    ];
+    oldHistRoot.addChild(legacyDef);
+    const legacyProp = hLeg.makeNode('LEGACY_PROP_A1', '【命题：区域上解析函数族是强正规族的判定：充分条件】; Montel 定理', 3);
+    legacyProp.comments = [
+      { type: 'HtmlNote', text: '证明' },
+      { type: 'HtmlNote', text: '所属' },
+      { type: 'HtmlNote', text: 'remark' }
+    ];
+    oldHistRoot.addChild(legacyProp);
+    const bareScratchProp = hLeg.makeNode('BARE_HIST_PROP', '𝓁¹ 收敛 ⇒ 依坐标收敛', 13);
+    bareScratchProp.comments = [];
+    oldHistRoot.addChild(bareScratchProp);
+
+    const containSynced = [];
+    const cleanedOldLinks = [];
+    hLeg.ctx.KnowledgeBaseTemplate.isOldTemplateCard = n =>
+      Array.isArray(n && n.comments) && n.comments.some(c => c.type === 'HtmlNote' && (c.text === '归纳总结' || c.text === 'remark'));
+    hLeg.ctx.KnowledgeBaseTemplate.getNoteTypeByColor = ci => (ci === 13 ? '思路' : '');
+    hLeg.ctx.KnowledgeBaseTemplate.cleanupOldParentLinks = (src, tgt) => cleanedOldLinks.push([src.noteId, tgt.noteId]);
+    hLeg.ctx.KnowledgeBaseTemplate.syncClassificationContainInlineLinksForNote = (src, tgt) => containSynced.push([src.noteId, tgt.noteId]);
+    hLeg.calls.length = 0;
+
+    const legPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'legacy-history-routing-guard-test',
+      indexSources: ['main'],
+      newClassifications: [
+        {
+          slotId: '$slot:main_def_cls',
+          parentId: 'ROOT_CLS',
+          classificationSubtype: '定义',
+          title: '“复平面区域 Ω 上的解析函数族”相关定义'
+        },
+        {
+          slotId: '$slot:main_prop_cls',
+          parentId: 'LEGACY_DEF_A0',
+          classificationSubtype: '命题',
+          title: '“复平面区域 Ω 上的解析函数族 ℱ 是正规族的判定：充分条件”相关命题'
+        }
+      ],
+      newLeafShells: [],
+      scopedCleanups: [
+        {
+          op: 'move_and_rename',
+          noteId: 'LEGACY_DEF_A0',
+          targetParentId: '$slot:main_def_cls',
+          newTitle: '【定义 >> 复平面区域 Ω 上的解析函数族】; 正规族; normal family'
+        },
+        {
+          op: 'move_and_rename',
+          noteId: 'LEGACY_PROP_A1',
+          targetParentId: '$slot:main_prop_cls',
+          newTitle: '【命题 >> 复平面区域 Ω 上的解析函数族 ℱ 是正规族的判定：充分条件】ℱ 在 Ω 上内闭一致有界; Montel 定理'
+        },
+        {
+          op: 'move_and_rename',
+          noteId: 'BARE_HIST_PROP',
+          targetParentId: '$slot:main_prop_cls',
+          newTitle: '【命题 >> 复平面区域 Ω 上的解析函数族 ℱ 是正规族的判定：充分条件】依坐标收敛判据'
+        }
+      ]
+    };
+
+    const legPrev = hLeg.api.preview(hLeg.owner, legPlan);
+    const legRec = await hLeg.api.apply(hLeg.owner, legPlan, legPrev);
+    assert.equal(legRec.status, 'complete');
+    assert.ok(!hLeg.calls.some(c => c[0] === 'makeCard' && c[1] === 'LEGACY_DEF_A0'), 'Legacy A0 definition parent is not prematurely remade during slot creation');
+    assert.ok(!hLeg.calls.some(c => c[0] === 'linkParentNote' && (c[1] === 'LEGACY_PROP_A1' || c[1] === 'BARE_HIST_PROP')), 'Legacy/untemplated leaf moves defer child parent-link until on-device remake');
+    assert.equal(bareScratchProp.colorIndex, 3, 'Untemplated bare note with scratch colorIndex converts cleanly to 命题 colorIndex');
+    assert.equal(containSynced.length, 3, 'Target classification 包含 inline links still sync for moved legacy/untemplated cards');
+    assert.equal(cleanedOldLinks.length, 3, 'Stale old parent links cleaned on moved legacy/untemplated cards');
+    checks++;
   }
 
   // 9. Static invariant: no full-notebook snapshot or forbidden calls

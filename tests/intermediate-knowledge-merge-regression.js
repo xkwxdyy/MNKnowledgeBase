@@ -635,4 +635,113 @@ test('changing a draft ownership marker invalidates a prepared merge before any 
   assert.equal(h.calls.merges.length, 0); assertNoNativeCopyOrDelete(h);
 });
 
+test('incoming MN3 scheme auto-rewrite, multi-step duplicate citations and derived layout cache updates succeed cleanly', () => {
+  // 1. MN3 scheme auto-rewritten by native merge: marginnote3app://note/A -> marginnote3app://note/B
+  {
+    const h = harness();
+    const { a, b, c } = base(h);
+    c.comments = [
+      md('是线性子空间 [网判据](marginnote3app://note/a)'),
+      txt('marginnote3app://note/A')
+    ];
+    const origMerge = b.merge.bind(b);
+    b.merge = other => {
+      const res = origMerge(other);
+      c.comments[0].text = '是线性子空间 [网判据](marginnote3app://note/B)';
+      c.comments[1].text = 'marginnote3app://note/B';
+      return res;
+    };
+    const result = h.merge(b, a);
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.requiresUndo, false);
+  }
+  // 2. Caller has an earlier removed plain link + two identical markdown citations in different proof steps
+  {
+    const h = harness({ nativeRemovesSourceLinks: true });
+    const { a, b, c } = base(h);
+    c.comments = [
+      link('A'),
+      md(`step 1 uses [A](${url('A')})`),
+      txt('intermediate step'),
+      md(`step 1 uses [A](${url('A')})`)
+    ];
+    const result = h.merge(b, a);
+    assert.equal(result.success, true, result.error);
+    assert.equal(c.comments.filter(cm => cm.text === `step 1 uses [A](${url('B')})`).length, 2);
+  }
+  // 3. Native layout cache (size / html) populated on caller comment during merge without altering text
+  {
+    const h = harness();
+    const { a, b, c } = base(h);
+    c.comments = [md(`proof cites [A](${url('A')})`)];
+    const origMerge = b.merge.bind(b);
+    b.merge = other => {
+      const res = origMerge(other);
+      c.comments[0].size = '{320, 48}';
+      c.comments[0].html = '<p>cached</p>';
+      return res;
+    };
+    const result = h.merge(b, a);
+    assert.equal(result.success, true, result.error);
+    assert.equal(c.comments[0].text, `proof cites [A](${url('B')})`);
+  }
+  // 4. Bare note URL stored with markdown:true (from prior replaceWithMarkdownComment) removed by native merge
+  {
+    const h = harness({ nativeRemovesSourceLinks: true });
+    const { a, b, c } = base(h);
+    assert.equal(
+      h.Template.getStandaloneNoteLinkInfoFromComment({ type: 'markdownComment', text: url('A') }).noteId,
+      'A',
+      'Bare note URL classified as markdownComment is recognized as standalone link'
+    );
+    c.comments = [
+      md(url('A')),
+      txt('marginnote3app://note/A'),
+      txt('marginnote3app://note/A')
+    ];
+    const result = h.merge(b, a);
+    assert.equal(result.success, true, result.error);
+    assert.equal(c.comments.every(cm => cm.text === url('B')), true);
+    assert.equal(c.comments.length, 2);
+  }
+  // 5. Legacy MN3 leaf card (history-card / 思想方法) with structural 所属 / 包含 and historical fields (核心思路, 所需知识, 归纳总结) merges into 命题 target lacking 所属
+  {
+    const h = harness();
+    const a = new h.Note('HIST_TM', [
+      field('所属'),
+      link('OLD_CLS_PARENT'),
+      txt('所属下遗留的非链接批注'),
+      field('核心思路'),
+      md('由完全性直接推出规范正交基'),
+      field('所需知识'),
+      link('D'),
+      field('归纳总结'),
+      txt('历史归纳备注'),
+      field('包含'),
+      link('OLD_CHILD_1')
+    ], { type: '思想方法', title: '【思想方法：规范正交基】证明完全性' });
+    const b = new h.Note('MAIN_PROP', [
+      field('证明'),
+      txt('已有证明步骤'),
+      field('相关思考'),
+      field('关键词'),
+      field('相关链接'),
+      field('应用')
+    ], { type: '命题', title: '【命题 >> 规范正交基的判定：充分条件】完全性判据' });
+    const result = h.merge(b, a);
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.requiresUndo, false);
+    const proofField = h.Template.findFieldObjectByNormalizedName(b, '证明');
+    const thoughtField = h.Template.findFieldObjectByNormalizedName(b, '相关思考');
+    const proofTexts = proofField.excludingFieldBlockIndexArr.map(i => b.comments[i].text);
+    const thoughtTexts = thoughtField.excludingFieldBlockIndexArr.map(i => b.comments[i].text);
+    assert.ok(proofTexts.includes('由完全性直接推出规范正交基'), '核心思路 mapped into 证明');
+    assert.ok(proofTexts.includes(url('D')), '所需知识 mapped into 证明');
+    assert.ok(thoughtTexts.includes('所属下遗留的非链接批注'), 'Non-link text under 所属 preserved in 相关思考');
+    assert.ok(thoughtTexts.includes('历史归纳备注'), '归纳总结 mapped into 相关思考');
+    assert.ok(!b.comments.some(cm => cm.text === url('OLD_CLS_PARENT')), 'Structural 所属 link discarded');
+    assert.ok(!b.comments.some(cm => cm.text === url('OLD_CHILD_1')), 'Structural 包含 link discarded');
+  }
+});
+
 console.log(`intermediate knowledge merge regression: ${passed} scenarios passed`);

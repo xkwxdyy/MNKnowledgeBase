@@ -4,6 +4,10 @@ var KnowledgeBaseMergeTransaction = (() => {
   const pendingRemovals = new WeakMap();
   const preparedMerges = new WeakMap();
   const text = value => value === undefined || value === null || String(value) === '[object NSNull]' ? '' : String(value);
+  const canonicalLinks = value => text(value).replace(
+    /marginnote[34]app:\/\/note\/([A-Za-z0-9-]+)/gi,
+    (_m, nid) => `marginnote4app://note/${String(nid).toUpperCase()}`
+  );
   const id = note => text(note && note.noteId);
   const normId = value => text(value).toUpperCase();
   const raw = note => Array.from(note && note.comments || []);
@@ -183,7 +187,12 @@ var KnowledgeBaseMergeTransaction = (() => {
     return record;
   }
   function planningOptionsKey(options) {
-    return JSON.stringify(canonical({ keepOnlyExcerpt: !!options.keepOnlyExcerpt, mergeRelatedLinks: options.mergeRelatedLinks === true, skipFields: options.skipFields || [] }));
+    return JSON.stringify(canonical({
+      keepOnlyExcerpt: !!options.keepOnlyExcerpt,
+      mergeRelatedLinks: options.mergeRelatedLinks === true,
+      skipFields: options.skipFields || [],
+      extraIncomingIds: Array.isArray(options.extraIncomingIds) ? options.extraIncomingIds.map(text) : []
+    }));
   }
   function applicationIds(Template, target) {
     const set = new Set();
@@ -203,6 +212,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const mapping = Template.buildFieldMapping(Template.getNoteType(source), Template.getNoteType(target));
     const skipped = new Set((options.skipFields || []).map(name => Template.normalizeFieldName(text(name))));
     if (options.mergeRelatedLinks !== true) skipped.add('相关链接');
+    const rawComments = raw(source);
     const assignments = new Map();
     const directClassifications = new Set(Array.from(source.childNotes || []).filter(child =>
       Template.getNoteType(child) === '归类' || (Template.isRequiredPropositionsClassification && Template.isRequiredPropositionsClassification(child))).map(child => normId(id(child))));
@@ -211,9 +221,31 @@ var KnowledgeBaseMergeTransaction = (() => {
     }
     for (const field of stageFields) {
       assignments.set(field.index, null);
-      const destination = Template.normalizeFieldName(Template.resolveFieldName(mapping[field.name] || field.name, Template.getNoteType(target)));
+      if (options.keepOnlyExcerpt || skipped.has(field.name)) {
+        for (const index of field.managerIndices) {
+          assignments.set(rawIndices(Template, source, index), null);
+        }
+        continue;
+      }
+      if (field.name === '所属' || field.name === '包含') {
+        const structuralFallback = targetNames.has(field.name)
+          ? field.name
+          : (targetNames.has('相关思考') ? '相关思考' : '摘录');
+        for (const index of field.managerIndices) {
+          const rawIdx = rawIndices(Template, source, index);
+          const rawCm = rawComments[rawIdx];
+          const link = Template.getStandaloneNoteLinkInfoFromComment(stageComments[index]);
+          const bareUrl = text(rawCm && rawCm.text).trim();
+          const isStructuralLink = !ownsExcerpt(rawCm) && !(rawCm && (rawCm.paint || rawCm.drawing))
+            && (!!link || /^marginnote[34]app:\/\/note\/[A-Za-z0-9-]+$/i.test(bareUrl));
+          assignments.set(rawIdx, isStructuralLink ? null : structuralFallback);
+        }
+        continue;
+      }
+      const mappedName = targetNames.has(field.name) ? field.name : (mapping[field.name] || field.name);
+      const destination = Template.normalizeFieldName(Template.resolveFieldName(mappedName, Template.getNoteType(target)));
       for (const index of field.managerIndices) {
-        assignments.set(rawIndices(Template, source, index), options.keepOnlyExcerpt || skipped.has(field.name) ? null : destination);
+        assignments.set(rawIndices(Template, source, index), destination);
       }
     }
     const seenApplications = applicationIds(Template, target);
@@ -230,7 +262,6 @@ var KnowledgeBaseMergeTransaction = (() => {
         seenApplications.add(linkId);
       }
     });
-    const rawComments = raw(source);
     const destinations = [];
     rawComments.forEach((comment, index) => {
       if (!assignments.has(index)) fail('存在无法映射的评论，合并未执行');
@@ -244,8 +275,8 @@ var KnowledgeBaseMergeTransaction = (() => {
     });
     return { destinations, targetFields };
   }
-  function incomingPlan(Template, source, target) {
-    const candidates = new Set([id(target)]);
+  function incomingPlan(Template, source, target, extraIds = []) {
+    const candidates = new Set([id(target), ...(Array.isArray(extraIds) ? extraIds.map(text).filter(Boolean) : [])]);
     for (const comment of managed(Template, source)) {
       const link = Template.getStandaloneNoteLinkInfoFromComment(comment);
       if (link) candidates.add(text(link.noteId));
@@ -279,10 +310,12 @@ var KnowledgeBaseMergeTransaction = (() => {
         // Native appendNoteLink may be represented as a whole-URL TextNote/linkComment.
         // Use the semantic standalone-link parser, not the raw storage type.
         const standaloneLink = Template.getStandaloneNoteLinkInfoFromComment(comment);
-        const plainNativeLink = !!standaloneLink && normId(standaloneLink.noteId) === normId(id(source)) &&
-          !original.q_htext && !original.q_hpic && !original.q_hblank;
+        const bareUrlMatch = oldText.trim().match(/^marginnote[34]app:\/\/note\/([A-Za-z0-9-]+)$/i);
+        const plainNativeLink = ((!!standaloneLink && normId(standaloneLink.noteId) === normId(id(source))) ||
+          (!!bareUrlMatch && normId(bareUrlMatch[1]) === normId(id(source)))) &&
+          originalType !== 'LinkNote' && !original.q_htext && !original.q_hpic && !original.q_hblank && !original.draft;
         const parentRelationship = plainNativeLink && id(note.parentNote) === id(source) && containingField && containingField.name === '所属';
-        changes.push({ note, originalIndex: index, index, oldText, nextText, nativeLink: originalType === 'LinkNote',
+        changes.push({ note, originalIndex: index, index, oldText, nextText, originalRawType: originalType, nativeLink: originalType === 'LinkNote',
           plainNativeLink, parentRelationship, fieldName: containingField ? containingField.name : null,
           targetNote: target, targetNoteId: id(target),
           topicId: text(target.notebookId || (typeof MNUtil !== 'undefined' && MNUtil.currentNotebookId)),
@@ -295,32 +328,56 @@ var KnowledgeBaseMergeTransaction = (() => {
     const candidates = managed(Template, note);
     return candidates.find((comment, managerIndex) => rawIndices(Template, note, managerIndex) === index);
   }
-  function applyIncoming(Template, change) {
+  function applyIncoming(Template, change, usedIndices = new Set()) {
     if (change.parentRelationship) return;
     let before = raw(change.note);
     const readableText = (comment, index) => comment && text(comment.type) === 'TextNote' && !comment.q_htext && !comment.q_hpic
       ? text(comment.text) : Template.getSafeCommentText(currentManagedComment(Template, change.note, index));
     const matchesTarget = (comment, index) => {
-      if (readableText(comment, index) === change.nextText) return true;
-      if (!change.plainNativeLink || !comment || text(comment.type) !== 'LinkNote' || comment.q_htext || comment.q_hpic) return false;
-      const linkedId = text(comment.noteid || comment.noteId);
-      if (normId(linkedId) === normId(change.targetNoteId)) return true;
-      const linked = linkedId && nativeNote(linkedId);
-      if (!linked) return false;
-      if (normId(linked.groupNoteId) === normId(change.targetNoteId)) return true;
-      return typeof linked.realGroupNoteIdForTopicId === 'function' && !!change.topicId &&
-        normId(linked.realGroupNoteIdForTopicId(change.topicId)) === normId(change.targetNoteId);
+      if (!comment) return false;
+      const readable = readableText(comment, index);
+      if (readable === change.nextText || canonicalLinks(readable) === canonicalLinks(change.nextText)) return true;
+      if (!change.plainNativeLink || comment.q_htext || comment.q_hpic) return false;
+      if (text(comment.type) === 'LinkNote') {
+        const linkedId = text(comment.noteid || comment.noteId);
+        if (normId(linkedId) === normId(change.targetNoteId)) return true;
+        const linked = linkedId && nativeNote(linkedId);
+        if (!linked) return false;
+        if (normId(linked.groupNoteId) === normId(change.targetNoteId)) return true;
+        return typeof linked.realGroupNoteIdForTopicId === 'function' && !!change.topicId &&
+          normId(linked.realGroupNoteIdForTopicId(change.topicId)) === normId(change.targetNoteId);
+      }
+      const mcm = currentManagedComment(Template, change.note, index);
+      const info = mcm && typeof Template.getStandaloneNoteLinkInfoFromComment === 'function'
+        ? Template.getStandaloneNoteLinkInfoFromComment(mcm)
+        : null;
+      return !!(info && normId(info.noteId) === normId(change.targetNoteId));
     };
-    if (matchesTarget(before[change.index], change.index)) {
+    const matchesOriginal = (comment, index) => {
+      if (!comment) return false;
+      if (key(comment) === change.beforeKey) return true;
+      if (ownsExcerpt(comment) && !change.mergedMarkdown) return false;
+      if (change.originalRawType && text(comment.type) !== change.originalRawType) return false;
+      const readable = readableText(comment, index);
+      return readable === change.oldText || canonicalLinks(readable) === canonicalLinks(change.oldText);
+    };
+    if (change.index >= 0 && change.index < before.length && !usedIndices.has(change.index) && matchesTarget(before[change.index], change.index)) {
+      usedIndices.add(change.index);
       change.afterKey = key(before[change.index]);
       return; // Native merge or another rendering of the same excerpt already updated it.
     }
-    if (key(before[change.index]) !== change.beforeKey) {
-      const originals = before.map((comment, index) => key(comment) === change.beforeKey ? index : -1).filter(index => index >= 0);
-      if (originals.length === 1) change.index = originals[0];
-      else if (change.plainNativeLink && originals.length === 0) {
-        const existing = before.findIndex(matchesTarget);
-        if (existing >= 0) { change.index = existing; change.afterKey = key(before[existing]); return; }
+    if (!(change.index >= 0 && change.index < before.length && !usedIndices.has(change.index) && matchesOriginal(before[change.index], change.index))) {
+      const originals = before
+        .map((comment, index) => (!usedIndices.has(index) && matchesOriginal(comment, index)) ? index : -1)
+        .filter(index => index >= 0)
+        .sort((i, j) => Math.abs(i - change.originalIndex) - Math.abs(j - change.originalIndex));
+      if (originals.length >= 1) {
+        change.index = originals[0];
+      } else if (change.plainNativeLink) {
+        const existing = before.findIndex((comment, index) => !usedIndices.has(index) && matchesTarget(comment, index));
+        if (existing >= 0) { change.index = existing; usedIndices.add(existing); change.afterKey = key(before[existing]); return; }
+        const anyExisting = before.findIndex((comment, index) => matchesTarget(comment, index));
+        if (anyExisting >= 0) { change.index = anyExisting; change.afterKey = key(before[anyExisting]); return; }
         const currentFields = fields(Template, change.note);
         const fieldIndex = currentFields.findIndex(field => field.name === change.fieldName);
         if (change.fieldName && fieldIndex < 0) fail('原引用所在字段已经变化，不能重建链接');
@@ -331,19 +388,34 @@ var KnowledgeBaseMergeTransaction = (() => {
         change.note.moveComment(raw(change.note).length - 1, insertAt, false);
         change.index = insertAt; change.applied = true;
         if (!matchesTarget(raw(change.note)[insertAt], insertAt)) fail('原生移除后的引用重建无法核验');
+        usedIndices.add(insertAt);
         change.afterKey = key(raw(change.note)[insertAt]); return;
-      } else fail('引用评论已经变化，合并已停止');
+      } else {
+        const rewritten = before
+          .map((comment, index) => (!usedIndices.has(index) && matchesTarget(comment, index)) ? index : -1)
+          .filter(index => index >= 0)
+          .sort((i, j) => Math.abs(i - change.originalIndex) - Math.abs(j - change.originalIndex));
+        if (rewritten.length >= 1) {
+          change.index = rewritten[0];
+          usedIndices.add(change.index);
+          change.afterKey = key(before[change.index]);
+          return;
+        }
+        fail('引用评论已经变化，合并已停止');
+      }
     }
+    usedIndices.add(change.index);
     before = raw(change.note);
     const current = currentManagedComment(Template, change.note, change.index);
-    if (key(before[change.index]) !== change.beforeKey) fail('引用评论已经变化，合并已停止');
+    if (!matchesOriginal(before[change.index], change.index)) fail('引用评论已经变化，合并已停止');
     change.beforeCount = before.length;
     change.beforeContents = before.map(contentKey);
     change.applied = true;
     if (change.mergedMarkdown) current.text = change.nextText;
     else change.note.replaceWithMarkdownComment(change.nextText, change.index);
     const after = raw(change.note);
-    if (after.length !== before.length || readableText(after[change.index], change.index) !== change.nextText) fail('引用更新结果无法核验');
+    const updatedReadable = readableText(after[change.index], change.index);
+    if (after.length !== before.length || (updatedReadable !== change.nextText && canonicalLinks(updatedReadable) !== canonicalLinks(change.nextText))) fail('引用更新结果无法核验');
     change.afterKey = key(after[change.index]);
   }
   function buildOrder(base, additions, targetFields, toBottom) {
@@ -492,7 +564,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const sourceChildren = Array.from(source.childNotes || []);
     const targetChildren = Array.from(target.childNotes || []).map(id);
     const mergedChildren = targetChildren.filter(childId => normId(childId) !== normId(id(source))).concat(sourceChildren.map(id));
-    const incoming = incomingPlan(Template, source, target);
+    const incoming = incomingPlan(Template, source, target, options.extraIncomingIds);
     const state = { tokens: null, nativeMergeAttempted: false, sourceExcerpt: primaryExcerptSnapshot(checkedNativeNote(id(source))) };
     const warnings = [];
     let pinAttempted = false, childrenAttempted = false, failure = null, indexResult;
@@ -508,9 +580,12 @@ var KnowledgeBaseMergeTransaction = (() => {
       if (!intermediate && options.removeTitle !== true) Template.mergeTitleLinkWords(target, source);
       const mergedTags = Array.from(target.tags || []).map(text);
       if (originalTags.some(tag => !mergedTags.includes(tag))) fail('原生合并丢失了目标原有标签');
+      const usedByNote = new Map();
       for (const change of incoming) {
+        const noteKey = normId(id(change.note));
+        if (!usedByNote.has(noteKey)) usedByNote.set(noteKey, new Set());
         if (id(change.note) === id(target)) change.index = state.tokens.findIndex(token => token.kind === 'old' && token.originalIndex === change.originalIndex);
-        applyIncoming(Template, change);
+        applyIncoming(Template, change, usedByNote.get(noteKey));
         if (id(change.note) === id(target)) state.tokens[change.index].key = change.afterKey;
       }
       const parentLinked = new Set();
@@ -533,12 +608,14 @@ var KnowledgeBaseMergeTransaction = (() => {
       const currentSource = nativeNote(id(source));
       const sourceStillChild = currentSource && normId(id(currentSource.parentNote)) === normId(id(target));
       assertNativeChildren(id(target), sourceStillChild ? targetChildren.concat(sourceChildren.map(id)) : mergedChildren);
-      indexResult = checkedIndex(Template, target, { staleIds: [id(source)] });
-      const indexedIncomingIds = new Set([id(target), id(source)]);
-      for (const change of incoming) {
-        if (!(change.applied || change.afterKey) || indexedIncomingIds.has(id(change.note))) continue;
-        indexedIncomingIds.add(id(change.note));
-        checkedIndex(Template, MNNote.new(checkedNativeNote(id(change.note)), false), {});
+      if (options.deferIndexSync !== true) {
+        indexResult = checkedIndex(Template, target, { staleIds: [id(source)] });
+        const indexedIncomingIds = new Set([id(target), id(source)]);
+        for (const change of incoming) {
+          if (!(change.applied || change.afterKey) || indexedIncomingIds.has(id(change.note))) continue;
+          indexedIncomingIds.add(id(change.note));
+          checkedIndex(Template, MNNote.new(checkedNativeNote(id(change.note)), false), {});
+        }
       }
     } catch (error) {
       if (state.nativeMergeAttempted) {
@@ -565,9 +642,11 @@ var KnowledgeBaseMergeTransaction = (() => {
     try { checkedPin(migration, 'commit'); } catch (error) { warnings.push(`Pin 刷新失败：${error.message || error}`); }
     try {
       if (options.refreshTarget !== false && typeof target.refresh === 'function') target.refresh();
-      incoming.forEach(change => { if (id(change.note) !== id(target) && typeof change.note.refresh === 'function') change.note.refresh(); });
+      if (options.refreshIncoming !== false && options.refreshTarget !== false) {
+        incoming.forEach(change => { if (id(change.note) !== id(target) && typeof change.note.refresh === 'function') change.note.refresh(); });
+      }
       if (!failure && options.focusAfterMerge !== false && typeof target.focusInMindMap === 'function') target.focusInMindMap(0.4);
-      if (indexResult && typeof Template.publishFinalMakeCardIndexPatch === 'function') Template.publishFinalMakeCardIndexPatch(indexResult, { indexSource: indexResult.indexSource, staleIds: [id(source)] });
+      if (options.deferIndexSync !== true && indexResult && typeof Template.publishFinalMakeCardIndexPatch === 'function') Template.publishFinalMakeCardIndexPatch(indexResult, { indexSource: indexResult.indexSource, staleIds: [id(source)] });
     } catch (error) { warnings.push(`合并后刷新失败：${error.message || error}`); }
     const topicId = text(target.notebookId || (target.note && target.note.notebookId) || (typeof MNUtil !== 'undefined' && MNUtil.currentNotebookId));
     const changedIncomingIds = Array.from(new Set(incoming.filter(change => change.applied || change.afterKey).map(change => id(change.note))))
@@ -575,7 +654,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const receipt = makeReceipt(Template, id(source), id(target), migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot, state.sourceExcerpt);
     const result = { success: false, committed: true, requiresUndo: !!failure, preparedBeforeUndoGroup: !!prepared,
       pendingVerification: true, sourceRemovalUnverified: true, sourceRetirementUnverified: true,
-      postcommitStructureUnverified: true, sourceNoteId: id(source), targetNoteId: id(target), warnings, _undoReceipt: receipt,
+      postcommitStructureUnverified: true, sourceNoteId: id(source), targetNoteId: id(target), changedIncomingIds, warnings, _undoReceipt: receipt,
       error: failure ? `原生合并后处理失败，请执行原生撤销并核验卡片及 Pin：${failure.message || failure}` : '原生合并已提交，需在撤销分组结束后核验来源摘录归属' };
     pendingRemovals.set(result, { receipt, topicId, targetChildren: mergedChildren, sourceExcerpt: state.sourceExcerpt, failure });
     if ((migration || typeof receipt.onStateReconciled === 'function') && !receipts.includes(receipt)) receipts.push(receipt);

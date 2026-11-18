@@ -1067,7 +1067,7 @@ function assertToolbarDelegatesQuickReadingBeforeLegacyPreProcessPath() {
 function assertToolbarUsesConvertedClassificationNote() {
   assert.match(
     toolbarSource,
-    /const processedNote = KnowledgeBaseTemplate\.makeNote\(note, true, false, true, \{[\s\S]*?undoGrouping:\s*false,[\s\S]*?deferFinalIndexSync:\s*true,[\s\S]*?\}\);/,
+    /const processedNote = KnowledgeBaseTemplate\.makeNote\(note, true, false, focus, \{[\s\S]*?undoGrouping:\s*false,[\s\S]*?deferFinalIndexSync:\s*true,[\s\S]*?\}\);/,
     'toolbar make-card must retain the classification note returned by makeNote',
   );
   assert.match(

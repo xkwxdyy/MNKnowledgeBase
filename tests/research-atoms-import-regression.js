@@ -12,6 +12,7 @@ function createHarness(options = {}) {
   let clipboardText = options.clipboardText || '';
   let selectedIds = Array.isArray(options.selectedIds) ? [...options.selectedIds] : [];
   let activeProject = options.activeProject || null;
+  let registeredProjects = Array.isArray(options.projects) ? [...options.projects] : (activeProject ? [activeProject] : []);
   const dialogChoices = Array.isArray(options.dialogChoices) ? [...options.dialogChoices] : [];
 
   const TYPES = {
@@ -197,6 +198,7 @@ function createHarness(options = {}) {
       getRuntime: () => ({
         state: () => ({
           notebookId: 'STUDY',
+          projects: registeredProjects,
           activeProject: activeProject
         })
       })
@@ -228,6 +230,7 @@ function createHarness(options = {}) {
       currentWindow: window,
       currentNotebookId: 'STUDY',
       dbFolder: '/db',
+      tempFolder: '/tmp/mnkb-export',
       get clipboardText() { return clipboardText; },
       copy(text) { clipboardText = String(text); calls.push(['copy', clipboardText.length]); },
       postNotification(name, info) { calls.push(['broadcast', name, info && info.message]); },
@@ -235,6 +238,7 @@ function createHarness(options = {}) {
       isfileExists: p => files.has(p),
       readText: p => files.get(p),
       writeJSON(p, v) { files.set(p, JSON.stringify(v)); return true; },
+      saveFile(p, uti) { calls.push(['saveFile', p, uti]); },
       importFile: async () => options.pickedFilePath || null,
       delay: async () => {},
       log() {},
@@ -445,7 +449,7 @@ const flush = async () => {
     assert.ok(h.nodes.get('UNMADE_CLS').comments.some(c => c.text === '包含'));
   }
 
-  // 6. Import to Active Project Root with mixed 定义 + 命题 (verifies zero double '; ' on 定义 & clean 2-level project tree)
+  // 6. Active Project Root import (no selected card) + Paused Project direct import + Automatic Upward Role Fallback + Project Index Export
   {
     const pkg = {
       schema: 'mnkb.research-atoms.v1',
@@ -455,19 +459,19 @@ const flush = async () => {
         { role: '命题', prefix: '素数 p, 真子群 H < ℤₚˣ (d:=|H|)', body: '2d≤p-1' }
       ]
     };
+    // 6A: No card selected + activeProject -> routes directly to PROJ_ROOT without extra target-choice popup
     const h = createHarness({
-      selectedIds: ['REQ_CLS'],
+      selectedIds: [],
       activeProject: { id: 'proj-1', anchorNoteId: 'PROJ_ROOT', title: 'Blaschke 课题显示名' },
       clipboardText: '```json\n' + JSON.stringify(pkg, null, 2) + '\n```',
-      dialogChoices: [2, 1] // Choice 2 = 导入到当前课题, then Choice 1 = 执行
+      dialogChoices: [1] // Single confirmation dialog ('执行')
     });
 
     await h.Entry.importClipboardPlan(h.owner);
     await flush();
 
-    assert.equal(h.dialogs.length, 2);
-    assert.equal(h.dialogs[0].title, '选择原子卡片导入位置');
-    assert.equal(h.dialogs[1].title, '导入课题原子卡片');
+    assert.equal(h.dialogs.length, 1);
+    assert.equal(h.dialogs[0].title, '导入课题原子卡片');
     const projChildren = h.nodes.get('PROJ_ROOT').childNotes;
     assert.equal(projChildren.length, 2);
     assert.deepEqual(Array.from(projChildren, c => c.noteTitle), [
@@ -479,6 +483,56 @@ const flush = async () => {
     assert.equal(projChildren[1].childNotes[0].noteTitle, '“素数 p, 真子群 H < ℤₚˣ (d:=|H|)”相关命题');
     assert.equal(projChildren[1].childNotes[0].childNotes[0].noteTitle, '【命题 >> 素数 p, 真子群 H < ℤₚˣ (d:=|H|)】2d≤p-1');
     assert.match(h.huds.at(-1), /已导入原子卡片：新建 2 张（新建归类 4 张）/);
+
+    // 6B: Selected typed classification card (“…相关命题” under PROJ_ROOT) wins over activeProject AND automatically routes mismatched roles (反例) upward to PROJ_ROOT's official “…”相关反例!
+    const subPropCls = projChildren[1].childNotes[0];
+    h.setSelected([subPropCls.noteId]);
+    const mixedOnSubCls = {
+      schema: 'mnkb.research-atoms.v1',
+      requestId: 'req-mixed-upward-fallback',
+      items: [
+        { role: '命题', prefix: '素数 p, 真子群 H < ℤₚˣ (d:=|H|)', body: '在 ℤₚ 中有 Σ_{u∈H} uᵈ=d≠0' },
+        { role: '反例', prefix: '合数模 m 的剩余类环 ℤₘ', body: '存在非零零因子使得次数可加性失效' }
+      ]
+    };
+    h.setClipboard(JSON.stringify(mixedOnSubCls, null, 2));
+    h.pushChoices(1);
+    await h.Entry.importClipboardPlan(h.owner);
+    await flush();
+
+    assert.equal(subPropCls.childNotes.length, 2, 'matching 命题 attaches directly to selected “…相关命题”');
+    assert.equal(projChildren.length, 3, 'mismatched 反例 walks up to PROJ_ROOT and creates official “…相关反例”');
+    assert.equal(projChildren[2].noteTitle, '“素数阶有限 Blaschke 积课题”相关反例');
+    assert.equal(projChildren[2].childNotes[0].childNotes[0].noteTitle, '【反例 >> 合数模 m 的剩余类环 ℤₘ】存在非零零因子使得次数可加性失效');
+
+    // 6C: Paused project (activeProject === null) still imports cleanly via projectAnchor mode & exports full project cards index JSON via saveFile share sheet!
+    h.setActiveProject(null);
+    h.setSelected([]);
+    const pausedPkg = {
+      schema: 'mnkb.research-atoms.v1',
+      requestId: 'req-paused-project-anchor',
+      items: [
+        { role: '定义', prefix: '素数 p, 子群 H ≤ ℤₚˣ', body: '平移算子 Tₕ' }
+      ]
+    };
+    h.setClipboard(JSON.stringify(pausedPkg, null, 2));
+    h.pushChoices(1, 1); // 1 = 从剪贴板导入, 1 = 执行
+    await h.Entry.importResearchAtoms(h.owner, { targetNoteId: 'PROJ_ROOT', targetMode: 'projectAnchor' });
+    await flush();
+    assert.equal(projChildren[0].childNotes[0].childNotes.length, 2, 'reuses official “…相关定义” and prefix classification when project is paused');
+
+    const expRes = await h.Entry.exportResearchProjectIndex(h.owner, { projectId: 'proj-1', anchorNoteId: 'PROJ_ROOT' });
+    assert.equal(expRes.success, true);
+    assert.equal(expRes.leafCards, 5); // 2 定义 + 2 命题 + 1 反例
+    const saveCall = h.calls.find(c => c[0] === 'saveFile');
+    assert.ok(saveCall && saveCall[2] === 'public.json', 'must invoke MNUtil.saveFile share sheet with public.json');
+    const exportedJson = JSON.parse(h.files.get(expRes.filepath));
+    assert.equal(exportedJson.metadata.exportSchema, 'mnkb.project-cards-index.v1');
+    assert.equal(exportedJson.metadata.project.projectId, 'proj-1');
+    assert.equal(exportedJson.metadata.project.officialClassifications['定义'].title, '“素数阶有限 Blaschke 积课题”相关定义');
+    assert.equal(exportedJson.metadata.project.officialClassifications['命题'].title, '“素数阶有限 Blaschke 积课题”相关命题');
+    assert.equal(exportedJson.metadata.project.officialClassifications['反例'].title, '“素数阶有限 Blaschke 积课题”相关反例');
+    assert.equal(exportedJson.searchData.length, 11); // 3 official cls + 3 prefix cls + 5 leaves
   }
 
   // 7. Hierarchical mother-object parentPrefix -> two child classifications (nonzero properties + zero-criterion) & idempotent replay

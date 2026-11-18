@@ -369,25 +369,13 @@ var KnowledgeBasePlanEntry = (function () {
       };
     }
     const candidates = KnowledgeBaseResearchAtoms.resolveAnchorCandidates(owner, '');
-    if (!candidates.requiresChoice) {
-      const single = candidates.selected || candidates.activeProject;
-      return {
-        targetNoteId: single ? single.noteId : '',
-        targetMode: single ? single.mode : ''
-      };
-    }
-    const selLabel = candidates.selected.title || candidates.selected.noteId;
-    const projLabel = candidates.activeProject.projectTitle || candidates.activeProject.title || candidates.activeProject.noteId;
-    const choice = await selectActionIndex(
-      '选择原子卡片导入位置',
-      '检测到当前既有选中的脑图卡片，也有进行中的课题：\n\n1. 选中卡片：' + selLabel + '\n2. 当前课题：' + projLabel,
-      ['导入到选中卡片', '导入到当前课题']
-    );
+    const chosen = candidates.selected || candidates.activeProject;
     scope(owner);
     need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
-    if (choice === 1) return { targetNoteId: candidates.selected.noteId, targetMode: 'selectedCard' };
-    if (choice === 2) return { targetNoteId: candidates.activeProject.noteId, targetMode: 'activeProject' };
-    return null;
+    return {
+      targetNoteId: chosen ? chosen.noteId : '',
+      targetMode: chosen ? chosen.mode : ''
+    };
   }
   async function executeLoadedPlan(owner, plan, fileName, importToken, studySetId, folder, options) {
     const isChapterPrep = !!(plan && plan.schema === 'mnkb.chapter-prep.v1');
@@ -555,6 +543,16 @@ var KnowledgeBasePlanEntry = (function () {
       return null;
     } catch (error) { report(owner, error, { stage: 'importResearchAtomsCatch' }); }
   }
-  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, validateRequest, describe, describeCreation, resultPath, parseJSON };
+  async function exportResearchProjectIndex(owner, options = {}) {
+    try {
+      scope(owner);
+      need(typeof KnowledgeBaseResearchAtoms !== 'undefined' && typeof KnowledgeBaseResearchAtoms.exportProjectCardsIndex === 'function', '课题卡片索引导出模块未加载。');
+      return KnowledgeBaseResearchAtoms.exportProjectCardsIndex(owner, options);
+    } catch (error) {
+      report(owner, error, { stage: 'exportResearchProjectIndexCatch' });
+      return null;
+    }
+  }
+  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, exportResearchProjectIndex, validateRequest, describe, describeCreation, resultPath, parseJSON };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBasePlanEntry;

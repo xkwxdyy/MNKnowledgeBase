@@ -95,8 +95,10 @@
       }
     }
     const bothClass = source && source.type === '归类' && selected && selected.type === '归类';
+    const canMerge = source && selected && source.id !== selected.id
+      && (bothClass || (typeof Core.canMergeTypes === 'function' ? Core.canMergeTypes(source.type, selected.type) : source.type === selected.type));
     $('organizationMerge').textContent = bothClass ? '合并重复归类' : '合并重复知识点';
-    $('organizationMerge').disabled = busy || !selected || (source && (source.id === selected.id || source.type !== selected.type));
+    $('organizationMerge').disabled = busy || !canMerge;
     $('organizationMove').disabled = busy || !selected || selected.type !== '归类';
     $('organizationProof').hidden = !selected || !['命题', '例子', '反例', '思想方法'].includes(selected.type);
     $('organizationProof').disabled = busy;
@@ -107,12 +109,16 @@
       });
     }
   }
+  function compatibleEquivalentTypes(type) {
+    return (type === '思想方法' || type === '命题') ? ['思想方法', '命题'] : [type];
+  }
   function localCandidates(stage) {
     const query = [source.title, source.excerpt].filter(Boolean).join(' ').slice(0, 500);
     const tokens = query.toLowerCase().match(/[a-z0-9]+|[\u4e00-\u9fff]{2}/g) || [];
+    const allowedEq = compatibleEquivalentTypes(source.type);
     const candidates = state.cards.filter(card => card.id !== source.id && passesSearchSourceFilter(card)
       && (!state.localSearchRootId || state.localSearchDescendantIds.has(String(card.id)))
-      && (stage === 'container' ? card.type === '归类' : card.type === source.type));
+      && (stage === 'container' ? card.type === '归类' : allowedEq.includes(card.type)));
     const filtered = applyCurrentNegativeFilters(candidates, buildQueryPayload());
     const scored = filtered.map(card => ({ card, score: tokens.reduce((sum, token) => sum + (JSON.stringify([card.title, card.prefix, card.titleLinkWords]).toLowerCase().includes(token) ? 1 : 0), 0) }));
     scored.sort((a, b) => b.score - a.score);
@@ -133,10 +139,11 @@
       if (!isCurrent()) return;
       const query = [source.title, source.excerpt].filter(Boolean).join(' ').slice(0, 500);
       const analysis = window.MNKBMathTermSearch.queryRuntime(engine, query);
+      const allowedEq = compatibleEquivalentTypes(source.type);
       const pool = applyCurrentNegativeFilters(state.cards.filter(card => card.id !== source.id
         && passesSearchSourceFilter(card) && (!state.localSearchRootId || state.localSearchDescendantIds.has(String(card.id)))
-        && (stage === 'container' ? card.type === '归类' : card.type === source.type)), buildQueryPayload());
-      const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(pool, analysis, query, { maxCards: 40, allowedTypes: [stage === 'container' ? '归类' : source.type] });
+        && (stage === 'container' ? card.type === '归类' : allowedEq.includes(card.type))), buildQueryPayload());
+      const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(pool, analysis, query, { maxCards: 40, allowedTypes: stage === 'container' ? ['归类'] : allowedEq });
       candidates = Array.from(new Map([...ranked.cards, ...candidates].map(card => [card.id, card])).values()).slice(0, 40);
     } catch (_) { /* Existing local index remains available when the term corpus cannot load. */ }
     if (!isCurrent()) return;

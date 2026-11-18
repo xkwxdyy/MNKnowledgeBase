@@ -12,6 +12,7 @@
     "auto-move-structural-link-regression.js",
     "cascading-menu-regression.js",
     "chapter-prep-plan-regression.js",
+    "chapter-prep-proof-trees-regression.js",
     "classification-multiple-belonging-regression.js",
     "collection-lifecycle-regression.js",
     "comment-manager-auto-refresh-visibility-regression.js",

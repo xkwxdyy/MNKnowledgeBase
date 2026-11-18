@@ -184,6 +184,10 @@
     }
     return extracted;
   }
+  function resolveMergeField(T, fieldName, sourceType, targetType) {
+    const mapping = typeof T.buildFieldMapping === 'function' ? (T.buildFieldMapping(sourceType, targetType) || {}) : {};
+    return T.resolveFieldName(mapping[fieldName] || fieldName, targetType);
+  }
   function mergeContents(source, target, intent, changed, intermediate = false, beforeRetire = null, structuralContext = null) {
     const T = KnowledgeBaseTemplate;
     const targetType = type(target), sourceType = type(source);
@@ -224,7 +228,7 @@
           if (changed) changed.add(string(archive.noteId));
         }
       } else if (group.body.length) {
-        const field = group.name === '摘录' ? excerptField : T.resolveFieldName(group.name, targetType);
+        const field = group.name === '摘录' ? excerptField : resolveMergeField(T, group.name, sourceType, targetType);
         const existing = T.findFieldObjectByNormalizedName(target, field);
         const copyIndices = (field === '摘录' || existing) ? group.body : group.indices;
         const extracted = extractVerified(source, copyIndices);
@@ -328,7 +332,7 @@
           destinations[rawIndex(index)] = structural && !ownsExcerpt(originalSource[rawIndex(index)]) ? null : excerptField;
         });
       } else {
-        const destination = ['摘录', '摘录区'].includes(name) ? excerptField : T.resolveFieldName(name, type(target));
+        const destination = ['摘录', '摘录区'].includes(name) ? excerptField : resolveMergeField(T, name, type(source), type(target));
         const existing = destination === '摘录' || targetFields.some(item => item.name === destination);
         const unknownHeader = !field.excludingFieldBlockIndexArr.length && !T.legacyFieldName(managed[field.index]);
         destinations[header] = existing && !unknownHeader ? null : '__tail';
@@ -615,7 +619,9 @@
     } else {
       if (!Array.isArray(payload.candidateIds) || payload.candidateIds.length > 48) throw new Error('候选范围无效');
       candidates = [...new Set(payload.candidateIds)].filter(id => id !== source.id).map(id => describe(note(id)));
-      candidates = candidates.filter(n => payload.stage === 'container' ? n.type === '归类' : n.type === source.type);
+      candidates = candidates.filter(n => payload.stage === 'container'
+        ? n.type === '归类'
+        : (typeof Core.canMergeTypes === 'function' ? Core.canMergeTypes(source.type, n.type) : n.type === source.type));
     }
     candidates = Core.rankCandidates(source, candidates, 40);
     if (!candidates.length) return { success: true, ranked: [], stage: payload.stage };
@@ -653,12 +659,13 @@
           const plan = Core.buildPlan(current, payload.intent, payload.choices || {});
           const entries = new Map([...current.sourceNodes, ...current.targetNodes].map(n => [n.id, n]));
           plan.fields.forEach(item => {
+            const sourceType = entries.get(item.sourceId).type;
             const targetType = entries.get(item.targetId).type, nativeMerge = entries.get(item.sourceId).nativeMerge;
             item.fields = item.fields.map(field => ({ ...field, destination:
               item.legacy && item.legacy.childFields.includes(field.name) ? '历史内容子卡片：' + field.name
               : nativeMerge && ['所属', '包含'].includes(field.name) ? (plan.intent === 'proof' ? '证明' : '摘录') + '（保留结构注释，重建结构链接）'
               : targetType === '归类' && ['所属', '包含'].includes(field.name) ? '重建结构链接，正文转存为历史内容子卡片'
-              : KnowledgeBaseTemplate.resolveFieldName(field.name, targetType) }));
+              : resolveMergeField(KnowledgeBaseTemplate, field.name, sourceType, targetType) }));
           });
           const token = requestId + ':' + current.revision;
           session(controller).preview = { model: current, plan, token };

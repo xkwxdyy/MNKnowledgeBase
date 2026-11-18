@@ -94,10 +94,15 @@ function createHarness(options = {}) {
     getTypeFromInputText: () => '',
     getAddTemplateDefaultTitle: n => parseMockTitle(n).content,
     requireConfiguredReference: x => x,
-    runUndoGroupingWithoutGlobalDBRefresh(fn) { calls.push(['undo']); return fn(); },
+    runUndoGroupingWithoutGlobalDBRefresh(fn, trigger) {
+      calls.push(['undo']);
+      const result = fn();
+      if (trigger.finalRefreshAfterDBChanged) calls.push(['host-refresh']);
+      return result;
+    },
     linkParentNote: n => calls.push(['link', n.noteId]),
-    refreshTemplateCreationNotes() { calls.push(['refresh']); },
-    refreshCreatedTemplateNotesForFocus() {},
+    refreshTemplateCreationNotes() { assert.fail('legacy post-commit refresh'); },
+    refreshCreatedTemplateNotesForFocus() { assert.fail('legacy post-focus refresh'); },
     scheduleTemplateCreationSearchRefresh() {},
     focusCreatedTemplateNote: n => calls.push(['focus-created', n.noteId])
   });
@@ -111,6 +116,8 @@ function createHarness(options = {}) {
     const h = createHarness();
     const createdSibling = await h.T.addTemplate(h.colonCls);
     assert.equal(h.getLabels().length, 6);
+    assert.deepEqual(h.calls.filter(call => ['undo', 'host-refresh', 'focus-created'].includes(call[0])),
+      [['undo'], ['host-refresh'], ['focus-created', createdSibling.noteId]]);
     assert.equal(h.getLabels()[5], '提取冒号前公共前缀建父归类并建同级分支');
     const commonParent = h.colonCls.parentNote;
     assert.notEqual(commonParent, h.rootDef);
