@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Workspace guidance
+
+Before working in this repository, search upward from its Git root for a directory containing both `AGENTS.md` and `MarginNote Addon/Tooling/internal/config/workspace-catalog.json`. That directory is the MarginNote Develop workspace. Read its `AGENTS.md` once per task before proceeding. If no such directory exists in a standalone checkout, follow this repository's guidance.
+
 ## Source layout
 
 - Preserve `mnaddon.json` identity and version unless the requested change requires a release.
@@ -9,7 +13,7 @@
 
 ## Build and verification
 
-- Use Node.js 24 and `npm test` for the explicit offline regression suite.
+- Use Node.js 24. See [TESTING.md](TESTING.md) for focused, offline, integration and browser checks.
 - Use `npm run pack` for local packaging; `build/payload.json` is the runtime payload contract.
 - Packaging verifies ZIP integrity and exact source parity. It never uploads, deploys, installs, or changes the addon version.
 - Cross-repository tests require explicit `MNKB_PROJECT_ROOTS` values and are separate from public CI.
