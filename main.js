@@ -7717,11 +7717,31 @@ JSB.newAddon = function(mainPath){
       )
     }
 
-    // 🆕 智能选择：优先使用配置中的模式，再比较时间戳
+    // 🆕 跨端防陈旧优先：full / light 重建都会清空共享增量索引，而 searchIndexMode 存在本机 NSUserDefaults 不同步；
+    // 当两套分片同时存在且 updateTime 不相等时，必须优先选用时间戳更新的一套，避免旧分片配空增量索引。
     const preferredMode = KnowledgeBaseConfig.config.searchIndexMode || "light"
+    const fullTime = Number(fullManifest?.metadata?.updateTime || fullManifest?.metadata?.lastUpdated) || 0
+    const lightTime = Number(lightManifest?.metadata?.updateTime || lightManifest?.metadata?.lastUpdated) || 0
 
-    // 第一优先级：使用配置中的模式
-    if (preferredMode === "full" && fullManifest) {
+    if (fullManifest && lightManifest && fullTime > 0 && lightTime > 0 && fullTime !== lightTime) {
+      if (fullTime > lightTime) {
+        manifest = fullManifest
+        actualMode = "full"
+        KnowledgeBaseUtils.log(
+          "✅ 使用全量索引（跨端时间戳更新）",
+          "loadSearchDataToWebView",
+          { preferredMode, fullTime, lightTime }
+        )
+      } else {
+        manifest = lightManifest
+        actualMode = "light"
+        KnowledgeBaseUtils.log(
+          "✅ 使用轻量索引（跨端时间戳更新）",
+          "loadSearchDataToWebView",
+          { preferredMode, lightTime, fullTime }
+        )
+      }
+    } else if (preferredMode === "full" && fullManifest) {
       manifest = fullManifest
       actualMode = "full"
       KnowledgeBaseUtils.log(
@@ -7738,10 +7758,6 @@ JSB.newAddon = function(mainPath){
         { updateTime: lightManifest.metadata?.updateTime }
       )
     } else if (fullManifest && lightManifest) {
-      // 第二优先级：配置模式不可用，比较时间戳
-      const fullTime = fullManifest.metadata?.updateTime || 0
-      const lightTime = lightManifest.metadata?.updateTime || 0
-
       if (fullTime >= lightTime) {
         manifest = fullManifest
         actualMode = "full"
@@ -7893,19 +7909,27 @@ JSB.newAddon = function(mainPath){
     const fullManifest = this.readJSONIfExists(fullManifestPath)
     const lightManifest = this.readJSONIfExists(lightManifestPath)
     const preferredMode = KnowledgeBaseConfig.config.searchIndexMode || "light"
+    const fullTime = Number(fullManifest?.metadata?.updateTime || fullManifest?.metadata?.lastUpdated) || 0
+    const lightTime = Number(lightManifest?.metadata?.updateTime || lightManifest?.metadata?.lastUpdated) || 0
 
     let selectedMainManifest = null
     let selectedMainMode = null
 
-    if (preferredMode === "full" && fullManifest) {
+    if (fullManifest && lightManifest && fullTime > 0 && lightTime > 0 && fullTime !== lightTime) {
+      if (fullTime > lightTime) {
+        selectedMainManifest = fullManifest
+        selectedMainMode = 'full'
+      } else {
+        selectedMainManifest = lightManifest
+        selectedMainMode = 'light'
+      }
+    } else if (preferredMode === "full" && fullManifest) {
       selectedMainManifest = fullManifest
       selectedMainMode = 'full'
     } else if (preferredMode === "light" && lightManifest) {
       selectedMainManifest = lightManifest
       selectedMainMode = 'light'
     } else if (fullManifest && lightManifest) {
-      const fullTime = fullManifest.metadata?.updateTime || 0
-      const lightTime = lightManifest.metadata?.updateTime || 0
       if (fullTime >= lightTime) {
         selectedMainManifest = fullManifest
         selectedMainMode = 'full'
@@ -10330,6 +10354,8 @@ JSB.newAddon = function(mainPath){
       // 2. 准备评论数据（参考 mnsnipaste 的实现）
       const commentsData = [];
       const mnComments = note.MNComments || []
+      const sourceNoteId = String(note.noteId || '').toUpperCase()
+      const backlinksByTarget = new Map()
       note.comments.forEach((rawComment, index) => {
         const mnComment = mnComments[index] || null
         const detailedType = mnComment && mnComment.type ? String(mnComment.type) : ""
@@ -10429,19 +10455,28 @@ JSB.newAddon = function(mainPath){
                 }
               }
 
-              // 检查是否是链接到其他笔记的特殊情况（纯链接）
-              if (/^marginnote\dapp:\/\//.test(commentData.text)) {
+              const standaloneTargetId = KnowledgeBaseUtils.getStandaloneCommentLinkTarget(rawComment)
+              if (standaloneTargetId || /^marginnote\dapp:\/\//.test(commentData.text)) {
                 const linkUrl = commentData.text.trim();
-                const noteid = typeof KnowledgeBaseTemplate.extractNoteIdFromLinkUrl === "function"
+                const noteid = standaloneTargetId || (typeof KnowledgeBaseTemplate.extractNoteIdFromLinkUrl === "function"
                   ? KnowledgeBaseTemplate.extractNoteIdFromLinkUrl(linkUrl)
-                  : ((linkUrl.match(/note\/([0-9a-f-]{36})/i) || [])[1] || "");
+                  : ((linkUrl.match(/note\/([0-9a-f-]{36})/i) || [])[1] || ""));
                 if (noteid) {
                   commentData.linkedNoteId = noteid;
                   commentData.linkedNoteUrl = linkUrl;
                   try {
-                    const linkedNote = MNNote.new(noteid);
+                    const linkedNote = MNNote.new(noteid, false);
                     if (linkedNote) {
                       commentData.linkedNoteTitle = linkedNote.noteTitle || "(无标题)";
+                    }
+                    if (standaloneTargetId && standaloneTargetId !== sourceNoteId) {
+                      if (!backlinksByTarget.has(standaloneTargetId)) {
+                        const targetComments = (linkedNote && linkedNote.comments) || []
+                        backlinksByTarget.set(standaloneTargetId, targetComments.some(
+                          comment => KnowledgeBaseUtils.getStandaloneCommentLinkTarget(comment) === sourceNoteId
+                        ))
+                      }
+                      commentData.canRemoveBacklink = backlinksByTarget.get(standaloneTargetId)
                     }
                   } catch (e) {
                     KnowledgeBaseUtils.log("获取链接笔记失败", "prepareCommentDataForManager", {

@@ -22,6 +22,11 @@ try {
   window.fixtureComments=Array.from({length:35},(_,index)=>({index,originalType:'TextNote',type:'textComment',text:index===1||index===2?'重复评论':`评论 ${index}：可选择的正文内容`}));
   window.fixtureComments[5]={index:5,originalType:'HtmlNote',type:'HtmlComment',text:'<b>证明：</b>'};
   window.fixtureComments[20]={index:20,originalType:'HtmlNote',type:'HtmlComment',text:'<b>相关思考：</b>'};
+  const link='marginnote4app://note/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+  window.fixtureComments[31]={index:31,originalType:'LinkNote',type:'mergedTextComment',text:link};
+  window.fixtureComments[32]={index:32,originalType:'TextNote',type:'linkComment',text:link};
+  window.fixtureComments[33]={index:33,originalType:'TextNote',type:'markdownComment',text:`[参考](${link})`};
+  window.fixtureComments[34]={index:34,originalType:'TextNote',type:'linkComment',text:link,canRemoveBacklink:true};
   window.fixtureVersion=1;window.writes=[];window.holdWrite=false;window.rejectWrite=false;
   window.deliverFixture=()=>Bridge.loadCommentData({noteId:'fixture',noteTitle:'测试：评论整理',revision:'r'+window.fixtureVersion,comments:window.fixtureComments});
   window.finishWrite=params=>{
@@ -70,11 +75,48 @@ try {
  assert.deepEqual(await page.evaluate(()=>[1,4].map(i=>window.fixtureComments[i].text)),nonContigTexts);
  await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="up"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);
  assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[0,3]);
- // Explicit upward delete confirmation popover replaces hidden tap-vs-long-press trap.
- await page.locator('#deleteBtn').click();
- assert.equal(await page.locator('#deleteConfirmPopover').isVisible(),true);
+ const deleteBtn=page.locator('#deleteBtn'), deletePopover=page.locator('#deleteConfirmPopover');
+ const selectForDelete=indices=>page.evaluate(indices=>{replaceSelection(indices);updateUI();window.lastDeleteAction=null;},indices);
+ const deleteAction=()=>page.evaluate(()=>window.lastDeleteAction && [window.lastDeleteAction.action,JSON.parse(window.lastDeleteAction.params.indexArr)]);
+ for (const indices of [[0,3],[31],[32],[33]]) {
+  await selectForDelete(indices);
+  assert.equal(await deleteBtn.getAttribute('aria-haspopup'),null);
+  await deleteBtn.click();
+  assert.equal(await deletePopover.isVisible(),false);
+  assert.deepEqual(await deleteAction(),['deleteComments',[...indices].reverse()]);
+ }
+ await selectForDelete([31,34]);
+ await deleteBtn.click();
+ assert.equal(await deletePopover.isVisible(),true);
+ assert.equal(await deleteAction(),null);
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'deleteNormalOptionBtn');
+ await page.keyboard.press('Escape');
+ assert.equal(await deletePopover.isVisible(),false);
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'deleteBtn');
+ await deleteBtn.click();
+ await selectForDelete([32,34]);
+ assert.equal(await deletePopover.isVisible(),false,'changing a same-size selection dismisses the old choices');
+ await deleteBtn.click();
  await page.locator('#deleteNormalOptionBtn').click();
- assert.equal(await page.evaluate(()=>window.lastDeleteAction?.action),'deleteComments');
+ assert.deepEqual(await deleteAction(),['deleteComments',[34,32]]);
+ await selectForDelete([31,34]);
+ await deleteBtn.click();
+ await page.locator('#deleteBidirectionalOptionBtn').click();
+ assert.deepEqual(await deleteAction(),['deleteBidirectionalLinks',[34,31]]);
+ await selectForDelete([31]);
+ const linkedRow=page.locator('.comment-card[data-index="34"]');
+ await linkedRow.locator('summary').click();
+ await linkedRow.locator('.row-delete-single-btn').click();
+ assert.deepEqual(await deleteAction(),['deleteComments',[34]],'the row menu removes only its own comment');
+ await selectForDelete([]);
+ await page.locator('[data-compact-panel="selection"]').click();
+ await page.locator('#batchDeleteBtn').click();
+ await page.locator('#batchDeleteTypeList input[value="links"]').check();
+ await page.locator('#batchDeleteConfirmBtn').click();
+ assert.equal((await deleteAction())[0],'deleteComments');
+ assert.equal(await deletePopover.isVisible(),false);
+ await page.evaluate(()=>{closeCompactToolsPanel({restoreFocus:false});dom.commentsSection.scrollTop=0;});
+ results.push({deleteRouting:true,deleteScope:true,deleteKeyboard:true});
  await page.evaluate(()=>{replaceSelection([1,2,3]);updateUI();});
  await page.locator('#searchToggleBtn').click();await page.locator('#commentSearch').fill('评论 30');await page.waitForFunction(()=>document.querySelectorAll('.comment-card:not([hidden])').length===1);
  assert.equal(await page.locator('.comment-card:not([hidden])').getAttribute('data-index'),'30');assert.match(await page.locator('#hiddenSelectedCount').textContent(),/3 隐藏/);

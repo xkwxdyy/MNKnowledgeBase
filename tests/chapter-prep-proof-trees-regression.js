@@ -598,6 +598,64 @@ function createHarness() {
     assert.equal(targetChildren.length, 2, 'both existing plain child and newly attached pink proof step remain intact');
     assert.equal(targetChildren[0].noteId, existingQaChild.noteId);
     assert.equal(targetChildren[1].colorIndex, 3);
+
+    // 5. Re-importing a second plan (e.g. chapter-full after section-prep) skips duplicating already-attached matching pink proof subtrees, and chunkedUndo executes multi-batch cleanly
+    const planChapterFollowup = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'synth-chapter-chunked-followup-1',
+      meta: { mode: 'chapter-prep', chunkedUndo: true },
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [
+        {
+          slotId: '$slot:ch_new_prop',
+          role: '命题',
+          parentId: 'CLS_ROOT',
+          title: '【命题 >> 紧 Hausdorff 空间 X 上的连续复值函数代数 C(X)】整章分段事务测试命题'
+        }
+      ],
+      proofTrees: [
+        {
+          targetRef: 'PROP_OUTLINE',
+          mode: 'full',
+          steps: [
+            {
+              title: '证明映射 $\\tau$ 连续且为双射',
+              paragraphs: ['由紧空间性质知 [$X$ 是紧空间](marginnote4app://note/BASE_COMPACT)。']
+            }
+          ]
+        },
+        {
+          targetRef: '$slot:ch_new_prop',
+          mode: 'full',
+          steps: [
+            {
+              title: '',
+              paragraphs: ['第一步单推断无标题叶卡引用 [$X$ 紧](marginnote4app://note/BASE_COMPACT)。']
+            }
+          ]
+        }
+      ],
+      pinPlan: {
+        packageId: 'pkg_synth_chapter_followup',
+        folderDisplayName: '第四章全章测试',
+        groups: [{ id: 'grp_s1', name: '4.2 节 (pp.126-138)' }],
+        items: [
+          { itemId: 'pin_1', type: 'card', groupId: 'grp_s1', cardRef: 'PROP_OUTLINE' },
+          { itemId: 'pin_2', type: 'card', groupId: 'grp_s1', cardRef: '$slot:ch_new_prop' }
+        ]
+      }
+    };
+    const prep2 = Prep.preview(h.owner, planChapterFollowup);
+    const receipt2 = copy(await Prep.apply(h.owner, planChapterFollowup, prep2));
+    assert.equal(receipt2.status, 'complete');
+    assert.deepEqual(receipt2.skippedProofTreeIds, ['PROP_OUTLINE'], 'already-attached matching pink proof subtree must be idempotently skipped');
+    assert.equal(h.nodes.get('PROP_OUTLINE').childNotes.length, 2, 'PROP_OUTLINE must not receive duplicate pink proof subcards');
+    const newChPropId = receipt2.slotMap['$slot:ch_new_prop'];
+    assert.equal(h.nodes.get(newChPropId).childNotes.length, 1);
+    assert.equal(h.nodes.get(newChPropId).childNotes[0].colorIndex, 3);
+    assert.equal(h.nodes.get(newChPropId).childNotes[0].noteTitle, '');
   }
 
   console.log('chapter-prep-proof-trees-regression ok');

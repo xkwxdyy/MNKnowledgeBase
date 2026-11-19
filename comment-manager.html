@@ -169,16 +169,15 @@
           <span class="footer-divider" aria-hidden="true"></span>
           <button type="button" class="icon-btn bar-btn" id="extractBtn" aria-label="提取" title="提取为新卡片" data-icon="extract" disabled><span class="bar-label">提取</span></button>
           <div class="delete-action-wrap">
-            <button type="button" class="icon-btn bar-btn danger" id="deleteBtn" aria-label="删除" aria-haspopup="dialog" aria-expanded="false" title="选择移除或双向删除方式" data-icon="trash" disabled><span class="bar-label">删除</span></button>
+            <button type="button" class="icon-btn bar-btn danger" id="deleteBtn" aria-label="删除所选评论" title="删除所选评论" data-icon="trash" disabled><span class="bar-label">删除</span></button>
             <div class="delete-confirm-popover" id="deleteConfirmPopover" role="dialog" aria-label="选择删除方式" hidden>
               <div class="delete-popover-title" id="deletePopoverTitle">移除已选评论</div>
               <button type="button" class="delete-option-btn is-safe-default" id="deleteNormalOptionBtn">
                 <span class="delete-option-main">仅从当前卡片移除</span>
-                <span class="delete-option-sub">安全默认 · 不改动其他卡片中的反向链接</span>
               </button>
               <button type="button" class="delete-option-btn is-danger" id="deleteBidirectionalOptionBtn">
-                <span class="delete-option-main">双向删除（同步清理回链）</span>
-                <span class="delete-option-sub" id="deleteBidirectionalHint">同步删除目标卡片中的反向链接</span>
+                <span class="delete-option-main">同时删除回链</span>
+                <span class="delete-option-sub">移除目标卡片中指回当前卡片的链接</span>
               </button>
             </div>
           </div>

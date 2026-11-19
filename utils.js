@@ -3301,6 +3301,65 @@ class KnowledgeBaseTemplate {
     }
   }
 
+  static getExistingDefinitionPropositionParent(note) {
+    // A raw excerpt can inherit its type from color or a grouping card.
+    if (!note || !String(note.title || "").startsWith("【") ||
+        this.getNoteType(note, true, false) !== "定义") return null
+    const parent = note.parentNote
+    return parent && this.getNoteType(parent, true, false) === "命题" ? parent : null
+  }
+
+  static updateExistingDefinitionUnderProposition(note, parent, options = {}) {
+    const field = "相关链接"
+    if (!this.findFieldObjectByNormalizedName(parent, field)) {
+      throw new Error("父命题缺少「相关链接」字段，请先为该命题制卡")
+    }
+    const sourceTitle = String(note.title || "")
+    let prefixDepth = 0
+    let prefixEnd = -1
+    // Find the outer closing bracket without consuming brackets in the name.
+    for (let index = 0; index < sourceTitle.length; index++) {
+      if (sourceTitle[index] === "【") prefixDepth++
+      if (sourceTitle[index] === "】" && --prefixDepth === 0) {
+        prefixEnd = index
+        break
+      }
+    }
+    const sourceContent = prefixEnd >= 0 ? sourceTitle.slice(prefixEnd + 1) : this.parseNoteTitle(note, "定义").content
+    const content = String(sourceContent || "").trim().replace(/^(?:[;；]\s*)+/u, "")
+    const title = this.createDefinitionChildTitle(parent, content)
+    const needsTemplateFields = this.types.定义.fields.some(name => !this.findFieldObjectByNormalizedName(note, name))
+    const update = () => {
+      // Keep the original card and its comment blocks, including native excerpts.
+      if (needsTemplateFields) {
+        this.ensureLegacyCardTemplate(note, "定义", { preserveLinks: true })
+        if (this.types.定义.fields.some(name => !this.findFieldObjectByNormalizedName(note, name))) {
+          throw new Error("定义模板字段补齐失败")
+        }
+      }
+      if (note.title !== title) note.title = title
+      if (Number(note.colorIndex) !== this.types.定义.colorIndex) this.changeNoteColor(note, "定义")
+      this.noteTypeCache.delete(note)
+      this.classificationParentCache.delete(note)
+
+      const parentLink = this.upsertNoteNativeLinkInField(note, parent, field)
+      const childLink = this.upsertNoteInlineLinkInField(parent, note, field, {
+        displayText: `【定义】 ${this.splitTitleLinkWords(content)[0] || "未命名卡片"}`,
+      })
+      if (parentLink.reason || childLink.reason) throw new Error("定义与命题的双向链接未写入，请检查卡片后重试")
+      if (options.addToReview) this.addToReview(note, options.reviewEverytime)
+      if (options.pinToInbox) pinnerUtils.pinCard(note.noteId, { section: "inbox" })
+      this.refreshNotes(note)
+    }
+    if (options.undoGrouping === false || (MNUtil._undoGroupingDepth || 0) > 0) update()
+    else MNUtil.undoGrouping(update, note.notebookId)
+
+    if (options.deferFinalIndexSync !== true) {
+      this.syncFinalMakeCardIndex(note, { showErrorHUD: !this.shouldSuppressQuickReadingDefinitionIndexHUD(note) })
+    }
+    return note
+  }
+
   static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {
     const repaired = this.withImportedTemplateRepair(note, () => this.makeCard(note, addToReview, reviewEverytime, { ...options, undoGrouping: false, preserveExistingFieldContent: true, throwOnFailure: true }), options)
     if (repaired.handled) return repaired.result
@@ -3310,9 +3369,16 @@ class KnowledgeBaseTemplate {
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeCard(current, addToReview, reviewEverytime, { ...options, silent: true }))) return note
     this.checkExcerptShellLocation(note, "makeCard");
-    this.assertMakeCardTemplateAvailable(note, { ...options, directMakeCard: true })
+    const proposition = !options.noteType && this.getExistingDefinitionPropositionParent(note)
+    if (!proposition) this.assertMakeCardTemplateAvailable(note, { ...options, directMakeCard: true })
     const perf = this._beginMakeCardPerf("makeCard", note, { addToReview, reviewEverytime });
     try {
+      if (proposition) {
+        this.updateExistingDefinitionUnderProposition(note, proposition, { ...options, addToReview, reviewEverytime })
+        this._finishMakeCardPerf(perf, { status: "success", mode: "existingDefinitionUnderProposition" })
+        return note
+      }
+
       const classificationColorIndex = Number(this.types && this.types["归类"] && this.types["归类"].colorIndex)
       if (note && Number(note.colorIndex) === classificationColorIndex) {
         const convertedNote = this.convertNoteToClassificationNote(note, true, true, true, {
@@ -3627,9 +3693,24 @@ class KnowledgeBaseTemplate {
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
           this.makeNote(current, addToReview, reviewEverytime, false, { ...options, silent: true }))) return note
     this.checkExcerptShellLocation(note, "makeNote");
-    this.assertMakeCardTemplateAvailable(note, options)
+    const localDefinitionParent = !options.noteType && this.getExistingDefinitionPropositionParent(note)
+    const proposition = localDefinitionParent && !KnowledgeBaseConfig.config.prefixMode &&
+      !KnowledgeBaseConfig.config.classificationMode ? localDefinitionParent : null
+    if (!proposition) this.assertMakeCardTemplateAvailable(note, options)
     const perf = this._beginMakeCardPerf("makeNote", note, { addToReview, reviewEverytime, focus });
     try {
+      if (proposition) {
+        this.updateExistingDefinitionUnderProposition(note, proposition, {
+          ...options,
+          addToReview: addToReview && !KnowledgeBaseConfig.config.preProcessMode,
+          reviewEverytime,
+          pinToInbox: KnowledgeBaseConfig.config.classAutoPinMode,
+        })
+        if (focus) note.focusInMindMap(0.4)
+        this._finishMakeCardPerf(perf, { status: "success", mode: "existingDefinitionUnderProposition" })
+        return note
+      }
+
       const sourceWasIntermediate = this.isIntermediateKnowledge(note);
       const sourceNoteId = note && note.noteId ? String(note.noteId) : ""
       const runUndo = (fn) => {
@@ -4357,9 +4438,23 @@ class KnowledgeBaseTemplate {
     const last = fields[fields.length - 1]
     if (!last || this.normalizeFieldName(last.text) !== "应用" ||
       !fields.some(item => this.normalizeFieldName(item.text) === this.normalizeFieldName(field))) return false
-    const comments = this.getSafeComments(note, true), indices = []
+    const comments = this.getSafeComments(note, true)
     const drawingTypes = ["drawingComment", "imageCommentWithDrawing", "mergedImageCommentWithDrawing"]
-    for (let index = comments.length - 1; index > last.index; index--) {
+    const tail = comments.length - 1
+    let beforeLinks = tail
+    for (; beforeLinks > last.index; beforeLinks--) {
+      const comment = comments[beforeLinks], type = this.getSafeCommentType(comment)
+      if (type === "linkComment") continue
+      if (type !== "markdownComment" && type !== "mergedMarkdownComment") break
+      const text = this.getSafeCommentText(comment)
+      if (this.isLinkOnlyBulletCommentText(text) || !this.isStandaloneMarkdownMarginNoteLinkText(text)) break
+    }
+    // An appended drawing can end with card references. Standalone application
+    // links still form a boundary when there is no drawing immediately above them.
+    const hasDrawingBeforeLinks = beforeLinks > last.index &&
+      drawingTypes.includes(this.getSafeCommentType(comments[beforeLinks]))
+    let index = hasDrawingBeforeLinks ? beforeLinks : tail
+    for (; index > last.index; index--) {
       const comment = comments[index], type = this.getSafeCommentType(comment)
       if (!drawingTypes.includes(type)) {
         if (!["textComment", "markdownComment", "mergedTextComment", "mergedMarkdownComment", "blankTextComment"].includes(type)) break
@@ -4367,9 +4462,9 @@ class KnowledgeBaseTemplate {
         if (!text || text.startsWith("#") || this.isStructuralNoteLinkComment(comment) || this.isLinkOnlyBulletCommentText(text)) break
         if (type === "mergedMarkdownComment" && this.isStandaloneMarkdownMarginNoteLinkText(text)) break
       }
-      indices.unshift(index)
     }
-    if (!indices.length) return false
+    if (index === tail) return false
+    const indices = Array.from({ length: tail - index }, (_, offset) => index + 1 + offset)
     this.moveCommentsArrToField(note, indices, field, true, noteType)
     return true
   }
@@ -6665,6 +6760,9 @@ class KnowledgeBaseTemplate {
       }
       const targetField = this.getNoteType(parent) === '归类' ? '包含' : '相关链接';
       if (!options.cleanupOnly && !this.findFieldObjectByNormalizedName(parent, targetField)) {
+        if (options.deferLegacyParentReverseLink && (targetField === '相关链接' || targetField === '包含')) {
+          continue;
+        }
         throw new Error(`归属卡片缺少“${targetField}”字段，请补齐模板后再制卡`);
       }
       plans.push({ id, parent, targetField, auto: isCurrent, manual: isCurrent ? manual : true });
@@ -6799,7 +6897,7 @@ class KnowledgeBaseTemplate {
    * @param {boolean} force - 是否强制清理旧链接（默认 true）
    * @param {boolean} accumulate - 是否累次叠加模式（不删除旧链接，默认 false）
    */
-  static linkParentNote(note, force = true, accumulate = false, lockedNoteType = null) {
+  static linkParentNote(note, force = true, accumulate = false, lockedNoteType = null, options = {}) {
     const perf = this._beginMakeCardPerf("linkParentNote", note, { force, accumulate });
     let stepStart = this._makeCardPerfNow();
     this.sanitizeNoteCommentsForMake(note)
@@ -6846,7 +6944,10 @@ class KnowledgeBaseTemplate {
     // })
 
     if (noteType === '归类' && this.findFieldObjectByNormalizedName(note, '所属')) {
-      const result = this.syncClassificationBelongingLinks(note, note.parentNote, { accumulate });
+      const result = this.syncClassificationBelongingLinks(note, note.parentNote, {
+        accumulate,
+        deferLegacyParentReverseLink: !!(options && options.deferLegacyParentReverseLink)
+      });
       this._finishMakeCardPerf(perf, { status: 'success', mode: 'classificationBelonging', ...result });
       return result;
     }
@@ -10575,8 +10676,7 @@ class KnowledgeBaseTemplate {
     let definitionNote = MNNote.clone(this.requireConfiguredReference(this.types.定义.templateNoteId));
     
     // 处理标题
-    let prefixContent = this.createChildNoteTitlePrefixContent(note);
-    definitionNote.title = this.createTitlePrefix(this.types.定义.prefixName, prefixContent) + "; " + title;
+    definitionNote.title = this.createDefinitionChildTitle(note, title);
     
     // 设置完标题后再添加为子卡片
     note.addChild(definitionNote);
@@ -10595,6 +10695,11 @@ class KnowledgeBaseTemplate {
         definitionNote.focusInMindMap(0.3)
       }
     })
+  }
+
+  static createDefinitionChildTitle(parent, content) {
+    const prefixContent = this.createChildNoteTitlePrefixContent(parent)
+    return this.createTitlePrefix(this.types.定义.prefixName, prefixContent) + "; " + content
   }
 
   static createChildNoteWithTitle(note, title, colorIndex = note.colorIndex) {
@@ -24882,6 +24987,29 @@ class KnowledgeBaseIndexer {
       const filepath = MNUtil.dbFolder + `/data/kb-search-index-${mode}-manifest.json`;
       const manifest = MNUtil.readJSON(filepath);
 
+      if (fallbackToLight && (mode === "light" || mode === "full")) {
+        const altMode = mode === "full" ? "light" : "full";
+        const altPath = MNUtil.dbFolder + `/data/kb-search-index-${altMode}-manifest.json`;
+        let altManifest = null;
+        try {
+          if (typeof MNUtil.isfileExists !== "function" || MNUtil.isfileExists(altPath)) {
+            altManifest = MNUtil.readJSON(altPath);
+          }
+        } catch (_) {}
+        if (manifest && altManifest) {
+          const curTime = Number(manifest.metadata?.updateTime || manifest.metadata?.lastUpdated) || 0;
+          const altTime = Number(altManifest.metadata?.updateTime || altManifest.metadata?.lastUpdated) || 0;
+          if (curTime > 0 && altTime > 0 && altTime > curTime) {
+            return altManifest;
+          }
+        } else if (!manifest && altManifest) {
+          if (mode === "full") {
+            MNUtil.showHUD("未找到全量索引，使用轻量索引");
+          }
+          return altManifest;
+        }
+      }
+
       if (manifest) {
         return manifest;
       }
@@ -29259,6 +29387,13 @@ class KnowledgeBaseUtils {
   static webViewController = null  // 存储控制器实例
   static commentWebViewController = null  // 评论管理器专用控制器实例
   static persistentDiagnosticSeq = 0
+
+  static getStandaloneCommentLinkTarget(comment) {
+    if (!comment || comment.type !== 'TextNote') return ''
+    const text = String(comment.text || '').trim().replace(/^-\s+/, '')
+    const match = text.match(/^marginnote\d*(?:app)?:(?:\/\/)?note\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i)
+    return match ? match[1].toUpperCase() : ''
+  }
 
   /**
    * 检查并创建搜索 WebView 控制器（单例模式 - 参考 mnliterature）

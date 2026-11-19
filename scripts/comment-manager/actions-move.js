@@ -13,9 +13,6 @@
 	        case 'extract':
           confirmExtract(indices);
           break;
-        case 'delete':
-          confirmDelete(indices);
-          break;
       }
     }
 

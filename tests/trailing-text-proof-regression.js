@@ -15,4 +15,75 @@ for(const [type,text] of [['markdownComment',quoted],['textComment','普通证�
  T.mergeTemplateAndAutoMoveNoteContent(n,false,{preserveExistingFieldContent:true,noteType:'命题'});assert.equal(n.comments[1],body);assert.equal(n.comments.at(-1),link);assert.equal(body.text,text);T.mergeTemplateAndAutoMoveNoteContent(n,false,{preserveExistingFieldContent:true,noteType:'命题'});assert.equal(n.comments[1],body);assert.equal(n.comments.at(-1),link);
 }
 for(const text of ['- []()','- [应用](marginnote4app://note/APP)','- [A](marginnote4app://note/A)\n- [B](marginnote4app://note/B)']){const item={type:'markdownComment',text},n={comments:[{type:'HtmlComment',text:'证明'},{type:'HtmlComment',text:'应用'},item]};T.mergeTemplateAndAutoMoveNoteContent(n,false,{preserveExistingFieldContent:true,noteType:'命题'});assert.equal(n.comments.at(-1),item,text);}
-console.log('Trailing proof content: exact reported Markdown expression and ordinary text move intact; pure application link and repeat layout preserved');
+// Exercise ordinary makeNote with the complete proposition template and real
+// field parsing/movement. Only host writes and unrelated finalization are mocked.
+const runtime = vm.createContext({
+  KnowledgeBaseConfig: { config: {} },
+  KnowledgeBaseIndexer: { cleanHighlightMarkers: text => text },
+  KnowledgeBaseUtils: { log() {} },
+  HtmlMarkdownUtils: { isHtmlMDComment: () => false },
+  MNUtil: { undoGrouping: execute => execute() },
+  MNNote: { new: () => null },
+});
+const Maker = vm.runInContext(source.slice(0, end) + '\nKnowledgeBaseTemplate', runtime);
+Object.assign(Maker, {
+  renewNote: note => note,
+  changeTitle() {},
+  linkParentNote() {},
+  syncFinalMakeCardIndex: () => ({ success: true }),
+  ensureProofLinkedNotesApplicationLinks() {},
+});
+
+function makeCompleteProposition(tail) {
+  const headers = Maker.types.命题.fields.map(text => ({ type: 'HtmlComment', text }));
+  return {
+    noteId: 'PROPOSITION',
+    title: '【命题 >> 下极限】下界',
+    colorIndex: 10,
+    comments: [...headers, ...tail],
+    get MNComments() { return this.comments; },
+    moveCommentsByIndexArr(indices, target) {
+      const items = Array.from(indices, index => this.comments[index]);
+      const offset = indices.filter(index => index < target).length;
+      this.comments = this.comments.filter((_, index) => !indices.includes(index));
+      this.comments.splice(target - offset, 0, ...items);
+    },
+  };
+}
+
+const olderApp = { type: 'linkComment', text: 'marginnote4app://note/OLDER-APP' };
+const newInk = { type: 'drawingComment', hash: 'original-ink-bytes' };
+const proofReference = { type: 'linkComment', text: 'marginnote4app://note/NEW-REFERENCE' };
+const proposition = makeCompleteProposition([olderApp, newInk, proofReference]);
+const make = note => Maker.makeNote(note, false, false, false, { silent: true });
+const contents = (note, field) => Array.from(
+  Maker.findFieldObjectByNormalizedName(note, field).excludingFieldBlockIndexArr,
+  index => note.comments[index],
+);
+assert.equal(make(proposition), proposition);
+assert.deepEqual(contents(proposition, '证明'), [newInk, proofReference], 'handwriting and following native link must move together');
+assert.deepEqual(contents(proposition, '应用'), [olderApp]);
+assert.equal(contents(proposition, '证明')[0], newInk);
+assert.equal(contents(proposition, '证明')[1], proofReference);
+make(proposition);
+assert.deepEqual(contents(proposition, '证明'), [newInk, proofReference]);
+assert.deepEqual(contents(proposition, '应用'), [olderApp]);
+
+const markdownReference = { type: 'markdownComment', text: '[引用](marginnote4app://note/MARKDOWN-REFERENCE)' };
+const mergedReference = { type: 'mergedMarkdownComment', text: '[合并引用](marginnote4app://note/MERGED-REFERENCE)' };
+const mixedReferences = makeCompleteProposition([olderApp, newInk, markdownReference, mergedReference, proofReference]);
+const earlierProof = { type: 'textComment', text: '已有证明' };
+mixedReferences.comments.splice(1, 0, earlierProof);
+make(mixedReferences);
+assert.deepEqual(contents(mixedReferences, '证明'), [earlierProof, newInk, markdownReference, mergedReference, proofReference]);
+assert.deepEqual(contents(mixedReferences, '应用'), [olderApp]);
+
+const applicationList = { type: 'markdownComment', text: '- [应用](marginnote4app://note/APP)' };
+for (const tail of [[olderApp, proofReference], [olderApp, newInk, applicationList]]) {
+  const note = makeCompleteProposition(tail);
+  make(note);
+  assert.deepEqual(contents(note, '证明'), []);
+  assert.deepEqual(contents(note, '应用'), tail);
+}
+
+console.log('Trailing proof content: Markdown, text, handwriting with a card reference and existing application links verified');

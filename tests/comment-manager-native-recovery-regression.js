@@ -101,5 +101,59 @@ function controller() {
   vm.runInContext(main.slice(ma,mb),mc);const addon=new mc.MNKnowledgeBaseClass();
   await addon.openCommentManager();assert.equal(opened,'selected-only');assert.equal(addon.currentManagedNote,selected);
   opened=null;selection=[selected,{noteId:'another'}];await addon.openCommentManager();assert.equal(opened,null,'ambiguous selections must never choose an arbitrary card');
-  console.log('comment native recovery: bounded callbacks, close fallback, draft protection, stale-page reload passed');
+
+  const fromId = 'AAAAAAAA-0000-0000-0000-000000000000';
+  const toId = 'BBBBBBBB-0000-0000-0000-000000000000';
+  const oneWayId = 'CCCCCCCC-0000-0000-0000-000000000000';
+  const url = id => `marginnote4app://note/${id}`;
+  const text = value => ({type:'TextNote', text:value});
+  const excerpt = id => ({type:'LinkNote', q_htext:url(id), note:id});
+  const sourceNote = context.MNNote.new(fromId);
+  const targetNote = context.MNNote.new(toId);
+  const oneWay = context.MNNote.new(oneWayId);
+  const notes = new Map([[fromId, sourceNote], [toId, targetNote], [oneWayId, oneWay]]);
+  const other = text('普通评论');
+  const selfLink = text(url(fromId));
+  const backlink = text(url(fromId.toLowerCase()));
+  const embedded = text(`[参考](${url(fromId)})`);
+  const summary = text(`${url(fromId)}/summary/0`);
+  const retained = [excerpt(fromId), embedded, summary];
+  sourceNote.comments = [excerpt(toId), text(url(toId)), text(url(oneWayId)), text(url(fromId)), other, selfLink];
+  targetNote.comments = [...retained, backlink];
+  oneWay.comments = [...retained];
+  for (const note of notes.values()) {
+    note.refresh = () => {};
+    note.removeCommentsByIndexArr = indices => { for (const index of indices) note.comments.splice(index, 1); };
+  }
+  const helperContext = vm.createContext({});
+  vm.runInContext(fs.readFileSync(require.resolve('../utils.js'), 'utf8'), helperContext);
+  context.KnowledgeBaseUtils.getStandaloneCommentLinkTarget = vm.runInContext('KnowledgeBaseUtils.getStandaloneCommentLinkTarget', helperContext);
+  context.MNNote.new = id => notes.get(id);
+  context.KnowledgeBaseTemplate = {parseNoteComments: () => ({htmlCommentsObjArr: []})};
+  context.MNKnowledgeBaseClass = function () {};
+  const prep = main.indexOf('  MNKnowledgeBaseClass.prototype.prepareCommentDataForManager =');
+  vm.runInContext(main.slice(prep, main.indexOf('\n  /**', prep + 1)), context);
+  const snapshot = new context.MNKnowledgeBaseClass().prepareCommentDataForManager(sourceNote, {revision:'delete-r1'});
+  assert.deepEqual(Array.from(snapshot.comments, row => row.canRemoveBacklink === true), [false, true, false, false, false, false]);
+
+  const normalizer = source.indexOf('function normalizeIndexArray(');
+  const deletion = source.indexOf('knowledgebaseWebController.prototype.deleteComments =');
+  vm.runInContext(source.slice(normalizer, source.indexOf('function isDocumentSelectionActive(', normalizer)) +
+    source.slice(deletion, source.indexOf('/**\n * 提取评论创建子卡片', deletion)), context);
+  let undoGroups = 0;
+  context.MNUtil.undoGrouping = apply => { undoGroups++; apply(); };
+  c.loadCommentData = async id => assert.equal(id, fromId);
+  assert.equal(await c.deleteComments(fromId, [0]), true);
+  assert.deepEqual(targetNote.comments, [...retained, backlink]);
+  assert.equal(await c.deleteBidirectionalLinks(fromId, [0, 1, 2, 3, 0]), true);
+  assert.equal(sourceNote.comments.length, 1);
+  assert.equal(sourceNote.comments[0], selfLink, 'self-links only remove the selected row');
+  assert.deepEqual(targetNote.comments, retained, 'only exact independent backlinks are removed');
+  assert.deepEqual(oneWay.comments, retained);
+  assert.equal(undoGroups, 2);
+  sourceNote.comments.push(text(url(toId)));
+  targetNote.comments.push(backlink);
+  targetNote.removeCommentsByIndexArr = () => { throw Error('模拟回链删除失败'); };
+  assert.equal(await c.deleteBidirectionalLinks(fromId, [1]), false, 'a failed backlink removal does not report success');
+  console.log('comment native recovery: bounded callbacks, close fallback, draft protection, stale-page reload, and scoped deletion passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

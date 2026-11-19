@@ -24,6 +24,7 @@
         type: resolvedType || 'unknownComment',
         detailedType: resolvedType || 'unknownComment',
         text: sourceComment.text || null,
+        canRemoveBacklink: sourceComment.canRemoveBacklink === true,
       };
 
       if (sourceComment.htmlText) {

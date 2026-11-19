@@ -5,87 +5,67 @@
       node.addEventListener('click', handler);
     }
 
-    function closeDeleteConfirmPopover(options = {}) {
-      const { restoreFocus = false } = options;
+    let deletePopoverSelection = null;
+
+    function closeDeleteConfirmPopover({ restoreFocus = false } = {}) {
       if (!dom.deleteConfirmPopover || dom.deleteConfirmPopover.hidden) return false;
+      deletePopoverSelection = null;
       dom.deleteConfirmPopover.hidden = true;
-      if (dom.deleteBtn) {
-        dom.deleteBtn.setAttribute('aria-expanded', 'false');
-        if (restoreFocus && typeof dom.deleteBtn.focus === 'function') {
-          dom.deleteBtn.focus({ preventScroll: true });
-        }
-      }
+      dom.deleteBtn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) dom.deleteBtn.focus({ preventScroll: true });
       return true;
     }
 
-    function openDeleteConfirmPopover() {
-      if (!dom.deleteConfirmPopover) {
-        handleNormalDelete();
-        return false;
+    function isDeletePopoverSelectionCurrent() {
+      const selection = deletePopoverSelection;
+      return selection && selection.noteId === state.noteId && selection.revision === state.revision
+        && selection.indices.length === state.selectedIndices.size
+        && selection.indices.every(index => state.selectedIndices.has(index));
+    }
+
+    function syncDeleteButtonState(busy) {
+      if (!dom.deleteBtn) return;
+      const hasChoices = selectionCanRemoveBacklinks(state.selectedIndices);
+      if (busy || !hasChoices || !isDeletePopoverSelectionCurrent()) closeDeleteConfirmPopover();
+      if (hasChoices) {
+        dom.deleteBtn.setAttribute('aria-haspopup', 'dialog');
+        dom.deleteBtn.setAttribute('aria-expanded', String(!!deletePopoverSelection));
+      } else {
+        dom.deleteBtn.removeAttribute('aria-haspopup');
+        dom.deleteBtn.removeAttribute('aria-expanded');
       }
-      const sorted = getUniqueSortedIndices(state.selectedIndices);
-      if (sorted.length === 0) {
-        showToast('请先选择评论');
-        return false;
-      }
-      const { linkIndices } = typeof classifyDeleteIndices === 'function'
-        ? classifyDeleteIndices(sorted)
-        : { linkIndices: [] };
-      if (dom.deletePopoverTitle) {
-        dom.deletePopoverTitle.textContent = `移除已选 ${sorted.length} 条评论`;
-      }
-      if (dom.deleteBidirectionalHint) {
-        dom.deleteBidirectionalHint.textContent = linkIndices.length > 0
-          ? `含 ${linkIndices.length} 条链接评论，同步清理目标卡片反向链接`
-          : '当前选择不含双向链接评论，效果等同仅移除';
-      }
-      dom.deleteConfirmPopover.hidden = false;
-      if (dom.deleteBtn) {
-        dom.deleteBtn.setAttribute('aria-expanded', 'true');
-      }
-      if (dom.deleteNormalOptionBtn && typeof dom.deleteNormalOptionBtn.focus === 'function') {
-        requestAnimationFrame(() => {
-          if (dom.deleteConfirmPopover && !dom.deleteConfirmPopover.hidden) {
-            dom.deleteNormalOptionBtn.focus({ preventScroll: true });
-          }
-        });
-      }
-      return true;
     }
 
     function toggleDeleteConfirmPopover(event) {
-      if (event) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      if (!dom.deleteConfirmPopover) {
-        handleNormalDelete();
+      event.preventDefault();
+      event.stopPropagation();
+      if (closeDeleteConfirmPopover({ restoreFocus: true })) return;
+
+      const indices = requireSelectedIndices(state.selectedIndices);
+      if (!indices) return;
+      if (!dom.deleteConfirmPopover || !selectionCanRemoveBacklinks(indices)) {
+        submitCommentDeletion(indices);
         return;
       }
-      if (!dom.deleteConfirmPopover.hidden) {
-        closeDeleteConfirmPopover({ restoreFocus: true });
-        return;
-      }
-      openDeleteConfirmPopover();
+
+      deletePopoverSelection = { indices, noteId: state.noteId, revision: state.revision };
+      dom.deletePopoverTitle.textContent = `移除已选 ${indices.length} 条评论`;
+      dom.deleteConfirmPopover.hidden = false;
+      dom.deleteBtn.setAttribute('aria-expanded', 'true');
+      dom.deleteNormalOptionBtn.focus({ preventScroll: true });
+    }
+
+    function chooseDeleteOption(event, removeBacklinks) {
+      event.stopPropagation();
+      const selection = isDeletePopoverSelectionCurrent() ? deletePopoverSelection : null;
+      closeDeleteConfirmPopover({ restoreFocus: true });
+      if (selection) submitCommentDeletion(selection.indices, { removeBacklinks });
     }
 
     function attachDeleteButtonGestureHandlers() {
-      if (!dom.deleteBtn) return;
-      dom.deleteBtn.addEventListener('click', toggleDeleteConfirmPopover);
-      if (dom.deleteNormalOptionBtn) {
-        dom.deleteNormalOptionBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          closeDeleteConfirmPopover({ restoreFocus: false });
-          handleNormalDelete();
-        });
-      }
-      if (dom.deleteBidirectionalOptionBtn) {
-        dom.deleteBidirectionalOptionBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          closeDeleteConfirmPopover({ restoreFocus: false });
-          handleBidirectionalDelete();
-        });
-      }
+      addClickHandler(dom.deleteBtn, toggleDeleteConfirmPopover);
+      addClickHandler(dom.deleteNormalOptionBtn, event => chooseDeleteOption(event, false));
+      addClickHandler(dom.deleteBidirectionalOptionBtn, event => chooseDeleteOption(event, true));
     }
 
     function getCommentManagerClickBindings() {

@@ -115,7 +115,14 @@ function createHarness(options = {}) {
       changeNoteColor(n, role) { n.colorIndex = TYPES[role].colorIndex; },
       moveCommentsArrToField(n, indices, field) { calls.push(['moveContent', n.noteId, Array.from(indices), field]); },
       getSafeComments: n => Array.isArray(n && n.comments) ? n.comments : [],
-      linkParentNote(n, _force, _acc, role) { calls.push(['linkParentNote', n.noteId, role]); },
+      linkParentNote(n, _force, _acc, role, opts) {
+        if (role === '归类' && n && n.parentNote && this.getNoteType(n.parentNote) !== '归类' && !this.findFieldObjectByNormalizedName(n.parentNote, '相关链接')) {
+          if (!(opts && opts.deferLegacyParentReverseLink)) {
+            throw Error('归属卡片缺少“相关链接”字段，请补齐模板后再制卡');
+          }
+        }
+        calls.push(['linkParentNote', n.noteId, role, !!(opts && opts.deferLegacyParentReverseLink)]);
+      },
       upsertNoteNativeLinkInField(ownerNote, linkedNote, fieldName) { calls.push(['upsertLink', ownerNote.noteId, linkedNote.noteId, fieldName]); return { updated: true, added: true }; }
     },
     KnowledgeBaseIndexer: {
@@ -1267,6 +1274,274 @@ function createHarness(options = {}) {
     assert.equal(bareScratchProp.colorIndex, 3, 'Untemplated bare note with scratch colorIndex converts cleanly to 命题 colorIndex');
     assert.equal(containSynced.length, 3, 'Target classification 包含 inline links still sync for moved legacy/untemplated cards');
     assert.equal(cleanedOldLinks.length, 3, 'Stale old parent links cleaned on moved legacy/untemplated cards');
+    checks++;
+  }
+
+  // 8c. Opt-in applyTemplate on untemplated direct-graduation cards + legacy colon/two-quoted remove_empty_container with mnkb-belonging links
+  {
+    const hOpt = createHarness();
+    const untemplatedDraft = hOpt.makeNode('UNTEMPLATED_DRAFT', '偏序集最小元判据草稿', 6);
+    untemplatedDraft.comments = [{ type: 'TextNote', text: '草稿推导步骤' }];
+    const legacyTwoQuotedCls = hOpt.makeNode('LEGACY_TWO_QUOTED_CLS', '“两个 Hilbert 空间的外直和”：“两个 Hilbert 空间的子空间的外直和”相关命题', 12);
+    legacyTwoQuotedCls.comments = [
+      { type: 'HtmlNote', text: '所属' },
+      { type: 'TextNote', markdown: true, text: '- [【定义 >> 两个 Hilbert 空间的和】; 直和](marginnote4app://note/ROOT_CLS) <!--mnkb-belonging:{"version":1,"noteId":"LEGACY_TWO_QUOTED_CLS","parentId":"ROOT_CLS","auto":true,"manual":false,"parents":["ROOT_CLS"]}-->' },
+      { type: 'HtmlNote', text: '包含' },
+      { type: 'TextNote', markdown: true, text: '- [草稿](marginnote4app://note/UNTEMPLATED_DRAFT) <!--mnkb-belonging:{"version":1,"noteId":"UNTEMPLATED_DRAFT","parentId":"LEGACY_TWO_QUOTED_CLS","auto":true,"manual":false,"parents":["LEGACY_TWO_QUOTED_CLS"]}-->' }
+    ];
+    const legacyDeprecatedCls = hOpt.makeNode('LEGACY_DEPRECATED_CLS', '“伸缩平移”相关性质定理', 12);
+    const legacyBareXiangguanCls = hOpt.makeNode('LEGACY_BARE_XG_CLS', '“内化”：“内化：复数基础”相关', 12);
+    const legacyDateCls = hOpt.makeNode('LEGACY_DATE_CLS', '“2025.10.18”相关命题', 12);
+    const legacySingleColonCls = hOpt.makeNode('LEGACY_SINGLE_COLON_CLS', '“课后：待归类”相关命题', 12);
+    const legacyCuduCls = hOpt.makeNode('LEGACY_CUDU_CLS', '“粗读”相关命题', 12);
+    const historyArchiveRoot = hOpt.makeNode('HISTORY_ARCHIVE_ROOT', '历史卡片存档', 12);
+    const historySubjCls = hOpt.makeNode('HISTORY_SUBJ_CLS', '“不等式”相关命题', 12);
+    historyArchiveRoot.addChild(historySubjCls);
+    hOpt.owner.getHistoryCardRootIds = () => ['HISTORY_ARCHIVE_ROOT'];
+    const officialJudgeCls = hOpt.makeNode('OFFICIAL_V2_JUDGE_CLS', '“线性泛函 f: X→𝕂 有界的判定：充分条件”相关命题', 12);
+    const officialBasicCls = hOpt.makeNode('OFFICIAL_V2_BASIC_CLS', '“赋范线性空间 X 的基本性质”相关命题', 12);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacyTwoQuotedCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacyDeprecatedCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacyBareXiangguanCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacyDateCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacySingleColonCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(legacyCuduCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(officialJudgeCls);
+    hOpt.nodes.get('ROOT_CLS').addChild(officialBasicCls);
+    legacyTwoQuotedCls.addChild(untemplatedDraft);
+
+    let mergedTemplateRole = '';
+    hOpt.ctx.KnowledgeBaseTemplate.hasHtmlCommentSafe = n =>
+      Array.isArray(n && n.comments) && n.comments.some(c => c.type === 'HtmlNote');
+    hOpt.ctx.KnowledgeBaseTemplate.mergeTemplate = (n, role) => {
+      mergedTemplateRole = role;
+      n.comments.unshift({ type: 'HtmlNote', text: role === '命题' ? '证明' : '原理' });
+    };
+    hOpt.ctx.KnowledgeBaseTemplate.changeNoteColor = (n, role) => {
+      if (role === '命题') n.colorIndex = 3;
+    };
+    hOpt.ctx.KnowledgeBaseTemplate.autoGetNewContentToMoveIndexArr = () => [];
+    hOpt.ctx.KnowledgeBaseTemplate.getDefaultFieldForType = role => (role === '命题' ? '证明' : '原理');
+    hOpt.ctx.KnowledgeBaseTemplate.cleanupClassificationContainLink = () => {};
+    hOpt.calls.length = 0;
+
+    assert.throws(() => hOpt.api.preview(hOpt.owner, {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'reject-official-v2-judge-cls-remove',
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      scopedCleanups: [{ op: 'remove_empty_container', noteId: 'OFFICIAL_V2_JUDGE_CLS' }]
+    }), /chapter-prep-remove-non-workflow-container/);
+
+    assert.throws(() => hOpt.api.preview(hOpt.owner, {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'reject-official-v2-basic-cls-remove',
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      scopedCleanups: [{ op: 'remove_empty_container', noteId: 'OFFICIAL_V2_BASIC_CLS' }]
+    }), /chapter-prep-remove-non-workflow-container/);
+
+    assert.throws(() => hOpt.api.preview(hOpt.owner, {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'reject-history-archive-root-remove',
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      scopedCleanups: [{ op: 'remove_empty_container', noteId: 'HISTORY_ARCHIVE_ROOT' }]
+    }), /chapter-prep-remove-non-workflow-container/);
+
+    const optPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'opt-apply-template-and-legacy-cls-remove',
+      indexSources: ['main'],
+      newClassifications: [
+        {
+          slotId: '$slot:min_elem_suff',
+          parentId: 'ROOT_CLS',
+          classificationSubtype: '命题',
+          title: '“偏序集 (P, ≤) 的子集 S⊆P 中元素 m∈P 是最小元的判定：充分条件”相关命题'
+        }
+      ],
+      newLeafShells: [],
+      scopedCleanups: [
+        {
+          op: 'move_and_rename',
+          noteId: 'UNTEMPLATED_DRAFT',
+          targetParentId: '$slot:min_elem_suff',
+          newTitle: '【命题 >> 偏序集 (P, ≤) 的子集 S⊆P 中元素 m∈P 是最小元的判定：充分条件】① m∈S, 且 ② ∀s∈S, m≤s',
+          applyTemplate: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_TWO_QUOTED_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_DEPRECATED_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_BARE_XG_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_DATE_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_SINGLE_COLON_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'LEGACY_CUDU_CLS',
+          optional: true
+        },
+        {
+          op: 'remove_empty_container',
+          noteId: 'HISTORY_SUBJ_CLS',
+          optional: true
+        }
+      ]
+    };
+
+    const optPrev = hOpt.api.preview(hOpt.owner, optPlan);
+    const optRec = await hOpt.api.apply(hOpt.owner, optPlan, optPrev);
+    assert.equal(optRec.status, 'complete');
+    assert.equal(mergedTemplateRole, '命题', 'applyTemplate: true merges target role template on untemplated draft');
+    assert.ok(untemplatedDraft.comments.some(c => c.type === 'HtmlNote' && c.text === '证明'), 'Untemplated draft gains 证明 HTML field');
+    assert.ok(hOpt.calls.some(c => c[0] === 'linkParentNote' && c[1] === 'UNTEMPLATED_DRAFT'), 'Templated draft immediately links to new parent classification');
+    assert.equal(legacyTwoQuotedCls.parentNote, null, 'Emptied legacy two-quoted classification with mnkb-belonging links removed');
+    assert.equal(legacyDeprecatedCls.parentNote, null, 'Emptied legacy 相关性质定理 classification removed');
+    assert.equal(legacyBareXiangguanCls.parentNote, null, 'Emptied legacy bare 相关 classification removed');
+    assert.equal(legacyDateCls.parentNote, null, 'Emptied date-stamped lecture container removed');
+    assert.equal(legacySingleColonCls.parentNote, null, 'Emptied single-quoted colon legacy container removed');
+    assert.equal(legacyCuduCls.parentNote, null, 'Emptied 粗读 workflow container removed');
+    assert.equal(historySubjCls.parentNote, null, 'Emptied classification inside history-card archive root removed');
+    assert.equal(officialJudgeCls.parentNote.noteId, 'ROOT_CLS', 'Official v2 judgment classification remains untouched');
+    assert.equal(officialBasicCls.parentNote.noteId, 'ROOT_CLS', 'Official v2 basic-properties classification remains untouched');
+    checks++;
+
+    // 8b. Large batch (>130 moved cards) still traverses per-card descendants for history-card / intermediate retirement
+    const hBatch = createHarness();
+    const retiredPairs = [];
+    hBatch.owner.removeSearchCardIndex = async (id, opts) => {
+      retiredPairs.push(`${opts && opts.indexSource}:${id}`);
+      return { success: true };
+    };
+    const histBatchParent = hBatch.makeNode('HIST_BATCH_SRC', '“批量旧归类”相关命题', 12);
+    const mainBatchTarget = hBatch.makeNode('MAIN_BATCH_TGT', '“赋范线性空间 X 的基本性质”相关命题', 12);
+    hBatch.nodes.get('ROOT_CLS').addChild(mainBatchTarget);
+    const batchCleanups = [];
+    const historyCardsList = [];
+    for (let i = 1; i <= 135; i++) {
+      const id = `BATCH_MOVE_${String(i).padStart(3, '0')}`;
+      const n = hBatch.makeNode(id, `【命题：旧】条目 ${i}`, 3);
+      histBatchParent.addChild(n);
+      historyCardsList.push({ id });
+      if (i === 135) {
+        const child = hBatch.makeNode('BATCH_MOVE_135_DESC', '【命题：旧】第 135 张卡的子命题', 3);
+        n.addChild(child);
+        historyCardsList.push({ id: 'BATCH_MOVE_135_DESC' });
+      }
+      batchCleanups.push({ op: 'move', noteId: id, targetParentId: 'MAIN_BATCH_TGT' });
+    }
+    const batchMembership = new Map(historyCardsList.map(x => [x.id, ['history-card']]));
+    hBatch.ctx.KnowledgeBasePlanRuntime.sourceMembership = () => batchMembership;
+    const batchPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'batch-135-descendant-retire-check',
+      indexSources: ['main'],
+      newClassifications: [],
+      newLeafShells: [],
+      scopedCleanups: batchCleanups
+    };
+    const batchPrev = hBatch.api.preview(hBatch.owner, batchPlan);
+    const batchRec = await hBatch.api.apply(hBatch.owner, batchPlan, batchPrev);
+    assert.equal(batchRec.status, 'complete');
+    assert.ok(retiredPairs.includes('history-card:BATCH_MOVE_135_DESC'), '135th moved card descendant is still retired from history-card index');
+    checks++;
+
+    // 8c. Multi-level folder tree + nested groups in pinPlan export importPlacement='new' and placement=new broadcast
+    const hMulti = createHarness();
+    const multiPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'multi-folder-pin-plan-check',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [
+        {
+          slotId: '$slot:cls_mf_defs',
+          parentId: 'ROOT_CLS',
+          classificationSubtype: '定义',
+          title: '“复单位 Banach 代数 𝒜 的子代数”相关定义'
+        }
+      ],
+      newLeafShells: [
+        {
+          slotId: '$slot:def_mf_comm',
+          role: '定义',
+          parentId: '$slot:cls_mf_defs',
+          title: '【定义 >> 复单位 Banach 代数 𝒜 的子代数】; 交换子集 S′; commutant'
+        }
+      ],
+      pinPlan: {
+        packageId: 'pkg-multi-folder',
+        folderNodeId: 'fld_ch_root',
+        folderDisplayName: 'Ch.2 预备知识总览 (pp.7-51)',
+        folders: [
+          { id: 'fld_sec1', name: '§2.1 基础概念与定理 (pp.7-16)', order: 1 },
+          { id: 'fld_sec1a', name: '§2.1A 内函数与薄序列 (pp.7-10)', parentFolderId: 'fld_sec1', order: 1 }
+        ],
+        groups: [
+          { id: 'grp_root_nav', name: '全章导览 (pp.7-51)', folderId: 'fld_ch_root', order: 1 },
+          { id: 'grp_s1a_top', name: '内函数与交换子集 (pp.7-8)', folderId: 'fld_sec1a', order: 1 },
+          { id: 'grp_s1a_sub', name: 'p.7 基本定义', parentGroupId: 'grp_s1a_top', order: 1 }
+        ],
+        items: [
+          { itemId: 'pin_root_note', type: 'text', groupId: 'grp_root_nav', pinTitle: '阅读路线图', text: '先读 §2.1A 再读后续小节。' },
+          { itemId: 'pin_existing', type: 'card', groupId: 'grp_s1a_top', cardRef: 'PREBUILT_DEF', pinTitle: '【定义】[p.7] 单位元' },
+          { itemId: 'pin_new_slot', type: 'card', groupId: 'grp_s1a_sub', cardRef: '$slot:def_mf_comm', pinTitle: '【定义】[p.7 · 新壳] 交换子集 S′' }
+        ]
+      }
+    };
+    assert.throws(
+      () => hMulti.api.validate({ ...copy(multiPlan), pinPlan: { ...copy(multiPlan.pinPlan), placement: 'current' } }),
+      /chapter-prep-multi-folder-requires-new-placement/
+    );
+    assert.throws(
+      () => hMulti.api.validate({
+        ...copy(multiPlan),
+        pinPlan: {
+          ...copy(multiPlan.pinPlan),
+          groups: [
+            ...copy(multiPlan.pinPlan.groups),
+            { id: 'grp_bad_cross', name: '跨目录子组', parentGroupId: 'grp_s1a_top', folderId: 'fld_sec1' }
+          ]
+        }
+      }),
+      /chapter-prep-cross-folder-parent-group/
+    );
+    const multiPrev = hMulti.api.preview(hMulti.owner, multiPlan);
+    const multiRec = await hMulti.api.apply(hMulti.owner, multiPlan, multiPrev);
+    assert.equal(multiRec.status, 'complete');
+    assert.equal(multiRec.pinExportPayload.importPlacement, 'new');
+    assert.deepEqual(multiRec.pinExportPayload.rootNodeIds, ['fld_ch_root']);
+    assert.deepEqual(multiRec.pinExportPayload.nodeTree.fld_ch_root.childIds, ['fld_sec1']);
+    assert.deepEqual(multiRec.pinExportPayload.nodeTree.fld_sec1.childIds, ['fld_sec1a']);
+    assert.equal(multiRec.pinExportPayload.nodeTree.fld_sec1.isLeaf, false);
+    assert.equal(multiRec.pinExportPayload.nodeTree.fld_sec1a.isLeaf, true);
+    assert.equal(multiRec.pinExportPayload.nodeTree.fld_sec1a.panelGroups.length, 2);
+    assert.equal(multiRec.pinExportPayload.pins[0].sourceNodeId, 'fld_ch_root');
+    assert.equal(multiRec.pinExportPayload.pins[1].sourceNodeId, 'fld_sec1a');
+    assert.equal(multiRec.pinExportPayload.pins[2].sourceNodeId, 'fld_sec1a');
+    assert.match(hMulti.broadcasts[0][1].message, /^mnpinner\?action=importPinJSON&source=clipboard&packageId=pkg-multi-folder&placement=new&requestId=chapter-pin-[^&]+&replyNotificationName=MNKBChapterPinnerReply$/);
     checks++;
   }
 

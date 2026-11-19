@@ -309,9 +309,7 @@ function updateCommentWorkspaceUI() {
   const hidden = [...state.selectedIndices].filter(index => !visible.has(index)).length;
   document.getElementById('hiddenSelectedCount').textContent = hidden ? ` · ${hidden} 隐藏` : '';
   const busy = state.pendingMutations.size > 0 || state.isCommentsRendering || state.moveMode;
-  if ((bar.hidden || busy) && typeof closeDeleteConfirmPopover === 'function') {
-    closeDeleteConfirmPopover({ restoreFocus: false });
-  }
+  if (typeof syncDeleteButtonState === 'function') syncDeleteButtonState(busy);
   const block = getSelectedContiguousBlock();
   evaluateSelectionCapabilities(block, busy);
   let canStepUp = false;

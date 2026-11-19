@@ -139,7 +139,7 @@ function harness(options={}) {
 {
  const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require('node:path').join(__dirname,'../utils.js'),'utf8');
  for(const method of ['makeCard','makeNote']) {
-  const start=source.indexOf('  static '+method+'('),end=source.indexOf('    this.assertMakeCardTemplateAvailable',start);let continuation;
+  const start=source.indexOf('  static '+method+'('),end=source.indexOf('    this.checkExcerptShellLocation',start);let continuation;
   const ctx={KnowledgeBaseDefinitionConcept:{getRuntime:()=>({deferMakeCard:(note,fn)=>{continuation=fn;return true;}})}};vm.createContext(ctx);
   vm.runInContext('this.Owner = class Owner {'+source.slice(start,end)+'throw Error("must defer before template checks");}}',ctx);
   ctx.Owner.withImportedTemplateRepair=()=>({handled:false});

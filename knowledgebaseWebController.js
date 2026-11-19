@@ -3953,8 +3953,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
 
           KnowledgeBaseUtils.log(`执行 deleteComments -> noteId=${deleteNoteId}, indices=${deleteIndexArr}`, "executeAction")
-          await this.deleteComments(deleteNoteId, deleteIndexArr)
-          success = true
+          success = await this.deleteComments(deleteNoteId, deleteIndexArr)
         } catch (error) {
           KnowledgeBaseUtils.log("deleteComments 失败: " + error.message, "executeAction")
           MNUtil.showHUD("删除失败：" + error.message)
@@ -3976,8 +3975,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           }
 
 
-          await this.deleteBidirectionalLinks(linkNoteId, linkIndexArr)
-          success = true
+          success = await this.deleteBidirectionalLinks(linkNoteId, linkIndexArr)
         } catch (error) {
           KnowledgeBaseUtils.log("deleteBidirectionalLinks 失败: " + error.message, "executeAction")
           MNUtil.showHUD("双向删除失败：" + error.message)
@@ -6608,199 +6606,88 @@ knowledgebaseWebController.prototype.moveComments = async function(noteId, index
  */
 knowledgebaseWebController.prototype.deleteComments = async function(noteId, indexArr) {
   try {
-    KnowledgeBaseUtils.log("开始执行", "deleteComments")
-    KnowledgeBaseUtils.log("参数", "deleteComments", {
-      noteId,
-      indexArr,
-      indexArrType: typeof indexArr
-    })
-
-    // 获取卡片
     const note = MNNote.new(noteId)
     if (!note) {
-      KnowledgeBaseUtils.log("未找到卡片", "deleteComments", { noteId })
       await this.removeMissingSearchCardIndex(noteId, "deleteComments.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
-    KnowledgeBaseUtils.log("找到卡片", "deleteComments", { noteTitle: note.noteTitle })
-
-    // 调用真实 API（参考 utils.js:7077-7090）
     MNUtil.undoGrouping(() => {
-      try {
-        note.removeCommentsByIndexArr(indexArr)
-        note.refresh()
-
-        KnowledgeBaseUtils.log("删除成功", "deleteComments")
-      } catch (error) {
-        MNUtil.showHUD("删除失败：" + error.message)
-        KnowledgeBaseUtils.log("删除失败", "deleteComments", { error: error.message })
-        throw error
-      }
+      note.removeCommentsByIndexArr(indexArr)
+      note.refresh()
     })
 
-    // 刷新数据
     await this.loadCommentData(noteId)
-
+    return true
   } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "deleteComments", { error: error.message })
     MNUtil.showHUD("删除评论失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "deleteComments")
+    return false
   }
 }
 
 /**
- * 双向删除链接评论（同时删除两边的链接）
+ * 删除所选评论，并清理独立卡片链接对应的回链。
  * @param {string} noteId - 卡片ID
- * @param {Array} indexArr - 要删除的链接评论索引数组
+ * @param {Array} indexArr - 要删除的评论索引数组
  */
 knowledgebaseWebController.prototype.deleteBidirectionalLinks = async function(noteId, indexArr) {
   try {
-    KnowledgeBaseUtils.log("开始执行", "deleteBidirectionalLinks")
-
-    // 将入参规范化为数字数组，避免重复并按倒序删除，防止索引位移
-    const normalizedIndices = normalizeIndexArray(indexArr)
-    const sortedIndices = Array.from(new Set(normalizedIndices)).sort((a, b) => b - a)
-    const selectionCount = sortedIndices.length
-
-    if (selectionCount === 0) {
+    const sortedIndices = Array.from(new Set(normalizeIndexArray(indexArr))).sort((a, b) => b - a)
+    if (sortedIndices.length === 0) {
       MNUtil.showHUD("双向删除失败：缺少评论索引")
-      return
+      return false
     }
 
     const note = MNNote.new(noteId)
     if (!note) {
       await this.removeMissingSearchCardIndex(noteId, "deleteBidirectionalLinks.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
-    // 解析链接目标 noteId，统计需要删除的反向链接数量
-    const targetReverseCountMap = new Map() // targetNoteId -> count
-
-    const normalizeNoteId = (value) => {
-      if (!value) return ""
-      return String(value).trim().toUpperCase()
-    }
-
-    const extractPureLinkNoteId = (text) => {
-      if (!text) return null
-      let trimmed = String(text).trim()
-
-      // 兼容 TextNote 里可能出现的列表前缀
-      if (trimmed.startsWith("- ")) trimmed = trimmed.slice(2).trim()
-
-      // 仅当整条评论“只有一个链接”时才认为是反向链接
-      // ✅ 允许 URL 末尾带路径（如 /summary/0），但不允许出现其它字符（如 Markdown 的 []()）
-      const patterns = [
-        /^marginnote\d*(?:app)?:\/\/note\/([0-9A-Fa-f-]{36})(?:\/[^\s]*)?$/i,
-        /^marginnote\d*(?:app)?:note\/([0-9A-Fa-f-]{36})(?:\/[^\s]*)?$/i,
-      ]
-
-      for (const re of patterns) {
-        const match = trimmed.match(re)
-        if (match && match[1]) return normalizeNoteId(match[1])
-      }
-      return null
-    }
-
-    const sourceNoteId = normalizeNoteId(noteId)
-
+    const sourceNoteId = String(noteId).toUpperCase()
+    const sourceComments = note.comments
+    const targetCounts = new Map()
     for (const index of sortedIndices) {
-      const comment = note.MNComments[index]
-      if (!comment) continue
-
-      // 只处理链接评论：通过检查 text 内容是否包含 marginnote URL 来判断
-      // 注意：MNComment 的 type 是 textComment/markdownComment，不是 linkComment
-      const targetNoteId = extractPureLinkNoteId(comment.text)
-      if (targetNoteId) {
-        const current = targetReverseCountMap.get(targetNoteId) || 0
-        targetReverseCountMap.set(targetNoteId, current + 1)
+      const targetId = KnowledgeBaseUtils.getStandaloneCommentLinkTarget(sourceComments[index])
+      if (targetId && targetId !== sourceNoteId) {
+        targetCounts.set(targetId, (targetCounts.get(targetId) || 0) + 1)
       }
     }
 
-    // 第一步：收集所有需要删除的反向链接信息
-    const reverseLinksToDelete = [] // { targetNoteId, reverseIndices }
-
-    for (const [targetNoteId, expectedCount] of targetReverseCountMap.entries()) {
-      try {
-        const targetNote = MNNote.new(targetNoteId)
-        if (targetNote) {
-          const targetComments = targetNote.MNComments
-          const reverseIndices = []
-
-          // 从后往前查找，先删除靠后的评论，避免索引位移
-          // 注意：通过检查 text 是否包含指向当前 noteId 的 marginnote URL 来判断
-          // MNComment 的 type 是 textComment/markdownComment，不是 linkComment
-          for (let i = targetComments.length - 1; i >= 0 && reverseIndices.length < expectedCount; i--) {
-            const tComment = targetComments[i]
-            if (tComment && tComment.text) {
-              const tText = tComment.text.trim()
-              // 只删除“整条评论只有链接”的反向链接；Markdown 的 []() 不应该删除
-              const reverseNoteId = extractPureLinkNoteId(tText)
-              if (reverseNoteId && reverseNoteId === sourceNoteId) {
-                reverseIndices.push(i)
-              }
-            }
-          }
-
-          if (reverseIndices.length > 0) {
-            reverseLinksToDelete.push({
-              targetNoteId,
-              reverseIndices
-            })
-          }
+    const backlinks = []
+    for (const [targetId, count] of targetCounts) {
+      const targetNote = MNNote.new(targetId, false)
+      if (!targetNote) continue
+      const targetComments = targetNote.comments || []
+      const indices = []
+      for (let index = targetComments.length - 1; index >= 0 && indices.length < count; index--) {
+        if (KnowledgeBaseUtils.getStandaloneCommentLinkTarget(targetComments[index]) === sourceNoteId) {
+          indices.push(index)
         }
-      } catch (error) {
-        KnowledgeBaseUtils.log("查找反向链接失败", "deleteBidirectionalLinks", error.message)
       }
+      if (indices.length) backlinks.push({ note: targetNote, indices })
     }
 
-    const totalReverseLinks = reverseLinksToDelete.reduce((sum, item) => sum + item.reverseIndices.length, 0)
-
-    // 如果没有找到任何反向链接，仍然需要删除当前链接评论
-    if (reverseLinksToDelete.length === 0) {
-      KnowledgeBaseUtils.log("未找到反向链接，仍删除当前评论", "deleteBidirectionalLinks")
-    } else {
-      KnowledgeBaseUtils.log("准备删除反向链接", "deleteBidirectionalLinks", {
-        reverseLinksToDelete
-      })
-    }
-
-    // 第二步：执行删除操作
-    MNUtil.undoGrouping(() => {
-      // 删除当前卡片的评论
-      if (sortedIndices.length > 0) {
+    try {
+      MNUtil.undoGrouping(() => {
         note.removeCommentsByIndexArr(sortedIndices)
         note.refresh()
-      }
-
-      // 删除所有反向链接
-      for (const linkInfo of reverseLinksToDelete) {
-        try {
-          const targetNote = MNNote.new(linkInfo.targetNoteId)
-          if (targetNote) {
-            // 按倒序删除，避免索引位移
-            linkInfo.reverseIndices.sort((a, b) => b - a)
-            targetNote.removeCommentsByIndexArr(linkInfo.reverseIndices)
-            targetNote.refresh()
-          }
-        } catch (error) {
-          KnowledgeBaseUtils.log("删除反向链接失败", "deleteBidirectionalLinks", error.message)
+        for (const backlink of backlinks) {
+          backlink.note.removeCommentsByIndexArr(backlink.indices)
+          backlink.note.refresh()
         }
-      }
-    })
-
-
-
-    // 刷新数据
-    await this.loadCommentData(noteId)
-
+      })
+    } finally {
+      await this.loadCommentData(noteId)
+    }
+    return true
   } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "deleteBidirectionalLinks", error.message)
     MNUtil.showHUD("双向删除失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "deleteBidirectionalLinks")
+    return false
   }
 }
 

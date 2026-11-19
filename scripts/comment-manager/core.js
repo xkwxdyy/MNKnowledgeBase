@@ -434,7 +434,6 @@
 	      deletePopoverTitle: document.getElementById('deletePopoverTitle'),
 	      deleteNormalOptionBtn: document.getElementById('deleteNormalOptionBtn'),
 	      deleteBidirectionalOptionBtn: document.getElementById('deleteBidirectionalOptionBtn'),
-	      deleteBidirectionalHint: document.getElementById('deleteBidirectionalHint'),
 	      moveModeHint: document.getElementById('moveModeHint'),
 	      contextualActionGroup: document.getElementById('contextualActionGroup'),
 	      ctxMergeTextBtn: document.getElementById('ctxMergeTextBtn'),

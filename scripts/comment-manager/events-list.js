@@ -1070,9 +1070,7 @@ function getLongPressDelay(event, baseMs) {
       if (Number.isNaN(commentIndex)) return true;
       replaceSelection([commentIndex]);
       updateUI();
-      if (typeof handleNormalDelete === 'function') {
-        handleNormalDelete();
-      }
+      submitCommentDeletion([commentIndex]);
       return true;
     }
 
