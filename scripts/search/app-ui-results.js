@@ -1336,6 +1336,59 @@ function renderSelectedCardInfo(title, subtitle, color = '', card = null) {
       dom.selectedCardInfo.appendChild(hierarchySection);
     }
 
+    // 2b. 外部专著与教材出处（支持无 PDF 摘录块时反向查书与按 docMd5+页码直跳）
+    const sourceOccurrences = Array.isArray(resolvedCard.sourceOccurrences)
+      ? resolvedCard.sourceOccurrences.filter((occ) => occ && (occ.bookTitle || occ.bookId || occ.itemRef || occ.pdfPage || occ.printedPage))
+      : [];
+    if (sourceOccurrences.length > 0) {
+      const sourcesSection = createInspectorSection(
+        `专著与教材出处 (${sourceOccurrences.length})`,
+        'inspector-section--sources',
+      );
+      const sourcesBox = document.createElement('div');
+      sourcesBox.className = 'inspector-sources-list';
+      sourceOccurrences.forEach((occ) => {
+        const row = document.createElement('div');
+        row.className = 'inspector-source-row';
+        const info = document.createElement('div');
+        info.className = 'inspector-source-info';
+        const bookLine = document.createElement('div');
+        bookLine.className = 'inspector-source-book';
+        bookLine.textContent = String(occ.bookTitle || occ.bookId || '未命名专著').trim();
+        const metaParts = [];
+        if (occ.section) metaParts.push(String(occ.section).trim());
+        if (occ.itemRef) metaParts.push(String(occ.itemRef).trim());
+        if (Number.isInteger(occ.printedPage)) metaParts.push(`书 p.${occ.printedPage}`);
+        else if (occ.printedPages) metaParts.push(`书 pp.${occ.printedPages}`);
+        if (Number.isInteger(occ.pdfPage)) metaParts.push(`PDF p.${occ.pdfPage}`);
+        else if (occ.pdfPages) metaParts.push(`PDF pp.${occ.pdfPages}`);
+        if (typeof occ.hasProof === 'boolean') metaParts.push(occ.hasProof ? '含原书证明' : '仅引述结论');
+        const metaLine = document.createElement('div');
+        metaLine.className = 'inspector-source-meta';
+        metaLine.textContent = metaParts.join(' · ');
+        info.append(bookLine, metaLine);
+        row.appendChild(info);
+
+        const targetDocMd5 = String(occ.docMd5 || '').trim();
+        const targetPdfPage = Number.isInteger(occ.pdfPage) ? occ.pdfPage : 0;
+        if (targetDocMd5 && targetPdfPage >= 1) {
+          const jumpBtn = document.createElement('button');
+          jumpBtn.type = 'button';
+          jumpBtn.className = 'inspector-source-jump-btn';
+          jumpBtn.dataset.inspectorOpenDocMd5 = targetDocMd5;
+          jumpBtn.dataset.inspectorOpenPdfPage = String(targetPdfPage);
+          const hasParagraph = Number.isFinite(occ.pageFraction) && occ.pageFraction >= 0 && occ.pageFraction <= 1;
+          if (hasParagraph) jumpBtn.dataset.inspectorPageFraction = String(occ.pageFraction);
+          jumpBtn.title = `打开 PDF 第 ${targetPdfPage} 页${hasParagraph ? '的原文段落' : ''}`;
+          jumpBtn.textContent = `PDF p.${targetPdfPage}${hasParagraph ? ' · 段落' : ''}`;
+          row.appendChild(jumpBtn);
+        }
+        sourcesBox.appendChild(row);
+      });
+      sourcesSection.appendChild(sourcesBox);
+      dom.selectedCardInfo.appendChild(sourcesSection);
+    }
+
     // 3. 摘录正文与检索命中证据
     const evidenceList = Array.isArray(resolvedCard.searchEvidence)
       ? resolvedCard.searchEvidence.filter((item) => item && String(item.text || '').trim())

@@ -265,6 +265,11 @@ JSB.newAddon = function(mainPath){
         await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.importClipboardPlan(self));
       } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'importPlanFromClipboard'); MNUtil.showHUD(String(error.message || error)); }
     },
+    openBookReadingLibrary: async function(button) {
+      try {
+        await MNKnowledgeBaseClass.prototype.runAfterPopoverDismiss.call(self, () => KnowledgeBasePlanEntry.openBookReadingLibrary(self));
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'openBookReadingLibrary'); MNUtil.showHUD(String(error.message || error)); }
+    },
     /**
      * 窗口初始化方法 - 每当有新窗口打开时调用
      * 
@@ -593,7 +598,13 @@ JSB.newAddon = function(mainPath){
      * @returns
      */
     onChapterPinnerReply: function(sender) {
-      KnowledgeBaseChapterPrep.handlePinnerReply(self, sender)
+      if (KnowledgeBaseChapterPrep.handlePinnerReply(self, sender)) {
+        const panel = KnowledgeBaseUtils.commentWebViewController
+        if (panel && panel.currentHTMLType === 'book-reading-library' && !panel.view.hidden &&
+            panel.bookReadingContext && panel.bookReadingContext.owner === self) {
+          panel.updateBookReadingPanel().catch(error => KnowledgeBaseUtils.addErrorLog(error, 'bookReadingReply'))
+        }
+      }
     },
 
     onResearchCoreCommand: async function(sender) {
@@ -3317,6 +3328,7 @@ JSB.newAddon = function(mainPath){
       this.menuSeparator(),
       this.indentedTableItem('📥 导入预备 / 原子卡 / 整理计划', 'importOrganizationPlan:'),
       this.indentedTableItem('📋 从剪贴板导入原子卡 / 预备 JSON', 'importPlanFromClipboard:'),
+      this.indentedTableItem('📖 书目顺读库（按节推送 Pinner）', 'openBookReadingLibrary:'),
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
       this.menuSeparator(),
       this.indentedTableItem('🔄 索引知识库', 'updateSearchIndex:'),
@@ -8000,6 +8012,10 @@ JSB.newAddon = function(mainPath){
       historyCardIncrementalIndex,
       'history-card-incremental'
     )
+    const sourceLocators = this.readJSONIfExists(`${MNUtil.dbFolder}/data/mnkb-organization/card-source-locators.json`)
+    const sourceLocatorsSignature = sourceLocators && sourceLocators.byCardId
+      ? `source-locators:${Number(sourceLocators.updatedAt) || 0}:${Object.keys(sourceLocators.byCardId).length}`
+      : 'source-locators:empty'
 
     return [
       `preferredMode:${preferredMode}`,
@@ -8012,6 +8028,7 @@ JSB.newAddon = function(mainPath){
       literatureClassificationIncrementalSignature,
       historyCardBaseSignature,
       historyCardIncrementalSignature,
+      sourceLocatorsSignature,
     ].join('|')
   }
 
@@ -8363,6 +8380,30 @@ JSB.newAddon = function(mainPath){
     }
   }
 
+  MNKnowledgeBaseClass.prototype.attachCardSourceOccurrences = function(cards) {
+    if (!Array.isArray(cards) || cards.length === 0) return cards || []
+    let byCardId = null
+    try {
+      if (typeof KnowledgeBaseChapterPrep !== 'undefined' && KnowledgeBaseChapterPrep && typeof KnowledgeBaseChapterPrep.loadCardSourceLocators === 'function') {
+        const store = KnowledgeBaseChapterPrep.loadCardSourceLocators()
+        byCardId = store && store.byCardId ? store.byCardId : null
+      } else if (MNUtil && MNUtil.dbFolder) {
+        const raw = this.readJSONIfExists(`${MNUtil.dbFolder}/data/mnkb-organization/card-source-locators.json`)
+        byCardId = raw && raw.byCardId ? raw.byCardId : null
+      }
+    } catch (_) {
+      byCardId = null
+    }
+    if (!byCardId || Object.keys(byCardId).length === 0) return cards
+    return cards.map(card => {
+      if (!card || card.id == null) return card
+      const id = String(card.id).trim()
+      const occ = id && Array.isArray(byCardId[id]) ? byCardId[id] : null
+      if (!occ || occ.length === 0) return card
+      return Object.assign({}, card, { sourceOccurrences: occ })
+    })
+  }
+
   MNKnowledgeBaseClass.prototype.buildActualSearchIndexExportData = function() {
     const mainData = this.loadMainKnowledgeBaseCards()
     if (!mainData || !Array.isArray(mainData.cards)) {
@@ -8409,7 +8450,9 @@ JSB.newAddon = function(mainPath){
 
     const knownRemovedIds = this.getWebViewKnownRemovedSearchIds(allCards)
     const filtered = this.filterKnownRemovedSearchCards(allCards, knownRemovedIds)
-    allCards = filtered.cards
+    allCards = typeof this.attachCardSourceOccurrences === 'function'
+      ? this.attachCardSourceOccurrences(filtered.cards)
+      : filtered.cards
     allCards.forEach(card => {
       const source = this.normalizeSearchIndexSource(card?.indexSource) || 'unknown'
       if (!sourceStats[source]) {
@@ -9226,7 +9269,9 @@ JSB.newAddon = function(mainPath){
           validateAvailability: true,
         })
         : this.filterKnownRemovedSearchCards(allCards, knownRemovedIds)
-      allCards = pruned.cards
+      allCards = typeof this.attachCardSourceOccurrences === 'function'
+        ? this.attachCardSourceOccurrences(pruned.cards)
+        : pruned.cards
       logStartupPerf(pruneUnavailableCards === true ? 'cards pruned by validation' : 'known removed cards filtered', {
         totalCards: allCards.length,
         removed: pruned.removedIds.length,

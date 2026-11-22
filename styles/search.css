@@ -2019,6 +2019,62 @@
       word-break: break-word;
     }
 
+    .inspector-sources-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .inspector-source-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--color-paper-2);
+      border: 1px solid var(--color-rule);
+    }
+
+    .inspector-source-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .inspector-source-book {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
+    .inspector-source-meta {
+      font-size: 11px;
+      color: var(--color-ink-muted, var(--color-ink));
+      opacity: 0.82;
+      line-height: 1.4;
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .inspector-source-jump-btn {
+      flex-shrink: 0;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid color-mix(in srgb, var(--color-blue) 45%, var(--color-rule-strong));
+      background: var(--color-blue-soft);
+      color: var(--color-blue);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+
+    .inspector-source-jump-btn:hover {
+      filter: brightness(0.97);
+    }
+
     .inspector-excerpt-text {
       margin: 0;
       font-size: 13px;

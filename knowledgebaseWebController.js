@@ -1588,6 +1588,99 @@ knowledgebaseWebController.prototype.pinSearchCardToPinner = async function(note
   }
 }
 
+knowledgebaseWebController.prototype.updateBookReadingPanel = async function(action = 'bookreadingrefresh', params = {}) {
+  const session = this.bookReadingContext
+  if (this.currentHTMLType !== 'book-reading-library' || !session) return
+  const current = () => this.currentHTMLType === 'book-reading-library' && this.bookReadingContext === session &&
+    session.owner.window === MNUtil.currentWindow && session.folder === MNUtil.dbFolder && session.studySetId === String(MNUtil.currentNotebookId)
+  const need = (condition, message) => { if (!condition) throw Error(message) }
+  const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
+    (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
+  let library = { books: [] }, error = ''
+  try {
+    need(current(), '当前学习集已切换，请重新打开书目顺读库。')
+    library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
+    if (action !== 'bookreadingrefresh') {
+      need(api && typeof api.previewBookSection === 'function' && typeof api.importBookSection === 'function',
+        '请更新并启用配套的 MNPinner 插件，再打开章节。')
+      need(!session.committing, '上一节仍在导入，请稍候。')
+      const bookKey = String(params.book), sectionId = String(params.section)
+      const book = library.books.find(b => b.bookKey === bookKey)
+      const section = book && book.sections.find(s => s.sectionId === sectionId)
+      need(section && section.pinExportPayload, '当前章节未归档。')
+      const payload = section.pinExportPayload, packageId = payload.packageId
+      if (action === 'bookreadingpreview') {
+        const requestId = 'book-direct-' + Date.now() + '-' + Math.random().toString(36).slice(2)
+        session.preview = null
+        session.previewRequest = requestId
+        const result = await api.previewBookSection({ requestId, packageId, payload: JSON.parse(JSON.stringify(payload)) })
+        if (!current() || session.previewRequest !== requestId) return
+        need(result && result.ok, String(result && (result.error || result.message) || 'MNPinner 未返回可用位置，请重新核对。'))
+        need(result.requestId === requestId && result.packageId === packageId && result.token && result.digest &&
+          Array.isArray(result.targets) && Array.isArray(result.existing), 'MNPinner 的预检回执与当前章节不匹配。')
+        session.preview = { bookKey, sectionId, requestId, packageId, payload, token: result.token, digest: result.digest,
+          targets: JSON.parse(JSON.stringify(result.targets)), existing: JSON.parse(JSON.stringify(result.existing)) }
+      } else if (action === 'bookreadingcommit') {
+        const preview = session.preview
+        need(preview && preview.requestId === params.request && preview.packageId === packageId &&
+          preview.bookKey === bookKey && preview.sectionId === sectionId && KnowledgeBasePlanCore.same(payload, preview.payload),
+          '章节已更新，请重新核对导入位置。')
+        const target = preview.targets.find(t => t.node === String(params.node) && (t.group || '') === String(params.group || ''))
+        need(target, '请选择有效的导入位置。')
+        const previous = preview.existing.find(t => t.node === target.node && (t.group || '') === (target.group || ''))
+        const copy = preview.existing.length > 0 && !previous
+        need(!copy || String(params.copy) === '1', '已在其他位置导入，请明确选择另存。')
+        const identity = {requestId: preview.requestId, packageId}
+        const pending = { ...identity, status: 'unconfirmed', targetLabel: target.label, sentAt: Date.now() }
+        KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, pending)
+        session.committing = true
+        let result
+        try {
+          result = await api.importBookSection({ ...identity, token: preview.token, digest: preview.digest,
+            targetNodeId: target.node, targetGroupId: target.group || '', confirmCopy: copy })
+        } finally {
+          session.committing = false
+          session.preview = null
+        }
+        need(session.folder === MNUtil.dbFolder, '数据库已切换，请在原库重新核对导入状态。')
+        need(result && result.requestId === identity.requestId && result.packageId === packageId,
+          '未收到匹配的导入回执，请重新核对。')
+        if (result.ok === true && result.status === 'completed') {
+          need(result.targetNodeId === target.node && String(result.targetGroupId || '') === String(target.group || '') &&
+            Number.isInteger(result.imported) && Number.isInteger(result.verifiedExisting) &&
+            result.imported >= 0 && result.verifiedExisting >= 0 && result.imported + result.verifiedExisting === section.pinCount,
+            '导入回执中的位置或条数不符，请重新核对。')
+          const delivery = { ...pending, status: 'complete', targetNodeId: target.node, targetGroupId: target.group || '',
+            targetLabel: result.targetLabel || target.label, imported: result.imported, verifiedExisting: result.verifiedExisting }
+          KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, delivery, target)
+        } else {
+          const message = String(result.error || result.message || '导入未完成，请重新核对。')
+          KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, { ...pending, status: 'failed', error: message })
+          throw Error(message)
+        }
+      }
+      if (!current()) return
+      library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
+    }
+  } catch (cause) {
+    error = String(cause.message || cause)
+    if (current()) library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
+    KnowledgeBaseUtils.addErrorLog(cause, 'bookReadingPanel')
+  }
+  if (this.bookReadingContext !== session || this.currentHTMLType !== 'book-reading-library') return
+  const books = library.books.map(book => ({
+    bookKey: book.bookKey, bookTitle: book.bookTitle, sections: book.sections.map(sec => {
+      const d = sec.delivery || {}
+      return { sectionId: sec.sectionId, title: sec.title, pinCount: sec.pinCount, status: d.status || (sec.lastPushedAt ? 'legacy' : ''),
+        imported: d.imported, verifiedExisting: d.verifiedExisting, targetLabel: d.targetLabel, error: d.error }
+    })
+  }))
+  const p = current() && session.preview
+  const preview = p && { bookKey: p.bookKey, sectionId: p.sectionId, requestId: p.requestId, targets: p.targets, existing: p.existing }
+  const model = { books, error, preview, lastTarget: library.lastTarget || null, busy: Boolean(session.committing) }
+  return this.runJavaScript('window.renderBookLibrary && window.renderBookLibrary(' + JSON.stringify(model) + ')')
+}
+
 knowledgebaseWebController.prototype.executeAction = async function(config, closedWebView = false) {
   let searchMutationToken = null
   let trackedCommentMutation = null
@@ -1612,6 +1705,10 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     // 统一动作名称，兼容大小写差异
     const action = (config.host || "").trim()
     const actionLower = action.toLowerCase()
+    if (['bookreadingrefresh', 'bookreadingpreview', 'bookreadingcommit'].includes(actionLower)) {
+      await this.updateBookReadingPanel(actionLower, config.params || {})
+      return
+    }
     if (actionLower.startsWith("organization")) {
       await KnowledgeBaseOrganizationRuntime.handle(this, actionLower, config.params || {});
       return;
@@ -2795,8 +2892,17 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
       case "focusFirstExcerptInDocument":
       case "focusfirstexcerptindocument":
-        // 定位到第一条摘录（若存在）对应的文档位置
+        // 定位到第一条摘录（若存在）或外部反向出处对应的文档位置
         success = await this.focusFirstExcerptInDocument(targetNoteId)
+        break
+
+      case "openBookSourcePage":
+      case "openbooksourcepage":
+        success = await this.openDocumentAtPage(
+          config.params.docMd5 || config.params.md5 || "",
+          config.params.pdfPage ?? config.params.page,
+          config.params.pageFraction
+        )
         break
 
       case "refreshSearchCardIndex":
@@ -4896,6 +5002,7 @@ knowledgebaseWebController.prototype.init = function() {
 }
 
 knowledgebaseWebController.prototype.getFrameStorageKey = function() {
+  if (this.currentHTMLType === 'book-reading-library') return 'KB_BookReadingLibraryFrame'
   if (this.currentHTMLType === 'proof-structure-workbench') {
     return "KB_ProofStructureWorkbenchFrame"
   }
@@ -4921,6 +5028,7 @@ knowledgebaseWebController.prototype.getFrameStorageKey = function() {
 }
 
 knowledgebaseWebController.prototype.getDefaultFrameForCurrentHTMLType = function() {
+  if (this.currentHTMLType === 'book-reading-library') return { x: 30, y: 40, width: 780, height: 600 }
   if (this.currentHTMLType === 'proof-structure-workbench') {
     return { x: 30, y: 35, width: 1120, height: 760 }
   }
@@ -5272,7 +5380,38 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
     }
 
     if (!sourceNote || !sourceNote.docMd5) {
-      MNUtil.showHUD("未找到摘录评论，无法定位到文档")
+      if (typeof KnowledgeBaseChapterPrep !== "undefined" && KnowledgeBaseChapterPrep && typeof KnowledgeBaseChapterPrep.getCardSourceOccurrences === "function") {
+        const occList = KnowledgeBaseChapterPrep.getCardSourceOccurrences(noteId)
+          .filter(o => o && String(o.docMd5 || "").trim() && Number.isInteger(o.pdfPage) && o.pdfPage >= 1);
+        if (occList.length === 1) {
+          const single = occList[0];
+          return await this.openDocumentAtPage(single.docMd5, single.pdfPage, single.pageFraction);
+        }
+        if (occList.length > 1) {
+          const labels = occList.map(o => {
+            const bookName = String(o.bookTitle || o.bookId || "专著").trim();
+            const itemPart = o.itemRef ? ` · ${o.itemRef}` : (o.section ? ` · ${o.section}` : "");
+            const pageLabel = `PDF p.${o.pdfPage}${Number.isFinite(o.pageFraction) ? " · 段落" : ""}`;
+            return `${bookName}${itemPart} (${pageLabel})`;
+          });
+          const pickedIdx = await new Promise(resolve => {
+            UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+              "选择跳转专著出处",
+              "该卡片无摘录块，已关联多本专著页码：",
+              0,
+              "取消",
+              labels,
+              function(_, idx) { resolve(Number(idx) || 0); }
+            );
+          });
+          if (pickedIdx >= 1 && pickedIdx <= occList.length) {
+            const chosen = occList[pickedIdx - 1];
+            return await this.openDocumentAtPage(chosen.docMd5, chosen.pdfPage, chosen.pageFraction);
+          }
+          return false;
+        }
+      }
+      MNUtil.showHUD("未找到摘录评论或外部专著页码，无法定位到文档")
       return false
     }
 
@@ -5329,6 +5468,81 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
   } catch (error) {
     MNUtil.showHUD("定位文档失败：" + error)
     MNUtil.copyJSON(error)
+    return false
+  }
+}
+
+/**
+ * 凭外部登记的 docMd5 与 1-based PDF 页码直接打开文档页面（无需卡片内含摘录块）
+ * @param {string} rawDocMd5 - 文档 MD5
+ * @param {number|string} pdfPageOneBased - 1-based PDF 页码
+ * @param {number} [pageFraction] - 原文段落距 PDF 页顶的比例，取值 0 至 1
+ */
+knowledgebaseWebController.prototype.openDocumentAtPage = async function(rawDocMd5, pdfPageOneBased, pageFraction) {
+  try {
+    const expectedWindow = MNUtil.currentWindow
+    const expectedNotebook = String(MNUtil.currentNotebookId || "")
+    const requestedMd5 = String(rawDocMd5 || "").trim()
+    if (!requestedMd5) {
+      MNUtil.showHUD("缺少文档 docMd5，请先确认专著已导入当前学习集")
+      return false
+    }
+    const page = Number(pdfPageOneBased)
+    if (!Number.isInteger(page) || page < 1) throw new Error("出处缺少有效的 PDF 页码")
+    // The URL-scheme bridge serializes numeric parameters to strings.
+    if (typeof pageFraction === "string" && pageFraction.trim()) pageFraction = Number(pageFraction)
+    if (pageFraction !== undefined && !(Number.isFinite(pageFraction) && pageFraction >= 0 && pageFraction <= 1)) {
+      throw new Error("段落位置须在 0 到 1 之间")
+    }
+    const pageIndex = page - 1
+    const target = requestedMd5.toLowerCase()
+    const checkWindow = () => {
+      if (!expectedWindow || !expectedNotebook || MNUtil.currentWindow !== expectedWindow || String(MNUtil.currentNotebookId || "") !== expectedNotebook) {
+        throw new Error("窗口或学习集已变化，定位已停止")
+      }
+    }
+    const activeId = () => String(MNUtil.currentDocmd5 || "").trim().toLowerCase()
+    checkWindow()
+    if (MNUtil.docMapSplitMode === 0) {
+      MNUtil.docMapSplitMode = 1
+      await MNUtil.delay(0.2)
+      checkWindow()
+    }
+    if (activeId() !== target) {
+      const study = MNUtil.studyController
+      if (study && typeof study.openNotebookAndDocument === "function") study.openNotebookAndDocument(expectedNotebook, target)
+      else await MNUtil.openDoc(target, expectedNotebook)
+      for (let attempt = 0; attempt < 15 && activeId() !== target; attempt++) {
+        checkWindow()
+        await MNUtil.delay(0.1)
+      }
+    }
+    checkWindow()
+    if (activeId() !== target) throw new Error("当前学习集没有打开对应的 PDF")
+    const dc = MNUtil.currentDocController
+    const doc = dc && dc.document
+    if (!doc || (doc.docMd5 && String(doc.docMd5).toLowerCase() !== target)) throw new Error("PDF 尚未就绪，请稍后重试")
+    if (Number.isInteger(doc.pageCount) && pageIndex >= doc.pageCount) throw new Error("出处页码超过 PDF 的总页数")
+    if (pageFraction !== undefined) {
+      try {
+        const pageNo = dc.pageNoFromIndex(pageIndex)
+        if (!Number.isInteger(pageNo) || pageNo < 0 || dc.indexFromPageNo(pageNo) !== pageIndex) throw new Error("内部页号无法核对")
+        const state = { topicid: expectedNotebook, bookmd5: String(MNUtil.currentDocmd5),
+          booksplit: MNUtil.docMapSplitMode === 2 ? 2 : 1, booklocation: { currpage: pageNo, currpagepercent: pageFraction } }
+        const payload = MNUtil.compressAndEncode(state)
+        if (!payload) throw new Error("无法生成段落位置")
+        MNUtil.app.openURL(NSURL.URLWithString("marginnote4app://uistatus/" + encodeURIComponent(payload)))
+        return true
+      } catch (_) {
+        if (dc.currPageIndex !== pageIndex) dc.setPageAtIndex(pageIndex)
+        MNUtil.showHUD("无法定位段落，已打开 PDF 第 " + page + " 页")
+        return true
+      }
+    }
+    if (dc.currPageIndex !== pageIndex) dc.setPageAtIndex(pageIndex)
+    return true
+  } catch (error) {
+    MNUtil.showHUD("打开专著页面失败：" + error)
     return false
   }
 }

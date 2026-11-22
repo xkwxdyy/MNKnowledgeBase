@@ -414,22 +414,31 @@ var KnowledgeBasePlanEntry = (function () {
       requestId: plan.requestId ? String(plan.requestId) : '',
       replayed: !!(preview && preview.replayed)
     });
+    const hasChapterPinPlan = !!(isChapterPrep && plan && plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    const confirmButtons = hasChapterPinPlan
+      ? ['仅归档书目库（推荐）', '归档并打开书目顺读库']
+      : ['执行'];
     // The native alert owns its callback. Do not retain the alert or full
     // preview on the owner: host cancellation may not invoke the tap block.
     let executing = false;
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(dialogTitle, engine.describe(preview), 0, '取消', ['执行'], function (_, index) {
+    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(dialogTitle, engine.describe(preview), 0, '取消', confirmButtons, function (_, index) {
       if (executing) return;
+      const buttonIndex = Number(index);
+      const validConfirm = hasChapterPinPlan ? (buttonIndex === 1 || buttonIndex === 2) : (buttonIndex === 1);
       if (importToken !== owner._mnkbScopedImportToken) {
-        if (Number(index) === 1) report(owner, '该预览已失效，请重新导入整理计划。', { fileName, stage: 'alertTapStale' });
+        if (validConfirm) report(owner, '该预览已失效，请重新导入整理计划。', { fileName, stage: 'alertTapStale' });
         return;
       }
-      if (Number(index) !== 1) {
+      if (!validConfirm) {
         logEntry('INFO', 'importSelectedPlan.cancelled', '用户取消执行整理计划', { fileName, requestId: plan.requestId ? String(plan.requestId) : '' });
         cancelPending(owner);
         return;
       }
       executing = true;
-      Promise.resolve().then(() => engine.apply(owner, plan, preview)).then(receipt => {
+      const applyOpts = hasChapterPinPlan
+        ? { deliveryMode: 'archive-only' }
+        : undefined;
+      Promise.resolve().then(() => (applyOpts ? engine.apply(owner, plan, preview, applyOpts) : engine.apply(owner, plan, preview))).then(receipt => {
         if (!receipt || receipt.status !== 'complete') {
           report(owner, receipt && receipt.error || '计划未完成，请检查回执。', { fileName, stage: 'applyIncomplete' });
         } else if (receipt.index && receipt.index.status !== 'complete') {
@@ -443,11 +452,13 @@ var KnowledgeBasePlanEntry = (function () {
             report(owner, receipt.index.error || '计划未完成，请检查回执。', { fileName, stage: 'indexIncomplete' });
           }
         } else {
+          if (hasChapterPinPlan && buttonIndex === 2) openBookReadingLibrary(owner);
           logEntry('INFO', 'importSelectedPlan.applyDone', '整理计划执行完成', {
             fileName,
             schema: String(plan.schema),
             requestId: plan.requestId ? String(plan.requestId) : '',
-            replayed: !!receipt.replayed
+            replayed: !!receipt.replayed,
+            ...(applyOpts ? { deliveryMode: applyOpts.deliveryMode } : {})
           });
         }
       }).catch(error => report(owner, error, { fileName, stage: 'applyCatch' })).finally(() => {
@@ -553,6 +564,36 @@ var KnowledgeBasePlanEntry = (function () {
       return null;
     }
   }
-  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, exportResearchProjectIndex, validateRequest, describe, describeCreation, resultPath, parseJSON };
+  async function openBookReadingLibrary(owner) {
+    try {
+      scope(owner);
+      need(typeof KnowledgeBaseChapterPrep !== 'undefined' && typeof KnowledgeBaseChapterPrep.loadBookReadingLibrary === 'function', '书目顺读库模块未加载。');
+      const studySetId = String(MNUtil.currentNotebookId), folder = MNUtil.dbFolder;
+      KnowledgeBaseUtils.checkCommentWebViewController();
+      const controller = KnowledgeBaseUtils.commentWebViewController;
+      need(await controller.canReplaceCommentSurface(), '当前面板有未保存的修改，请先保存。');
+      scope(owner);
+      need(String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
+      const htmlPath = KnowledgeBaseConfig.mainPath + '/book-reading-library.html';
+      need(MNUtil.isfileExists(htmlPath), '未找到书目顺读库页面。');
+      const previous = controller.bookReadingContext;
+      if (!previous || previous.owner !== owner || previous.studySetId !== studySetId || previous.folder !== folder) {
+        controller.bookReadingContext = { owner, studySetId, folder };
+      }
+      if (controller.currentHTMLType !== 'book-reading-library' || !controller.webViewLoaded) {
+        controller.currentHTMLType = 'book-reading-library';
+        controller.webViewLoaded = false;
+        controller.disableAutoClose = true;
+        controller.webView.loadRequest(NSURLRequest.requestWithURL(NSURL.fileURLWithPath(htmlPath)));
+      }
+      await controller.show();
+      if (controller.webViewLoaded) await controller.updateBookReadingPanel();
+      return true;
+    } catch (error) {
+      report(owner, error, { stage: 'openBookReadingLibraryCatch' });
+      return null;
+    }
+  }
+  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, exportResearchProjectIndex, openBookReadingLibrary, validateRequest, describe, describeCreation, resultPath, parseJSON };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBasePlanEntry;

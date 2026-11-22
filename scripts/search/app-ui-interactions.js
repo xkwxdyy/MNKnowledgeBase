@@ -477,6 +477,18 @@ function handleSelectedCardInspectorClick(event) {
     return;
   }
 
+  const openDocBtn = event.target.closest('[data-inspector-open-doc-md5]');
+  if (openDocBtn && !openDocBtn.disabled) {
+    const docMd5 = String(openDocBtn.dataset.inspectorOpenDocMd5 || '').trim();
+    const pdfPage = Number(openDocBtn.dataset.inspectorOpenPdfPage);
+    const rawFraction = openDocBtn.dataset.inspectorPageFraction;
+    const cardId = normalizeCardId(state.selectedCardId);
+    if (!postBridge('openBookSourcePage', { id: cardId || '', docMd5, pdfPage, ...(rawFraction !== undefined ? { pageFraction: Number(rawFraction) } : {}) })) {
+      showToast('操作未完成：打开专著页面');
+    }
+    return;
+  }
+
   const actionBtn = event.target.closest('[data-inspector-action]');
   if (!actionBtn || actionBtn.disabled) return;
   const action = actionBtn.dataset.inspectorAction;

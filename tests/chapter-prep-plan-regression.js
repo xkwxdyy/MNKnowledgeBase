@@ -155,16 +155,23 @@ function createHarness(options = {}) {
     },
     Database: {
       sharedInstance: () => ({
-        createNoteWithTitleTopicid(title, topicId) {
-          const id = 'NEW_UUID_' + (nextSeq++);
-          const created = makeNode(id, title, 12);
-          created.notebookId = topicId;
-          calls.push(['create', id, title]);
-          return created;
-        }
+        getNotebookById: topicId => ({ topicId, mainDocMd5: 'test-main-document' })
       })
     },
+    Note: {
+      createWithTitleNotebookDocument(title, notebook, doc) {
+        assert.equal(doc.docMd5, notebook.mainDocMd5);
+        const id = 'NEW_UUID_' + (nextSeq++);
+        const created = makeNode(id, title, 12);
+        created.notebookId = notebook.topicId;
+        created.startPage = null;
+        created.endPage = null;
+        calls.push(['create', id, title]);
+        return created;
+      }
+    },
     MNUtil: {
+      getDocById: docMd5 => ({ docMd5 }),
       currentWindow: window,
       currentNotebookId: 'STUDY',
       dbFolder: '/db',
@@ -301,6 +308,52 @@ function createHarness(options = {}) {
 (async () => {
   let checks = 0;
 
+  // Semicolons inside mathematical notation are not title alias separators.
+  {
+    const unavailable = createHarness();
+    unavailable.ctx.MNUtil.getDocById = () => null;
+    assert.throws(() => unavailable.api.preview(unavailable.owner, unavailable.plan), /chapter-prep-native-create-unavailable/);
+    assert.ok(!unavailable.calls.some(call => call[0] === 'create'));
+    const h = createHarness();
+    const prefix = '复赋范空间 L²(Ω; ℂ) 上的函数 f 的基本性质';
+    h.makeNode('FORMULA_CLS', '“' + prefix + '”相关命题');
+    const headline = '【命题 >> ' + prefix + '】';
+    h.plan.scopedCleanups = [];
+    h.plan.newClassifications = [];
+    h.plan.newLeafShells = [
+      { slotId: '$slot:formula_a', role: '命题', parentId: 'FORMULA_CLS', title: headline + 'f(0; 0)=0; 甲' },
+      { slotId: '$slot:formula_b', role: '命题', parentId: 'FORMULA_CLS', title: headline + 'f(0; 1)=1; 乙' },
+      { slotId: '$slot:formula_a_alias', role: '命题', parentId: 'FORMULA_CLS', title: headline + 'f(0; 0)=0; 甲的同义词' }
+    ];
+    h.plan.pinPlan.items = h.plan.newLeafShells.map((leaf, i) => ({
+      itemId: 'formula_' + i, type: 'card', cardRef: leaf.slotId
+    }));
+    const result = await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan));
+    assert.equal(result.status, 'complete');
+    assert.notEqual(result.slotMap['$slot:formula_a'], result.slotMap['$slot:formula_b']);
+    assert.equal(result.slotMap['$slot:formula_a'], result.slotMap['$slot:formula_a_alias']);
+    assert.equal(h.nodes.get(result.slotMap['$slot:formula_a']).noteTitle, headline + 'f(0; 0)=0; 甲; 甲的同义词');
+    checks++;
+  }
+
+  // Declared shared slots must resolve before the native undo group starts.
+  {
+    const h = createHarness();
+    h.plan.meta = { mode: 'book-prep', reuseSlotsFrom: { '$slot:def_reuse': 'earlier-book' } };
+    const reference = h.plan.newLeafShells.find(spec => spec.slotId === '$slot:def_reuse');
+    reference.title += '; 此处新增同义词';
+    const existing = h.nodes.get('PREBUILT_DEF');
+    const previousTitle = existing.noteTitle;
+    existing.removeFromParent();
+    assert.throws(() => h.api.preview(h.owner, h.plan), /chapter-prep-shared-card-missing/);
+    h.nodes.get('ROOT_CLS').addChild(existing);
+    const prepared = h.api.preview(h.owner, h.plan);
+    const result = await h.api.apply(h.owner, h.plan, prepared);
+    assert.equal(result.slotMap['$slot:def_reuse'], existing.noteId);
+    assert.equal(existing.noteTitle, previousTitle);
+    checks++;
+  }
+
   // Existing shell parents must be cardified before their new classification
   // writes its reverse relation. A definition under a proposition stays in place.
   for (const placement of ['matching', 'proposition', 'wrong-subtype', 'unknown', 'root']) {
@@ -342,6 +395,52 @@ function createHarness(options = {}) {
     const nativeCalls = h.calls.filter(c => ['makeCard', 'mergeInPlace', 'create'].includes(c[0])).length;
     await h.api.apply(h.owner, h.plan, preview);
     assert.equal(h.calls.filter(c => ['makeCard', 'mergeInPlace', 'create'].includes(c[0])).length, nativeCalls, 'Completed replay must not cardify again');
+    checks++;
+  }
+
+  for (const evidence of ['verified', 'unrelated', 'missing-source', 'wrong-parent']) {
+    const h = createHarness(), T = h.ctx.KnowledgeBaseTemplate;
+    const parent = h.makeNode('OUTER', '“原概念”相关定义', 12);
+    const excerpt = h.makeNode('EXCERPT', '【定义 >> 原概念】; 原摘录', 2);
+    excerpt.comments = [{ type: 'TextNote', text: '摘录正文' }];
+    parent.addChild(excerpt);
+    h.plan.scopedCleanups = [];
+    const spec = h.plan.newClassifications[0];
+    spec.parentId = excerpt.noteId;
+    delete spec.expectedParentTitle;
+    h.plan.newLeafShells = [];
+    h.plan.pinPlan.items = [{ itemId: 'old-ref', type: 'card', cardRef: excerpt.noteId, sourceLocator: { itemRef: '定义', pdfPage: 12 } }];
+    h.makeNode('RELATED_PROP', '【命题 >> 相关结论】原命题', 3);
+    h.plan.proofTrees = [{ targetRef: 'RELATED_PROP', steps: [{ title: '使用原定义', paragraphs: ['参见[定义](marginnote4app://note/EXCERPT)。'] }] }];
+    h.owner.removeSearchCardIndex = async (id, opts) => { h.calls.push(['retire', id, opts.indexSource]); return { success: true }; };
+    const make = T.makeCard;
+    T.hasConvertedExcerptSource = (host, id) => evidence !== 'missing-source' && host.noteId === 'HOST' && id === excerpt.noteId;
+    T.makeCard = function(note, ...args) {
+      if (note !== excerpt) return make.call(this, note, ...args);
+      const host = h.makeNode('HOST', excerpt.noteTitle, 2);
+      if (evidence !== 'wrong-parent') parent.addChild(host);
+      if (evidence !== 'unrelated') excerpt.groupNoteId = host.noteId;
+      return make.call(this, host, ...args);
+    };
+    const preview = h.api.preview(h.owner, h.plan);
+    if (evidence === 'verified') {
+      const receipt = await h.api.apply(h.owner, h.plan, preview);
+      assert.equal(receipt.idMap.EXCERPT, 'HOST');
+      assert.equal(h.nodes.get(receipt.slotMap[spec.slotId]).parentNote.noteId, 'HOST');
+      assert.equal(receipt.pinExportPayload.pins[0].noteId, 'HOST');
+      assert.equal(h.api.getCardSourceOccurrences('HOST')[0].pdfPage, 12);
+      assert.equal(h.api.getCardSourceOccurrences('EXCERPT').length, 0);
+      const step = h.nodes.get(receipt.createdProofNodeIds[0]);
+      assert(step.comments.some(c => c.text.includes('marginnote4app://note/HOST')));
+      assert.equal(receipt.index.status, 'complete');
+      assert(h.calls.findIndex(c => c[0] === 'retire' && c[1] === 'EXCERPT') > h.calls.findIndex(c => c[0] === 'index' && c[1] === 'HOST'));
+      assert(receipt.index.jobs.some(job => job.id === 'HOST'));
+      const replay = await h.api.apply(h.owner, h.plan, preview);
+      assert(replay.replayed);
+    } else {
+      await assert.rejects(() => h.api.apply(h.owner, h.plan, preview), /parent-conversion-unverified/);
+      assert(!h.calls.some(call => call[0] === 'create'));
+    }
     checks++;
   }
 
@@ -479,10 +578,26 @@ function createHarness(options = {}) {
     const alertCall = h.calls.find(c => c[0] === 'alert');
     assert(alertCall, 'Menu import should open confirmation alert for mnkb.chapter-prep.v1');
     assert.equal(alertCall[1][0], '章节预备建壳与 Pin 回填');
-    alertCall[1][5](null, 1); // Tap '执行'
+    assert.deepEqual(Array.from(alertCall[1][4]), ['仅归档书目库（推荐）', '归档并打开书目顺读库']);
+    alertCall[1][5](null, 1); // Tap default '仅归档书目库（推荐）'
     for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r));
-    assert.equal(h.broadcasts.length, 1);
+    assert.equal(h.broadcasts.length, 0, 'Default archive-only confirmation must not overwrite clipboard or push to MNPinner');
+    const libAfterArchive = h.api.loadBookReadingLibrary();
+    assert.equal(libAfterArchive.books.length, 1);
+    assert.equal(libAfterArchive.books[0].sections.length, 1);
     assert.ok(h.logs.some(entry => entry.source === 'MN KnowledgeBase:planEntry' && entry.message.includes('importSelectedPlan.applyDone')));
+
+    // Optional button 2 ('归档并打开书目顺读库') pushes first section immediately
+    const hPushOpt = createHarness();
+    hPushOpt.files.set('/prep-push.json', hPushOpt.plan);
+    hPushOpt.ctx.MNUtil.importFile = async () => '/prep-push.json';
+    await hPushOpt.entry.importPlan(hPushOpt.owner);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const pushAlertCall = hPushOpt.calls.find(c => c[0] === 'alert');
+    pushAlertCall[1][5](null, 2); // Tap '归档并打开书目顺读库'
+    for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r));
+    assert.equal(hPushOpt.broadcasts.length, 0, 'Opening the library must wait for an explicit chapter and destination');
 
     const errHarness = createHarness();
     errHarness.plan.scopedCleanups[0].noteId = 'MISSING_UUID_404';
@@ -1542,6 +1657,264 @@ function createHarness(options = {}) {
     assert.equal(multiRec.pinExportPayload.pins[1].sourceNodeId, 'fld_sec1a');
     assert.equal(multiRec.pinExportPayload.pins[2].sourceNodeId, 'fld_sec1a');
     assert.match(hMulti.broadcasts[0][1].message, /^mnpinner\?action=importPinJSON&source=clipboard&packageId=pkg-multi-folder&placement=new&requestId=chapter-pin-[^&]+&replyNotificationName=MNKBChapterPinnerReply$/);
+    // Multi-folder package slices cleanly into book-reading-library sections and supports repeatable on-demand section push
+    const multiLib = hMulti.api.loadBookReadingLibrary();
+    assert.equal(multiLib.books.length, 1);
+    assert.equal(multiLib.books[0].sections.length, 2, 'Overview + §2.1 subtree sliced into 2 independent pushable sections');
+    hMulti.broadcasts.length = 0;
+    const pushedSec = hMulti.api.pushArchivedSectionToPinner(hMulti.owner, multiLib.books[0].bookKey, 'fld_sec1');
+    assert.equal(pushedSec.ok, true);
+    assert.equal(pushedSec.pinCount, 2);
+    assert.equal(hMulti.broadcasts.length, 1);
+    assert.match(hMulti.broadcasts[0][1].message, /packageId=pkg-multi-folder__fld_sec1&placement=new/);
+    const sectionState = () => hMulti.api.loadBookReadingLibrary().books[0].sections.find(sec => sec.sectionId === 'fld_sec1');
+    const info = new URL('https://local/' + hMulti.broadcasts[0][1].message).searchParams;
+    assert.equal(info.get('reportReceipt'), '1');
+    const token = info.get('requestId'), packageId = info.get('packageId');
+    const report = (status, extra = {}) => hMulti.api.handlePinnerReply(hMulti.owner, { userInfo: {
+      action: 'importPinJSON', requestId: token, result: { ok: true, packageId, status, ...extra }
+    } });
+    assert.equal(sectionState().delivery.status, 'unconfirmed', 'Broadcast alone does not confirm receipt or import');
+    assert.equal(report('received', { packageId: 'wrong' }), false);
+    assert.equal(report('received'), true);
+    assert.equal(sectionState().delivery.status, 'received');
+    assert.equal(report('completed', { imported: 1, verifiedExisting: 1, targetLabel: '分组 / 阅读', targetGroupId: 'G' }), true);
+    assert.equal(sectionState().delivery.targetLabel, '分组 / 阅读');
+    assert.equal(sectionState().delivery.verifiedExisting, 1);
+    assert.equal(sectionState().delivery.status, 'complete');
+    assert.equal(report('received'), false, 'Late receipt must not downgrade a completed import');
+    assert.equal(hMulti.api.pushArchivedSectionToPinner(hMulti.owner, multiLib.books[0].bookKey, 'fld_sec1').ok, true);
+    assert.equal(report('completed'), false, 'Superseded request cannot update the current section');
+    hMulti.ctx.MNUtil.postNotification = (_, info) => {
+      const requestId = new URL('https://local/' + info.message).searchParams.get('requestId');
+      hMulti.api.handlePinnerReply(hMulti.owner, { userInfo: { action: 'importPinJSON', requestId,
+        result: { status: 'received', ok: true, packageId } } });
+    };
+    hMulti.api.pushArchivedSectionToPinner(hMulti.owner, multiLib.books[0].bookKey, 'fld_sec1');
+    assert.equal(sectionState().delivery.status, 'received', 'Synchronous receipt survives send completion');
+    const previousSent = sectionState().lastPushedAt;
+    hMulti.ctx.MNUtil.copy = () => { throw Error('clipboard unavailable'); };
+    assert.equal(hMulti.api.pushArchivedSectionToPinner(hMulti.owner, multiLib.books[0].bookKey, 'fld_sec1').ok, false);
+    assert.equal(sectionState().delivery.status, 'not-sent');
+    assert.equal(sectionState().lastPushedAt, previousSent);
+    checks++;
+  }
+
+  // One-surface book reading: preview is read-only, copy is explicit, and only a matched final receipt is saved.
+  {
+    const h = createHarness();
+    await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode: 'archive-only' });
+    const book = h.api.loadBookReadingLibrary().books[0], section = book.sections[0];
+    const view = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+    const begin = view.indexOf('knowledgebaseWebController.prototype.updateBookReadingPanel =');
+    const end = view.indexOf('knowledgebaseWebController.prototype.executeAction =', begin);
+    h.ctx.knowledgebaseWebController = function () {};
+    vm.runInContext(view.slice(begin, end), h.ctx);
+    const panel = new h.ctx.knowledgebaseWebController();
+    panel.currentHTMLType = 'book-reading-library';
+    panel.bookReadingContext = { owner: h.owner, studySetId: h.ctx.MNUtil.currentNotebookId, folder: h.ctx.MNUtil.dbFolder };
+    let model, results = [];
+    panel.runJavaScript = script => { model = JSON.parse(script.slice(script.indexOf('window.renderBookLibrary(') + 25, -1)); };
+    h.ctx.KnowledgeBaseUtils = { addErrorLog() {} };
+    const args = { book: book.bookKey, section: section.sectionId };
+    await panel.updateBookReadingPanel('bookreadingpreview', args);
+    assert.match(model.error, /更新.*MNPinner/);
+    assert.equal(h.broadcasts.length, 0);
+    const old = { node: 'old', group: '', label: '/原位置' };
+    const next = { node: 'target', group: 'chosen', label: '/目标/组' };
+    let wrongReceipt = false;
+    h.ctx.mnpinnerPublicApi = {
+      previewBookSection({ requestId, packageId }) {
+        return { ok: true, requestId, packageId, token: 'native-only', digest: 'digest',
+          targets: [old, next], existing: [{ ...old, available: true, complete: true, count: section.pinCount }] };
+      },
+      importBookSection(request) {
+        results.push(request);
+        return { ok: true, status: 'completed', ...request, targetLabel: next.label, verifiedExisting: 0,
+          imported: section.pinCount, requestId: wrongReceipt ? 'stale-request' : request.requestId };
+      }
+    };
+    await panel.updateBookReadingPanel('bookreadingpreview', args);
+    assert(model.preview && !JSON.stringify(model).includes('native-only'));
+    const target = { ...args, request: model.preview.requestId, node: next.node, group: next.group };
+    await panel.updateBookReadingPanel('bookreadingcommit', target);
+    assert.equal(results.length, 0);
+    assert.match(model.error, /另存/);
+    await panel.updateBookReadingPanel('bookreadingcommit', { ...target, copy: '1' });
+    assert.equal(results[0].confirmCopy, true);
+    assert.equal(h.api.loadBookReadingLibrary().books[0].sections[0].delivery.status, 'complete');
+    assert.equal(model.lastTarget.group, 'chosen');
+    assert.equal(h.broadcasts.length, 0);
+    wrongReceipt = true;
+    await panel.updateBookReadingPanel('bookreadingpreview', args);
+    await panel.updateBookReadingPanel('bookreadingcommit', { ...target, request: model.preview.requestId, copy: '1' });
+    assert.match(model.error, /未收到匹配/);
+    assert.equal(h.api.loadBookReadingLibrary().books[0].sections[0].delivery.status, 'unconfirmed');
+    checks++;
+  }
+
+  // 8d. Cross-book concept-stem idempotent reuse (merging bilingual aliases) + external card-source-locators persistence
+  {
+    const hCross = createHarness();
+    const bookAPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'book-a-sample-s42',
+      meta: {
+        mode: 'chapter-prep',
+        bookId: 'fixture_volume_b',
+        bookTitle: '示例教材乙',
+        docMd5: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        section: '§4.2',
+        pinnerDelivery: 'archive-only'
+      },
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [
+        {
+          slotId: '$slot:cls_frostman',
+          parentId: 'ROOT_CLS',
+          classificationSubtype: '命题',
+          title: '“单位圆盘 𝔻 上内函数 I 的 Frostman 移动性质”相关命题'
+        }
+      ],
+      newLeafShells: [
+        {
+          slotId: '$slot:def_spec_cn',
+          role: '定义',
+          parentId: 'OLD_SPEC_CLS',
+          title: '【定义 >> 复单位 Banach 代数的元素的谱】; 谱集; σ(x)',
+          sourceLocator: { itemRef: '定义 4.1.2', printedPage: 8, pdfPage: 11, pageFraction: 0, hasProof: false }
+        },
+        {
+          slotId: '$slot:prop_frostman',
+          role: '命题',
+          parentId: '$slot:cls_frostman',
+          title: '【命题 >> 单位圆盘 𝔻 上内函数 I 的 Frostman 移动性质】除零容量集外 I_a 均为 Blaschke 积; Frostman 定理',
+          sourceLocator: { itemRef: '定理 6.3.1', printedPage: 18, pdfPage: 21, hasProof: false }
+        }
+      ],
+      pinPlan: {
+        packageId: 'pkg-book-a',
+        folderDisplayName: '§4.2 交换 Banach 代数',
+        groups: [{ id: 'g1', name: '核心条目', order: 0 }],
+        items: [
+          { itemId: 'i1', type: 'card', cardRef: '$slot:def_spec_cn', groupId: 'g1' },
+          { itemId: 'i2', type: 'card', cardRef: '$slot:prop_frostman', groupId: 'g1' }
+        ]
+      }
+    };
+    const locator = bookAPlan.newLeafShells[0].sourceLocator;
+    for (const invalid of [-0.01, 1.001, '0.5', true, null, NaN]) {
+      locator.pageFraction = invalid;
+      assert.throws(() => hCross.api.validate(bookAPlan), /invalid-locator-pageFraction|invalid-json-number/);
+    }
+    locator.pageFraction = 0;
+    const prevA = hCross.api.preview(hCross.owner, bookAPlan);
+    const recA = await hCross.api.apply(hCross.owner, bookAPlan, prevA);
+    assert.equal(recA.pinnerDelivery.status, 'archived');
+    assert.equal(hCross.broadcasts.length, 0);
+    const createdDefId = recA.slotMap['$slot:def_spec_cn'];
+    const createdPropId = recA.slotMap['$slot:prop_frostman'];
+    assert.ok(createdDefId && createdPropId);
+
+    // Book B imports WITHOUT re-exporting full index: creates same concepts with English aliases + adds sourceOccurrences on existing card
+    const bookBPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'book-b-sample-ch2',
+      meta: {
+        mode: 'chapter-prep',
+        bookId: 'fixture_volume_c',
+        bookTitle: '示例教材丙',
+        docMd5: 'cccccccccccccccccccccccccccccccc',
+        section: 'Ch.II §6',
+        pinnerDelivery: 'archive-only'
+      },
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [
+        {
+          slotId: '$slot:cls_frostman_b',
+          parentId: 'ROOT_CLS',
+          classificationSubtype: '命题',
+          title: '“单位圆盘 𝔻 上内函数 I 的 Frostman 移动性质”相关命题'
+        }
+      ],
+      newLeafShells: [
+        {
+          slotId: '$slot:def_spec_en',
+          role: '定义',
+          parentId: 'OLD_SPEC_CLS',
+          title: '【定义 >> 复单位 Banach 代数的元素的谱】; 谱集; σ(x); spectrum; spectral set',
+          sourceLocator: { itemRef: 'Ch.I §2', printedPage: 10, pdfPage: 13, hasProof: false }
+        },
+        {
+          slotId: '$slot:prop_frostman_b',
+          role: '命题',
+          parentId: '$slot:cls_frostman_b',
+          title: '【命题 >> 单位圆盘 𝔻 上内函数 I 的 Frostman 移动性质】除零容量集外 I_a 均为 Blaschke 积; Frostman 定理; Frostman Theorem'
+        }
+      ],
+      sourceOccurrences: [
+        {
+          targetRef: '$slot:prop_frostman_b',
+          itemRef: 'Theorem 6.4',
+          printedPage: 27,
+          pdfPage: 30,
+          hasProof: true
+        },
+        {
+          targetRef: 'PREBUILT_DEF',
+          itemRef: 'Ch.I §1',
+          printedPage: 4,
+          pdfPage: 7,
+          hasProof: false
+        }
+      ],
+      pinPlan: {
+        packageId: 'pkg-book-b',
+        folderDisplayName: 'Ch.II §6 Frostman Theorem',
+        groups: [{ id: 'gb1', name: 'Theorem 6.4', order: 0 }],
+        items: [{ itemId: 'ib1', type: 'card', cardRef: '$slot:prop_frostman_b', groupId: 'gb1' }]
+      }
+    };
+    const prevB = hCross.api.preview(hCross.owner, bookBPlan);
+    const recB = await hCross.api.apply(hCross.owner, bookBPlan, prevB);
+    assert.equal(recB.createdIds.length, 0, 'Book B must reuse all concepts created by Book A without duplicating cards');
+    assert.equal(recB.slotMap['$slot:def_spec_en'], createdDefId);
+    assert.equal(recB.slotMap['$slot:prop_frostman_b'], createdPropId);
+    assert.ok(hCross.nodes.get(createdDefId).noteTitle.includes('spectrum'), 'Reused definition card automatically merges new English alias');
+    assert.ok(hCross.nodes.get(createdPropId).noteTitle.includes('Frostman Theorem'), 'Reused proposition card automatically merges new theorem alias');
+
+    const frostmanOccs = hCross.api.getCardSourceOccurrences(createdPropId);
+    assert.equal(frostmanOccs.length, 2, 'Both Book A and Book B occurrences are recorded in external locator index');
+    assert.equal(frostmanOccs[0].bookId, 'fixture_volume_b');
+    assert.equal(frostmanOccs[1].bookId, 'fixture_volume_c');
+    assert.equal(frostmanOccs[1].pdfPage, 30);
+    assert.equal(frostmanOccs[1].hasProof, true);
+
+    const prebuiltOccs = hCross.api.getCardSourceOccurrences('PREBUILT_DEF');
+    assert.equal(prebuiltOccs.length, 1);
+    assert.equal(prebuiltOccs[0].pdfPage, 7);
+    const newDoc = 'a'.repeat(64);
+    async function saveLocator(requestId, documentId, extra) {
+      const plan = { schema: bookAPlan.schema, requestId, meta: { ...bookAPlan.meta, docMd5: documentId },
+        indexSources: ['main'], scopedCleanups: [], newClassifications: [], newLeafShells: [],
+        sourceOccurrences: [{ targetRef: createdDefId, itemRef: locator.itemRef, pdfPage: 11, printedPage: 8, ...extra }] };
+      await hCross.api.apply(hCross.owner, plan, hCross.api.preview(hCross.owner, plan));
+      return hCross.api.getCardSourceOccurrences(createdDefId).filter(o => o.bookId === bookAPlan.meta.bookId);
+    }
+    assert.equal(hCross.api.getCardSourceOccurrences(createdDefId)[0].pageFraction, 0);
+    let stored = await saveLocator('new-book-id', newDoc, { pageFraction: 1 });
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].docMd5, newDoc);
+    assert.equal(stored[0].pageFraction, 1);
+    stored = await saveLocator('same-location', newDoc, {});
+    assert.equal(stored[0].pageFraction, 1);
+    stored = await saveLocator('older-location', bookAPlan.meta.docMd5, { pageFraction: 0.2 });
+    assert.equal(stored[0].docMd5, newDoc);
+    assert.equal(stored[0].pageFraction, 1);
+    stored = await saveLocator('other-edition', 'b'.repeat(64), { pageFraction: 0.2 });
+    assert.equal(stored.length, 2);
     checks++;
   }
 

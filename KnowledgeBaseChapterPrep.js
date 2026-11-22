@@ -49,21 +49,42 @@ var KnowledgeBaseChapterPrep = (function () {
   function handlePinnerReply(owner, sender) {
     try {
       const info = sender && sender.userInfo;
-      if (!info || info.action !== 'importPinJSON' || !(owner._mnkbPinnerDeliveries instanceof Map)) return false;
-      const token = text(info.requestId), pending = owner._mnkbPinnerDeliveries.get(token);
-      if (!pending || pending.databaseFolder !== MNUtil.dbFolder || owner.window !== MNUtil.currentWindow) return false;
+      if (!info || info.action !== 'importPinJSON' || !owner || owner.window !== MNUtil.currentWindow) return false;
+      const token = text(info.requestId);
+      const pending = owner._mnkbPinnerDeliveries && owner._mnkbPinnerDeliveries.get(token);
+      if (pending && pending.databaseFolder !== MNUtil.dbFolder) return false;
+      // A queued section can be imported after the knowledge-base panel or plugin reopens.
+      const lib = token.startsWith('book-pin-') ? loadBookReadingLibrary() : null;
+      let section = null;
+      if (lib) {
+        for (const book of lib.books) {
+          section = (book.sections || []).find(sec => sec.delivery && sec.delivery.requestId === token);
+          if (section) break;
+        }
+      }
+      if (!section && !pending) return false;
       const result = typeof info.resultJSON === 'string' ? JSON.parse(info.resultJSON) : info.result;
-      if (!result || (result.requestId && result.requestId !== token) || (result.packageId && result.packageId !== pending.packageId)) return false;
+      const packageId = section ? section.pinExportPayload.packageId : pending.packageId;
+      if (!result || (result.requestId && result.requestId !== token) || (result.packageId && result.packageId !== packageId)) return false;
       if (result.code === 'INACTIVE_WINDOW') return false;
-      const status = result.ok === true && result.status === 'completed' ? 'complete'
+      const status = result.ok === true && result.status === 'received' ? 'received'
+        : result.ok === true && result.status === 'completed' ? 'complete'
         : result.status === 'cancelled' ? 'cancelled' : 'failed';
-      pending.record.pinnerDelivery.status = status;
-      pending.record.pinnerDelivery.targetNodeId = text(result.targetNodeId);
-      pending.record.pinnerDelivery.imported = Number(result.imported) || 0;
-      pending.record.pinnerDelivery.error = text(result.error || result.message || (result.errors && result.errors.join('; ')));
-      Runtime.writeJSON(pending.path, pending.record);
-      owner._mnkbPinnerDeliveries.delete(token);
-      logPrep(status === 'failed' ? 'ERROR' : 'INFO', 'pinner.reply', 'Pinner 导入结果', { requestId: pending.record.requestId, status });
+      const update = { status, targetNodeId: text(result.targetNodeId), imported: Number(result.imported) || 0,
+        targetGroupId: text(result.targetGroupId), targetLabel: text(result.targetLabel),
+        verifiedExisting: Number(result.verifiedExisting) || 0, error: text(result.error || result.message || (result.errors && result.errors.join('; '))) };
+      if (section) {
+        if (['complete', 'failed', 'cancelled'].includes(section.delivery.status)) return false;
+        Object.assign(section.delivery, update);
+        lib.updatedAt = Date.now();
+        Runtime.writeJSON(bookLibraryPath(), lib);
+      }
+      if (pending) {
+        Object.assign(pending.record.pinnerDelivery, update);
+        Runtime.writeJSON(pending.path, pending.record);
+        if (status !== 'received') owner._mnkbPinnerDeliveries.delete(token);
+      }
+      logPrep(status === 'failed' ? 'ERROR' : 'INFO', 'pinner.reply', 'Pinner 导入结果', { requestId: token, status });
       return true;
     } catch (error) { logPrep('ERROR', 'pinner.reply', text(error.message || error)); return false; }
   }
@@ -139,12 +160,31 @@ var KnowledgeBaseChapterPrep = (function () {
       .replace(/&#39;|&apos;/gi, "'")
       .replace(/&amp;/gi, '&');
   }
+  function titleParts(value) {
+    if (/^“.+”相关(?:定义|命题|例子|反例|思想方法|问题)$/.test(value.trim())) return [value];
+    const headEnd = value.trimStart().startsWith('【') ? value.indexOf('】') + 1 : 0;
+    const parts = [];
+    let start = 0;
+    let depth = 0;
+    for (let i = headEnd; i < value.length; i += 1) {
+      const char = value[i];
+      if ('([{（［｛'.includes(char)) depth += 1;
+      else if (depth > 0 && ')]}）］｝'.includes(char)) depth -= 1;
+      else if (depth === 0 && (char === ';' || char === '；')) {
+        parts.push(value.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(value.slice(start));
+    return parts;
+  }
+
   function canonicalTitle(value) {
     const cleaned = cleanTitleText(value);
     if (!cleaned) return '';
     const seen = new Set();
     const parts = [];
-    for (const rawSeg of cleaned.split(/\s*[;；]\s*/)) {
+    for (const rawSeg of titleParts(cleaned)) {
       if (!rawSeg || /^\{\{.*\}\}$/.test(rawSeg.trim())) continue;
       const norm = normalizeSpaces(rawSeg);
       if (!norm || seen.has(norm)) continue;
@@ -152,6 +192,77 @@ var KnowledgeBaseChapterPrep = (function () {
       parts.push(norm);
     }
     return parts.join('; ');
+  }
+  function canonicalConceptStem(value, role) {
+    const canon = canonicalTitle(value);
+    if (!canon) return '';
+    if (role === '归类') return canon;
+    const parts = titleParts(canon).map(normalizeSpaces).filter(Boolean);
+    if (parts.length === 0) return '';
+    const head = parts[0];
+    const bracketCloseIdx = head.indexOf('】');
+    const bodyAfterBracket = bracketCloseIdx >= 0 ? head.slice(bracketCloseIdx + 1).trim() : head.trim();
+    if (!bodyAfterBracket && parts.length >= 2) {
+      return head + '; ' + parts[1];
+    }
+    return head;
+  }
+  function mergeUniqueTitleAliases(existingRawTitle, incomingRawTitle) {
+    const existingCanon = canonicalTitle(existingRawTitle);
+    const incomingCanon = canonicalTitle(incomingRawTitle);
+    if (!existingCanon || !incomingCanon) return normalizeSpaces(existingRawTitle);
+    const baseSegments = titleParts(String(existingRawTitle || '')).map(s => normalizeSpaces(s)).filter(Boolean);
+    const seen = new Set(titleParts(existingCanon).map(normalizeSpaces).filter(Boolean));
+    let changed = false;
+    for (const seg of titleParts(incomingCanon).map(normalizeSpaces).filter(Boolean)) {
+      if (!seen.has(seg)) {
+        seen.add(seg);
+        baseSegments.push(seg);
+        changed = true;
+      }
+    }
+    return changed ? baseSegments.join('; ') : String(existingRawTitle || '');
+  }
+  function validateLocatorFields(loc, allowTargetRef, declaredSlots) {
+    const req = allowTargetRef ? ['targetRef'] : [];
+    const opt = ['bookId', 'bookTitle', 'docMd5', 'chapter', 'section', 'itemRef', 'label', 'page', 'printedPage', 'pdfPage', 'pageFraction', 'printedPages', 'pdfPages', 'hasProof', 'note'];
+    allowKeys(loc, req, opt);
+    if (allowTargetRef) {
+      checkRef(loc.targetRef);
+      if (isSlot(loc.targetRef) && declaredSlots) {
+        need(declaredSlots.has(loc.targetRef), 'chapter-prep-occurrence-slot-missing:' + loc.targetRef);
+      }
+    }
+    if (loc.bookId !== undefined) {
+      checkText(loc.bookId, 120);
+      need(/^[A-Za-z0-9_.-]{1,120}$/.test(loc.bookId), 'chapter-prep-invalid-locator-bookId:' + loc.bookId);
+    }
+    if (loc.bookTitle !== undefined) checkText(loc.bookTitle, 400);
+    if (loc.docMd5 !== undefined && loc.docMd5 !== '') {
+      checkText(loc.docMd5, 128);
+      need(/^[A-Fa-f0-9]{16,128}$/.test(loc.docMd5), 'chapter-prep-invalid-locator-docMd5:' + loc.docMd5);
+    }
+    if (loc.chapter !== undefined) checkText(loc.chapter, 300);
+    if (loc.section !== undefined) checkText(loc.section, 300);
+    if (loc.itemRef !== undefined) checkText(loc.itemRef, 300);
+    if (loc.label !== undefined) checkText(loc.label, 300);
+    if (loc.page !== undefined) {
+      need(Number.isInteger(loc.page) && loc.page >= 1 && loc.page <= 50000, 'chapter-prep-invalid-locator-page');
+    }
+    if (loc.printedPage !== undefined) {
+      need(Number.isInteger(loc.printedPage) && loc.printedPage >= 1 && loc.printedPage <= 50000, 'chapter-prep-invalid-locator-printedPage');
+    }
+    if (loc.pdfPage !== undefined) {
+      need(Number.isInteger(loc.pdfPage) && loc.pdfPage >= 1 && loc.pdfPage <= 50000, 'chapter-prep-invalid-locator-pdfPage');
+    }
+    if (loc.pageFraction !== undefined) {
+      need(Number.isFinite(loc.pageFraction) && loc.pageFraction >= 0 && loc.pageFraction <= 1
+        && (Number.isInteger(loc.pdfPage) || Number.isInteger(loc.page)), 'chapter-prep-invalid-locator-pageFraction');
+    }
+    if (loc.printedPages !== undefined) checkText(loc.printedPages, 80);
+    if (loc.pdfPages !== undefined) checkText(loc.pdfPages, 80);
+    if (loc.hasProof !== undefined) need(typeof loc.hasProof === 'boolean', 'chapter-prep-invalid-locator-hasProof');
+    if (loc.note !== undefined) checkText(loc.note, 500);
   }
   function extractDisplayTitle(wrapped, rawTitle) {
     let candidate = '';
@@ -673,7 +784,7 @@ var KnowledgeBaseChapterPrep = (function () {
   function validate(plan) {
     try {
       Core.canonical(plan);
-      allowKeys(plan, ['schema', 'requestId', 'indexSources', 'scopedCleanups', 'newClassifications', 'newLeafShells'], ['meta', 'pinPlan', 'proofTrees', 'proofUpgrades', 'duplicateMerges']);
+      allowKeys(plan, ['schema', 'requestId', 'indexSources', 'scopedCleanups', 'newClassifications', 'newLeafShells'], ['meta', 'pinPlan', 'proofTrees', 'proofUpgrades', 'duplicateMerges', 'sourceOccurrences']);
       need(plan.schema === 'mnkb.chapter-prep.v1', 'chapter-prep-unsupported-schema');
       checkId(plan.requestId);
       if (plan.meta !== undefined) need(isPlainObject(plan.meta), 'chapter-prep-invalid-meta');
@@ -690,6 +801,9 @@ var KnowledgeBaseChapterPrep = (function () {
       const duplicateMerges = plan.duplicateMerges || [];
       if (plan.duplicateMerges !== undefined) {
         need(Array.isArray(plan.duplicateMerges) && plan.duplicateMerges.length <= 600, 'chapter-prep-duplicate-merges-limit');
+      }
+      if (plan.sourceOccurrences !== undefined) {
+        need(Array.isArray(plan.sourceOccurrences) && plan.sourceOccurrences.length <= 5000, 'chapter-prep-source-occurrences-limit');
       }
 
       const declaredSlots = new Map();
@@ -736,12 +850,28 @@ var KnowledgeBaseChapterPrep = (function () {
             if (link.label !== undefined) checkText(link.label, 300);
           }
         }
-        if (leaf.sourceLocator !== undefined) need(isPlainObject(leaf.sourceLocator), 'chapter-prep-invalid-locator');
+        if (leaf.sourceLocator !== undefined) validateLocatorFields(leaf.sourceLocator, false, null);
         declaredSlots.set(leaf.slotId, { slotId: leaf.slotId, kind: 'leaf', role: leaf.role, parentId: leaf.parentId, title: leaf.title });
       }
 
       // Verify all $slot parent references exist and form a strict DAG (allowing 归类 -> 定义 -> 归类 -> 命题 interleaving)
       topologicalSlots(declaredSlots);
+
+      const reusedSlots = plan.meta && plan.meta.reuseSlotsFrom;
+      if (reusedSlots !== undefined) {
+        need(isPlainObject(reusedSlots), 'chapter-prep-invalid-reuse-slots');
+        const proofTargets = new Set((plan.proofTrees || []).map(tree => tree.targetRef));
+        for (const [slotId, ownerId] of Object.entries(reusedSlots)) {
+          checkId(ownerId);
+          const leaf = plan.newLeafShells.find(spec => spec.slotId === slotId);
+          need(ownerId !== plan.requestId && leaf && !proofTargets.has(slotId) && !(leaf.links || []).length,
+            'chapter-prep-invalid-reuse-slot:' + slotId);
+        }
+      }
+
+      for (const occ of plan.sourceOccurrences || []) {
+        validateLocatorFields(occ, true, declaredSlots);
+      }
 
       for (const leaf of plan.newLeafShells) {
         for (const link of leaf.links || []) {
@@ -894,7 +1024,8 @@ var KnowledgeBaseChapterPrep = (function () {
         need(Array.isArray(plan.pinPlan.items) && plan.pinPlan.items.length > 0 && plan.pinPlan.items.length <= 3500, 'chapter-prep-invalid-pin-items');
         const itemIds = new Set();
         for (const item of plan.pinPlan.items) {
-          allowKeys(item, ['itemId', 'type'], ['cardRef', 'pinTitle', 'groupId', 'folderId', 'text', 'url', 'stripLeadingSequence', 'note']);
+          allowKeys(item, ['itemId', 'type'], ['cardRef', 'pinTitle', 'groupId', 'folderId', 'text', 'url', 'stripLeadingSequence', 'note', 'sourceLocator']);
+          if (item.sourceLocator !== undefined) validateLocatorFields(item.sourceLocator, false, null);
           checkId(item.itemId);
           need(!itemIds.has(item.itemId), 'chapter-prep-duplicate-pin-item:' + item.itemId);
           itemIds.add(item.itemId);
@@ -1028,7 +1159,7 @@ var KnowledgeBaseChapterPrep = (function () {
       }
 
       if (plan.pinPlan === undefined || plan.pinPlan === null) {
-        need(plan.scopedCleanups.length + plan.newClassifications.length + plan.newLeafShells.length + proofTrees.length + proofUpgrades.length + duplicateMerges.length > 0, 'chapter-prep-empty-plan');
+        need(plan.scopedCleanups.length + plan.newClassifications.length + plan.newLeafShells.length + proofTrees.length + proofUpgrades.length + duplicateMerges.length + (plan.sourceOccurrences || []).length > 0, 'chapter-prep-empty-plan');
       }
       return plan;
     } catch (error) {
@@ -1380,11 +1511,315 @@ var KnowledgeBaseChapterPrep = (function () {
     };
   }
 
-  function deliverToPinner(plan, pinExportPayload, owner, record) {
+  function bookLibraryPath() {
+    return Runtime.paths().directory + '/book-reading-library.json';
+  }
+
+  function sourceLocatorsPath() {
+    return Runtime.paths().directory + '/card-source-locators.json';
+  }
+
+  function loadBookReadingLibrary() {
+    try {
+      const p = bookLibraryPath();
+      if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.isfileExists === 'function' && MNUtil.isfileExists(p)) {
+        const raw = Runtime.readJSON(p);
+        if (isPlainObject(raw) && raw.schema === 'mnkb.book-reading-library.v1' && Array.isArray(raw.books)) {
+          return raw;
+        }
+      }
+    } catch (_) {}
+    return { schema: 'mnkb.book-reading-library.v1', updatedAt: 0, books: [] };
+  }
+
+  function saveBookReadingDelivery(bookKey, sectionId, delivery, lastTarget) {
+    const lib = loadBookReadingLibrary();
+    const book = lib.books.find(b => b.bookKey === bookKey);
+    const sec = book && book.sections.find(s => s.sectionId === sectionId);
+    need(sec && sec.pinExportPayload && sec.pinExportPayload.packageId === delivery.packageId, '顺读章节已更新，请重新核对。');
+    if (delivery.status !== 'unconfirmed' && (!sec.delivery || sec.delivery.requestId !== delivery.requestId)) return false;
+    sec.delivery = delivery;
+    sec.lastPushedAt = delivery.sentAt;
+    lib.updatedAt = Date.now();
+    if (lastTarget) lib.lastTarget = { node: lastTarget.node, group: lastTarget.group || '', label: lastTarget.label };
+    Runtime.writeJSON(bookLibraryPath(), lib);
+    return true;
+  }
+
+  function loadCardSourceLocators() {
+    try {
+      const p = sourceLocatorsPath();
+      if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.isfileExists === 'function' && MNUtil.isfileExists(p)) {
+        const raw = Runtime.readJSON(p);
+        if (isPlainObject(raw) && raw.schema === 'mnkb.card-source-locators.v1' && isPlainObject(raw.byCardId)) {
+          return raw;
+        }
+      }
+    } catch (_) {}
+    return { schema: 'mnkb.card-source-locators.v1', updatedAt: 0, byCardId: {} };
+  }
+
+  function getCardSourceOccurrences(noteId) {
+    const cleanId = text(noteId).trim();
+    if (!cleanId) return [];
+    const store = loadCardSourceLocators();
+    const list = store.byCardId && store.byCardId[cleanId];
+    return Array.isArray(list) ? clone(list) : [];
+  }
+
+  function extractBookSectionsFromPinExport(plan, pinExportPayload) {
+    if (!pinExportPayload || !Array.isArray(pinExportPayload.rootNodeIds) || pinExportPayload.rootNodeIds.length === 0) {
+      return [];
+    }
+    const rootFolderId = pinExportPayload.rootNodeIds[0];
+    const fullTree = pinExportPayload.nodeTree || {};
+    const rootNode = fullTree[rootFolderId];
+    if (!rootNode) return [];
+
+    const meta = isPlainObject(plan && plan.meta) ? plan.meta : {};
+    const bookPrefix = text(meta.bookTitle || '').trim();
+    const childFolderIds = Array.isArray(rootNode.childIds) ? rootNode.childIds : [];
+
+    function collectSubtreeFolderIds(startId) {
+      const out = [];
+      const seen = new Set();
+      const queue = [startId];
+      while (queue.length > 0) {
+        const fid = queue.shift();
+        if (!fid || seen.has(fid) || !fullTree[fid]) continue;
+        seen.add(fid);
+        out.push(fid);
+        for (const kid of fullTree[fid].childIds || []) queue.push(kid);
+      }
+      return out;
+    }
+
+    if (childFolderIds.length > 0) {
+      const sections = [];
+      const rootDirectPins = (pinExportPayload.pins || []).filter(p => p && p.sourceNodeId === rootFolderId);
+      if (rootDirectPins.length > 0) {
+        const overviewNode = Object.assign({}, clone(rootNode), { parentId: '__root__', childIds: [], isLeaf: true });
+        sections.push({
+          sectionId: rootFolderId + '__overview',
+          title: rootNode.displayName + ' · 导览',
+          pinCount: rootDirectPins.length,
+          pinExportPayload: {
+            mnpinnerPayloadType: 'pinExport',
+            version: '1.0',
+            exportType: 'batch',
+            importPlacement: 'new',
+            packageId: pinExportPayload.packageId + '__overview',
+            rootNodeIds: [rootFolderId],
+            nodeTree: { [rootFolderId]: overviewNode },
+            pins: clone(rootDirectPins)
+          }
+        });
+      }
+      for (const secFolderId of childFolderIds) {
+        const subIds = collectSubtreeFolderIds(secFolderId);
+        const subSet = new Set(subIds);
+        const subTree = {};
+        for (const fid of subIds) {
+          const copied = clone(fullTree[fid]);
+          if (fid === secFolderId) {
+            copied.parentId = '__root__';
+            if (bookPrefix && !copied.displayName.includes(bookPrefix)) {
+              copied.displayName = bookPrefix + ' · ' + copied.displayName;
+            }
+          }
+          subTree[fid] = copied;
+        }
+        const subPins = clone((pinExportPayload.pins || []).filter(p => p && subSet.has(p.sourceNodeId)));
+        sections.push({
+          sectionId: secFolderId,
+          title: fullTree[secFolderId].displayName,
+          pinCount: subPins.length,
+          pinExportPayload: {
+            mnpinnerPayloadType: 'pinExport',
+            version: '1.0',
+            exportType: 'batch',
+            importPlacement: 'new',
+            packageId: pinExportPayload.packageId + '__' + secFolderId,
+            rootNodeIds: [secFolderId],
+            nodeTree: subTree,
+            pins: subPins
+          }
+        });
+      }
+      return sections.filter(s => s.pinCount > 0);
+    }
+
+    const singlePayload = clone(pinExportPayload);
+    singlePayload.importPlacement = 'new';
+    if (singlePayload.nodeTree && singlePayload.nodeTree[rootFolderId] && bookPrefix) {
+      const disp = singlePayload.nodeTree[rootFolderId].displayName || '';
+      if (disp && !disp.includes(bookPrefix)) {
+        singlePayload.nodeTree[rootFolderId].displayName = bookPrefix + ' · ' + disp;
+      }
+    }
+    return [{
+      sectionId: (plan && plan.pinPlan && plan.pinPlan.packageId) || rootFolderId,
+      title: text(meta.section || (plan && plan.pinPlan && plan.pinPlan.folderDisplayName) || rootNode.displayName).trim(),
+      pinCount: Array.isArray(singlePayload.pins) ? singlePayload.pins.length : 0,
+      pinExportPayload: singlePayload
+    }];
+  }
+
+  function upsertBookReadingLibrary(plan, pinExportPayload) {
+    const sections = extractBookSectionsFromPinExport(plan, pinExportPayload);
+    if (sections.length === 0) return [];
+    const meta = isPlainObject(plan && plan.meta) ? plan.meta : {};
+    const bookKey = text(meta.bookId || meta.bookTitle || (plan && plan.pinPlan && plan.pinPlan.packageId) || plan.requestId).trim();
+    const bookTitle = text(meta.bookTitle || (plan && plan.pinPlan && plan.pinPlan.folderDisplayName) || bookKey).trim();
+    const docMd5 = text(meta.docMd5 || '').trim();
+    const now = Date.now();
+    const lib = loadBookReadingLibrary();
+    let bookEntry = lib.books.find(b => b && b.bookKey === bookKey);
+    if (!bookEntry) {
+      bookEntry = { bookKey, bookTitle, ...(docMd5 ? { docMd5 } : {}), updatedAt: now, sections: [] };
+      lib.books.push(bookEntry);
+    } else {
+      bookEntry.bookTitle = bookTitle || bookEntry.bookTitle;
+      if (docMd5) bookEntry.docMd5 = docMd5;
+      bookEntry.updatedAt = now;
+    }
+    for (const sec of sections) {
+      const idx = bookEntry.sections.findIndex(s => s && s.sectionId === sec.sectionId);
+      const prev = idx >= 0 ? bookEntry.sections[idx] : null;
+      const nextSec = {
+        sectionId: sec.sectionId,
+        title: sec.title,
+        requestId: plan.requestId,
+        pinCount: sec.pinCount,
+        updatedAt: now,
+        lastPushedAt: prev && same(prev.pinExportPayload, sec.pinExportPayload) ? (prev.lastPushedAt || 0) : 0,
+        ...(prev && prev.delivery && same(prev.pinExportPayload, sec.pinExportPayload) ? { delivery: prev.delivery } : {}),
+        pinExportPayload: sec.pinExportPayload
+      };
+      if (idx >= 0) bookEntry.sections[idx] = nextSec;
+      else bookEntry.sections.push(nextSec);
+    }
+    lib.updatedAt = now;
+    Runtime.writeJSON(bookLibraryPath(), lib);
+    return sections;
+  }
+
+  function collectAndSaveSourceOccurrences(plan, slotMap, idMap) {
+    const meta = isPlainObject(plan && plan.meta) ? plan.meta : {};
+    const rawEntries = [];
+    for (const leaf of plan.newLeafShells || []) {
+      if (isPlainObject(leaf.sourceLocator)) {
+        rawEntries.push({ targetRef: leaf.slotId, loc: leaf.sourceLocator });
+      }
+    }
+    if (plan.pinPlan && Array.isArray(plan.pinPlan.items)) {
+      for (const item of plan.pinPlan.items) {
+        if (item.type === 'card' && isPlainObject(item.sourceLocator)) {
+          rawEntries.push({ targetRef: item.cardRef, loc: item.sourceLocator });
+        }
+      }
+    }
+    for (const occ of plan.sourceOccurrences || []) {
+      const rest = Object.assign({}, occ);
+      delete rest.targetRef;
+      rawEntries.push({ targetRef: occ.targetRef, loc: rest });
+    }
+    if (rawEntries.length === 0) return 0;
+
+    const store = loadCardSourceLocators();
+    const now = Date.now();
+    let savedCount = 0;
+    for (const entry of rawEntries) {
+      const cardId = isSlot(entry.targetRef)
+        ? slotMap[entry.targetRef]
+        : ((idMap && idMap[entry.targetRef]) || entry.targetRef);
+      if (!cardId || isSlot(cardId)) continue;
+      const loc = entry.loc || {};
+      const resolvedItemRef = text(loc.itemRef || loc.label).trim();
+      const resolvedPdfPage = Number.isInteger(loc.pdfPage)
+        ? loc.pdfPage
+        : (Number.isInteger(loc.page) ? loc.page : undefined);
+      const normalized = {
+        ...(text(loc.bookId || meta.bookId).trim() ? { bookId: text(loc.bookId || meta.bookId).trim() } : {}),
+        ...(text(loc.bookTitle || meta.bookTitle).trim() ? { bookTitle: text(loc.bookTitle || meta.bookTitle).trim() } : {}),
+        ...(text(loc.docMd5 || meta.docMd5).trim() ? { docMd5: text(loc.docMd5 || meta.docMd5).trim() } : {}),
+        ...(text(loc.chapter || meta.chapter).trim() ? { chapter: text(loc.chapter || meta.chapter).trim() } : {}),
+        ...(text(loc.section || meta.section).trim() ? { section: text(loc.section || meta.section).trim() } : {}),
+        ...(resolvedItemRef ? { itemRef: resolvedItemRef } : {}),
+        ...(Number.isInteger(loc.printedPage) ? { printedPage: loc.printedPage } : {}),
+        ...(resolvedPdfPage !== undefined ? { pdfPage: resolvedPdfPage } : {}),
+        ...(Number.isFinite(loc.pageFraction) ? { pageFraction: loc.pageFraction } : {}),
+        ...(text(loc.printedPages).trim() ? { printedPages: text(loc.printedPages).trim() } : {}),
+        ...(text(loc.pdfPages).trim() ? { pdfPages: text(loc.pdfPages).trim() } : {}),
+        ...(typeof loc.hasProof === 'boolean' ? { hasProof: loc.hasProof } : {}),
+        ...(text(loc.note).trim() ? { note: text(loc.note).trim() } : {}),
+        requestId: plan.requestId,
+        updatedAt: now
+      };
+      if (!normalized.bookId && !normalized.bookTitle && !normalized.docMd5 && !normalized.itemRef && !normalized.pdfPage && !normalized.printedPage) {
+        continue;
+      }
+      if (!Array.isArray(store.byCardId[cardId])) store.byCardId[cardId] = [];
+      const bucket = store.byCardId[cardId];
+      const matches = bucket.filter(old => old &&
+        (old.bookId || old.bookTitle || '') === (normalized.bookId || normalized.bookTitle || '') &&
+        (old.section || '') === (normalized.section || '') && (old.itemRef || '') === (normalized.itemRef || '') &&
+        (old.pdfPage || 0) === (normalized.pdfPage || 0) && (old.printedPage || 0) === (normalized.printedPage || 0));
+      const documentId = value => String(value || '').toLowerCase();
+      const newId = documentId(normalized.docMd5);
+      let same = matches.find(old => documentId(old.docMd5) === newId);
+      if (!same && normalized.bookId && matches.length === 1) {
+        const oldId = documentId(matches[0].docMd5);
+        // Upgrade a page registered under a legacy whole-file MD5 without merging different editions.
+        if (!oldId || !newId || (oldId.length === 32 && newId.length === 64) || (oldId.length === 64 && newId.length === 32)) same = matches[0];
+      }
+      if (same) {
+        const oldId = documentId(same.docMd5);
+        if (oldId.length === 64 && newId.length === 32) continue;
+        const merged = Object.assign({}, same, normalized);
+        if (oldId && newId && oldId !== newId && normalized.pageFraction === undefined) delete merged.pageFraction;
+        bucket[bucket.indexOf(same)] = merged;
+      } else {
+        bucket.push(normalized);
+      }
+      savedCount += 1;
+    }
+    if (savedCount > 0) {
+      store.updatedAt = now;
+      Runtime.writeJSON(sourceLocatorsPath(), store);
+    }
+    return savedCount;
+  }
+
+  function pushArchivedSectionToPinner(owner, bookKey, sectionId, record) {
+    context(owner);
+    const lib = loadBookReadingLibrary();
+    const book = lib.books.find(b => b && b.bookKey === bookKey);
+    need(book, 'chapter-prep-book-not-found:' + String(bookKey));
+    const sec = (book.sections || []).find(s => s && s.sectionId === sectionId);
+    need(sec && isPlainObject(sec.pinExportPayload), 'chapter-prep-section-not-found:' + String(sectionId));
+    const syntheticPlan = {
+      requestId: sec.requestId || 'book-push',
+      pinPlan: {
+        packageId: sec.pinExportPayload.packageId || sec.sectionId
+      }
+    };
+    const delivery = deliverToPinner(syntheticPlan, sec.pinExportPayload, owner, record, { book, sec, lib });
+    return { ok: !!(delivery && delivery.copied && delivery.broadcasted), sectionTitle: sec.title, pinCount: sec.pinCount, delivery };
+  }
+
+  function deliverToPinner(plan, pinExportPayload, owner, record, archive) {
     const jsonText = JSON.stringify(pinExportPayload, null, 2);
     let copied = false, broadcasted = false, copyError = '', broadcastError = '';
     const delivery = { copied: false, broadcasted: false, status: 'not-sent' };
-    const token = 'chapter-pin-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    const token = (archive ? 'book-pin-' : 'chapter-pin-') + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    if (archive) {
+      delivery.requestId = token;
+      delivery.sentAt = Date.now();
+      archive.sec.delivery = delivery;
+      archive.lib.updatedAt = delivery.sentAt;
+      Runtime.writeJSON(bookLibraryPath(), archive.lib);
+    }
     if (owner && record) {
       if (!(owner._mnkbPinnerDeliveries instanceof Map)) owner._mnkbPinnerDeliveries = new Map();
       while (owner._mnkbPinnerDeliveries.size >= 8) owner._mnkbPinnerDeliveries.delete(owner._mnkbPinnerDeliveries.keys().next().value);
@@ -1405,6 +1840,7 @@ var KnowledgeBaseChapterPrep = (function () {
         const placement = pinExportPayload && pinExportPayload.importPlacement === 'new' ? 'new' : 'current';
         let msg = 'mnpinner?action=importPinJSON&source=clipboard&packageId=' + encodeURIComponent(plan.pinPlan.packageId);
         msg += '&placement=' + encodeURIComponent(placement) + '&requestId=' + encodeURIComponent(token) + '&replyNotificationName=MNKBChapterPinnerReply';
+        if (archive) msg += '&reportReceipt=1&library=1&bookTitle=' + encodeURIComponent(archive.book.bookTitle) + '&sectionTitle=' + encodeURIComponent(archive.sec.title);
         if (plan.pinPlan.targetNodeId) msg += '&targetNodeId=' + encodeURIComponent(plan.pinPlan.targetNodeId);
         MNUtil.postNotification('AddonBroadcast', { message: msg });
         broadcasted = true;
@@ -1424,6 +1860,20 @@ var KnowledgeBaseChapterPrep = (function () {
     });
     delivery.copied = copied; delivery.broadcasted = broadcasted;
     if (!broadcasted) { delivery.status = 'not-sent'; if (owner && owner._mnkbPinnerDeliveries) owner._mnkbPinnerDeliveries.delete(token); }
+    if (archive) {
+      // A synchronous reply may have advanced the persisted state before postNotification returned.
+      const lib = loadBookReadingLibrary();
+      const book = lib.books.find(entry => entry.bookKey === archive.book.bookKey);
+      const sec = book && book.sections.find(entry => entry.sectionId === archive.sec.sectionId);
+      if (sec && sec.delivery && sec.delivery.requestId === token) {
+        if (['received', 'complete', 'cancelled', 'failed'].includes(sec.delivery.status)) Object.assign(delivery, sec.delivery, { copied, broadcasted });
+        if (!broadcasted) delivery.error = copyError || broadcastError || (copied ? '未发送通知，可在 MNPinner 中粘贴导入' : '无法复制顺读清单');
+        sec.delivery = delivery;
+        if (broadcasted) sec.lastPushedAt = delivery.sentAt;
+        lib.updatedAt = Date.now();
+        Runtime.writeJSON(bookLibraryPath(), lib);
+      }
+    }
     return delivery;
   }
 
@@ -1454,18 +1904,10 @@ var KnowledgeBaseChapterPrep = (function () {
         searchMutationInFlight: !!owner._searchMutationInFlight
       });
     }
-    const db = typeof Database !== 'undefined' && Database && typeof Database.sharedInstance === 'function' ? Database.sharedInstance() : null;
     const proofTrees = plan.proofTrees || [];
     const proofUpgrades = plan.proofUpgrades || [];
     const duplicateMerges = plan.duplicateMerges || [];
-    if (plan.newClassifications.length > 0 || plan.newLeafShells.length > 0 || proofTrees.length > 0) {
-      if (!db || typeof db.createNoteWithTitleTopicid !== 'function') {
-        prepFail('chapter-prep-native-create-unavailable', 'preview', '当前宿主不支持原生空白建卡接口 createNoteWithTitleTopicid', {
-          requestId: plan.requestId,
-          hasDb: !!db
-        });
-      }
-    }
+    shellCreationContext(plan, binding.studySetId, 'preview');
 
     const cache = new Map();
     const idMap = Object.create(null);
@@ -1548,6 +1990,9 @@ var KnowledgeBaseChapterPrep = (function () {
       for (const item of plan.pinPlan.items) {
         if (item.type === 'card' && !isSlot(item.cardRef)) resolveExisting(item.cardRef, 'pinPlan.item:' + item.itemId, true);
       }
+    }
+    for (const occ of plan.sourceOccurrences || []) {
+      if (!isSlot(occ.targetRef)) resolveExisting(occ.targetRef, 'sourceOccurrence:' + occ.targetRef, true);
     }
     const resolvedProofTreeTargets = new Map();
     for (const tree of proofTrees) {
@@ -2032,7 +2477,29 @@ var KnowledgeBaseChapterPrep = (function () {
       });
     }
 
-    const templateRoles = new Set(buildSlotSpecs(plan).map(spec => spec.role));
+    const slotSpecs = buildSlotSpecs(plan);
+    const reuseMatches = {};
+    if (plan.meta && plan.meta.reuseSlotsFrom) {
+      const byId = new Map(slotSpecs.map(spec => [spec.slotId, spec]));
+      const matched = new Map();
+      function findLiveSlot(slotId) {
+        if (matched.has(slotId)) return matched.get(slotId);
+        const spec = byId.get(slotId);
+        const parent = isSlot(spec.parentId)
+          ? findLiveSlot(spec.parentId)
+          : resolveExisting(spec.parentId, 'reuseSlot.parent:' + slotId, false).resolution.wrapped;
+        const id = parent && findReusableChild(parent, spec.title, spec.role, binding.studySetId);
+        const card = id && resolveExisting(id, 'reuseSlot:' + slotId, false).resolution.wrapped;
+        matched.set(slotId, card);
+        return card;
+      }
+      for (const [slotId, ownerId] of Object.entries(plan.meta.reuseSlotsFrom)) {
+        const card = findLiveSlot(slotId);
+        if (!card) prepFail('chapter-prep-shared-card-missing:' + slotId, 'preview', '本批沿用的卡片尚未找到，请先导入它所属的预备包', {slotId, ownerId});
+        reuseMatches[slotId] = text(card.noteId);
+      }
+    }
+    const templateRoles = new Set(slotSpecs.map(spec => spec.role));
     for (const dm of effectiveDuplicateMerges) {
       if (dm.applyMerge && dm.targetRole && T && T.types && T.types[dm.targetRole]) {
         templateRoles.add(dm.targetRole);
@@ -2131,6 +2598,7 @@ var KnowledgeBaseChapterPrep = (function () {
       epoch: epoch(owner),
       before,
       idMap,
+      ...(Object.keys(reuseMatches).length ? { reuseMatches } : {}),
       ghostParentBefore,
       ...(missingOptionalIds.length > 0 ? { missingOptionalIds } : {}),
       ...(Object.keys(proofUpgradeBefore).length > 0 ? { proofUpgradeBefore } : {}),
@@ -2146,7 +2614,7 @@ var KnowledgeBaseChapterPrep = (function () {
   function describe(prepared) {
     if (prepared.replayed) {
       return prepared.receipt && prepared.receipt.pinExportPayload
-        ? '该章节预备计划已完成，再次确认将直接重发已回填的 MNPinner 阅读流（不会重复建卡）。'
+        ? '该章节预备计划已完成，再次确认可更新书目库归档，再到书目顺读库选择章节和位置（不会重复建卡）。'
         : '该局部整理与归类计划已完成，本次不会重复修改卡片。';
     }
     const s = prepared.stats;
@@ -2172,7 +2640,7 @@ var KnowledgeBaseChapterPrep = (function () {
       `1. 新建归类分支：${s.newClassificationCount} 个（同名自动幂等复用）`,
       `2. 新建空壳卡片：${s.newLeafShellCount} 张（预设标准颜色、字段头与所属关系，正文留空待阅读 Merge）`,
       `3. 局部卡片整理：${s.cleanupCount} 项（补齐记号或就近归位历史粗卡）`,
-      `4. 回填阅读流 Pin：${s.pinCount} 条（自动复制剪贴板并推送 MNPinner 预览导入）`,
+      `4. 顺读清单归档：${s.pinCount} 条（默认静默归档至书目顺读库，可在书目顺读库中选择章节和导入位置）`,
       ...proofExtra,
       `已按卡片 Group ID 核验 ${s.existingChecked} 张既有卡片${groupNoteSuffix}；整批支持原生撤销。`
     ].join('\n');
@@ -2181,6 +2649,7 @@ var KnowledgeBaseChapterPrep = (function () {
   function findReusableChild(parentNote, targetTitle, expectedRole, studySetId) {
     const normalizedTarget = normalizeSpaces(targetTitle);
     const canonicalTarget = canonicalTitle(targetTitle);
+    const targetStem = canonicalConceptStem(targetTitle, expectedRole);
     const children = Array.from((parentNote && parentNote.childNotes) || []);
     for (const rawChild of children) {
       const child = MNNote.new(rawChild, false);
@@ -2194,8 +2663,12 @@ var KnowledgeBaseChapterPrep = (function () {
       if ((groupId && groupId !== childId) || (realGroupId && realGroupId !== childId)) continue;
       const rawChildTitle = text(child.noteTitle || child.title);
       const childNorm = normalizeSpaces(rawChildTitle);
-      const childCanon = canonicalTitle(extractDisplayTitle(child, rawChildTitle));
-      if (childNorm !== normalizedTarget && (!canonicalTarget || childCanon !== canonicalTarget)) continue;
+      const childDisp = extractDisplayTitle(child, rawChildTitle);
+      const childCanon = canonicalTitle(childDisp);
+      const childStem = canonicalConceptStem(childDisp, expectedRole);
+      const matchedExactOrCanon = childNorm === normalizedTarget || (!!canonicalTarget && childCanon === canonicalTarget);
+      const matchedConceptStem = expectedRole !== '归类' && !!targetStem && childStem === targetStem;
+      if (!matchedExactOrCanon && !matchedConceptStem) continue;
       if (T && typeof T.getNoteType === 'function') {
         const childRole = T.getNoteType(child, true, false);
         if (childRole && childRole !== expectedRole) continue;
@@ -2217,7 +2690,7 @@ var KnowledgeBaseChapterPrep = (function () {
     return { role, field };
   }
 
-  function prepareShellParent(parentNote, childRole) {
+  function prepareShellParent(parentNote, childRole, resolveConversion) {
     const repair = shellParentRepair(parentNote, childRole);
     if (!repair) return false;
     const { role, field } = repair;
@@ -2230,6 +2703,7 @@ var KnowledgeBaseChapterPrep = (function () {
       && T.parseNoteTitle(parent).type === role;
     const noteId = text(parentNote.noteId), parentId = text(parent && parent.noteId);
     const hadFields = T.hasHtmlCommentSafe(parentNote);
+    let expectedId = noteId;
     if (hadFields) T.ensureLegacyCardTemplate(parentNote, role, { preserveLinks: true });
     if (matches) {
       const maker = Object.create(T);
@@ -2238,7 +2712,11 @@ var KnowledgeBaseChapterPrep = (function () {
         noteType: role, undoGrouping: false, requireSynchronous: true, deferFinalIndexSync: true, silent: true,
         preserveExistingFieldContent: hadFields
       });
-      need(made && typeof made.then !== 'function' && text(made.noteId) === noteId, 'chapter-prep-parent-card-identity-changed:' + noteId);
+      need(made && typeof made.then !== 'function' && made.noteId, 'chapter-prep-parent-card-identity-changed:' + noteId);
+      if (text(made.noteId) !== noteId) {
+        parentNote = resolveConversion(noteId, made, parentId);
+        expectedId = text(made.noteId);
+      }
     } else {
       // Same native merge/content-placement path as Toolbar's in-place make.
       // Do not renew/convert the note or run parent/backlink finalization.
@@ -2258,16 +2736,34 @@ var KnowledgeBaseChapterPrep = (function () {
         if (parentNote.note) cache.delete(parentNote.note);
       }
     }
-    need(text(parentNote.noteId) === noteId && text(parentNote.parentNote && parentNote.parentNote.noteId) === parentId,
+    need(text(parentNote.noteId) === expectedId && text(parentNote.parentNote && parentNote.parentNote.noteId) === parentId,
       'chapter-prep-parent-location-changed:' + noteId);
     need(T.findFieldObjectByNormalizedName(parentNote, field), 'chapter-prep-parent-field-missing:' + noteId + ':' + field);
     return true;
   }
 
-  function createEmptyShell(studySetId, parentNote, role, title) {
+  function shellCreationContext(plan, studySetId, stage) {
+    if (!plan.newClassifications.length && !plan.newLeafShells.length && !(plan.proofTrees || []).length) return null;
+    const db = typeof Database !== 'undefined' && Database && typeof Database.sharedInstance === 'function' && Database.sharedInstance();
+    const notebook = db && typeof db.getNotebookById === 'function' && db.getNotebookById(studySetId);
+    const document = notebook && notebook.mainDocMd5 && typeof MNUtil.getDocById === 'function' && MNUtil.getDocById(notebook.mainDocMd5);
+    if (!document || typeof Note === 'undefined' || !Note || typeof Note.createWithTitleNotebookDocument !== 'function') {
+      prepFail('chapter-prep-native-create-unavailable', stage, '无法创建没有页码的空白卡。请确认学习集已打开并已添加 PDF。', {
+        requestId: plan.requestId, studySetId
+      });
+    }
+    return { notebook, document };
+  }
+
+  function createUnanchoredNote(title, context) {
+    // Topic-only creation sets page zero. The document-aware constructor leaves both pages unset.
+    return Note.createWithTitleNotebookDocument(title, context.notebook, context.document);
+  }
+
+  function createEmptyShell(createContext, parentNote, role, title) {
     const spec = T.types[role];
     need(spec && Number.isInteger(spec.colorIndex) && Array.isArray(spec.fields), 'chapter-prep-missing-role-spec:' + role);
-    const raw = Database.sharedInstance().createNoteWithTitleTopicid(title, studySetId);
+    const raw = createUnanchoredNote(title, createContext);
     const noteId = checkId(String(raw && raw.noteId || '').trim());
     const wrapped = MNNote.new(MNUtil.getNoteById(noteId, false) || raw, false);
     need(wrapped, 'chapter-prep-created-note-missing:' + noteId);
@@ -2328,16 +2824,20 @@ var KnowledgeBaseChapterPrep = (function () {
     return { skipped: false };
   }
 
-  async function apply(owner, input, prepared) {
+  async function apply(owner, input, prepared, applyOptions) {
     const plan = validate(input), old = previous(owner, plan);
     const hasPinPlan = !!(plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    const requestedDelivery = (applyOptions && text(applyOptions.deliveryMode).trim())
+      || (isPlainObject(plan.meta) && text(plan.meta.pinnerDelivery).trim())
+      || 'immediate';
     if (old) {
       if (!hasPinPlan) {
         logPrep('INFO', 'apply.replayed', '命中已完成局部整理回执，跳过重复执行', { requestId: plan.requestId });
         return { ...clone(old), replayed: true };
       }
-      logPrep('INFO', 'apply.replayed', '重放已完成回执并重新推送 MNPinner 阅读流', {
-        requestId: plan.requestId
+      logPrep('INFO', 'apply.replayed', '重放已完成回执并处理顺读流归档或推送', {
+        requestId: plan.requestId,
+        deliveryMode: requestedDelivery
       });
       let replayPayload = old.pinExportPayload;
       if (isPlainObject(old.slotMap)) {
@@ -2357,10 +2857,22 @@ var KnowledgeBaseChapterPrep = (function () {
           }
           replayPayload = buildPinExportPayload(plan, liveSlotMap, liveExisting, liveIdMap);
           Runtime.writeJSON(basePath(plan) + '.pinner.json', replayPayload);
+          collectAndSaveSourceOccurrences(plan, liveSlotMap, liveIdMap);
         } catch (_) {}
       }
+      const archivedSections = replayPayload ? upsertBookReadingLibrary(plan, replayPayload) : [];
       let pinnerDelivery = old.pinnerDelivery || null;
-      if (replayPayload) {
+      if (replayPayload && requestedDelivery === 'archive-only') {
+        pinnerDelivery = { copied: false, broadcasted: false, status: 'archived', sectionCount: archivedSections.length };
+        old.pinnerDelivery = pinnerDelivery;
+        Runtime.writeJSON(basePath(plan) + '.json', old);
+      } else if (replayPayload && requestedDelivery === 'push-first-section' && archivedSections.length > 0) {
+        await MNUtil.delay(0.12);
+        const firstSec = archivedSections[0];
+        const firstPlan = { ...plan, pinPlan: { ...plan.pinPlan, packageId: firstSec.pinExportPayload.packageId || plan.pinPlan.packageId } };
+        pinnerDelivery = deliverToPinner(firstPlan, firstSec.pinExportPayload, owner, old);
+        Runtime.writeJSON(basePath(plan) + '.json', old);
+      } else if (replayPayload) {
         await MNUtil.delay(0.12);
         // A completed request keeps its acknowledged destination on replay.
         // Otherwise reopening Pinner or navigating between retries can duplicate
@@ -2427,6 +2939,7 @@ var KnowledgeBaseChapterPrep = (function () {
       }
     }
 
+    const createContext = shellCreationContext(plan, prepared.context.studySetId, 'apply');
     const path = basePath(plan);
     const record = {
       schema: 'mnkb.chapter-prep-receipt.v1',
@@ -2478,7 +2991,7 @@ var KnowledgeBaseChapterPrep = (function () {
       const resolveRef = (ref) => {
         const resolved = isSlot(ref)
           ? slotMap[ref]
-          : ((prepared.idMap && prepared.idMap[ref]) || ref);
+          : (record.idMap[ref] || ref);
         need(resolved && !isSlot(resolved), 'chapter-prep-unresolved-ref:' + String(ref));
         return resolved;
       };
@@ -2491,7 +3004,7 @@ var KnowledgeBaseChapterPrep = (function () {
         return w;
       };
       const effectiveCleanups = Array.isArray(prepared.effectiveCleanups)
-        ? prepared.effectiveCleanups
+        ? clone(prepared.effectiveCleanups)
         : plan.scopedCleanups.map(op => ({
             requestedId: op.noteId,
             cardId: resolveRef(op.noteId),
@@ -2504,7 +3017,7 @@ var KnowledgeBaseChapterPrep = (function () {
             detachGhostSource: false
           }));
       const effectiveDuplicateMerges = Array.isArray(prepared.effectiveDuplicateMerges)
-        ? prepared.effectiveDuplicateMerges
+        ? clone(prepared.effectiveDuplicateMerges)
         : (plan.duplicateMerges || []).map(dm => ({
             requestedSourceId: dm.sourceId,
             sourceCardId: resolveRef(dm.sourceId),
@@ -2519,6 +3032,7 @@ var KnowledgeBaseChapterPrep = (function () {
       need(prepared.epoch === epoch(owner), 'chapter-prep-scene-changed');
       need(same(captureSubset(owner, Object.keys(prepared.before)), prepared.before), 'chapter-prep-state-changed-after-preview');
       const cleanedSet = new Set();
+      const convertedParents = new Map();
       const allSlotSpecs = buildSlotSpecs(plan);
       const allProofTrees = plan.proofTrees || [];
       function countStepNodesTotal(trees) {
@@ -2551,6 +3065,10 @@ var KnowledgeBaseChapterPrep = (function () {
             chunkFn();
             chunkFinished = true;
           } catch (error) {
+            // A failed chunk can already contain native writes. Keep their IDs for Undo verification.
+            record.createdIds = createdIds.slice();
+            record.createdProofNodeIds = createdProofNodeIds.slice();
+            record.slotMap = Object.assign({}, slotMap);
             chunkFailure = error;
           }
         }, prepared.context.studySetId);
@@ -2639,15 +3157,51 @@ var KnowledgeBaseChapterPrep = (function () {
           }
       }
 
+      function followParentConversion(oldId, made, parentId) {
+        const host = resolveCardIdentity(owner, oldId, 'prepareConvertedParent');
+        const newId = text(made.noteId);
+        need(host.wasGroupResolved && host.resolvedId === newId
+          && text(host.wrapped.parentNote && host.wrapped.parentNote.noteId) === parentId
+          && T.hasConvertedExcerptSource(host.wrapped, oldId),
+          'chapter-prep-parent-conversion-unverified:' + oldId);
+        for (const table of [record.idMap, slotMap]) {
+          for (const key of Object.keys(table)) if (table[key] === oldId) table[key] = newId;
+        }
+        record.idMap[oldId] = newId;
+        convertedParents.set(oldId, newId);
+        for (const op of effectiveCleanups) if (op.cardId === oldId) op.cardId = newId;
+        for (const merge of effectiveDuplicateMerges) {
+          if (merge.sourceCardId === oldId) merge.sourceCardId = newId;
+          if (merge.targetCardId === oldId) merge.targetCardId = newId;
+          if (merge.incomingCallerIds) merge.incomingCallerIds = merge.incomingCallerIds.map(id => id === oldId ? newId : id);
+        }
+        cleanedSet.delete(oldId);
+        cleanedSet.add(newId);
+        return host.wrapped;
+      }
+
       function runSlotSlice(slotSlice) {
           // 2. Create or idempotently reuse $slot nodes in topological parent-before-child order
           for (const spec of slotSlice) {
             activeStep = 'slot:' + spec.slotId;
-            const parentNote = getWrapped(resolveRef(spec.parentId));
+            let parentNote = getWrapped(resolveRef(spec.parentId));
             const existingId = findReusableChild(parentNote, spec.title, spec.role, prepared.context.studySetId);
+            const expectedReuse = (prepared.reuseMatches || {})[spec.slotId];
+            if (expectedReuse) need(existingId === resolveRef(expectedReuse), 'chapter-prep-shared-card-changed:' + spec.slotId);
             if (existingId) {
               slotMap[spec.slotId] = existingId;
               reusedSlots.push(spec.slotId);
+              if (spec.role !== '归类' && !expectedReuse) {
+                const rawExisting = MNUtil.getNoteById(existingId, false);
+                if (rawExisting) {
+                  const prevRawTitle = text(rawExisting.noteTitle);
+                  const mergedTitle = mergeUniqueTitleAliases(prevRawTitle, spec.title);
+                  if (mergedTitle && mergedTitle !== prevRawTitle) {
+                    rawExisting.noteTitle = mergedTitle;
+                    cleanedSet.add(existingId);
+                  }
+                }
+              }
               if (spec.role === '归类' && T && typeof T.linkParentNote === 'function'
                   && typeof T.findFieldObjectByNormalizedName === 'function'
                   && typeof T.extractNoteLinkUrlsFromField === 'function') {
@@ -2660,9 +3214,12 @@ var KnowledgeBaseChapterPrep = (function () {
               }
             } else {
               activeStep = 'prepareParent:' + parentNote.noteId;
-              if (prepareShellParent(parentNote, spec.role)) cleanedSet.add(parentNote.noteId);
+              if (prepareShellParent(parentNote, spec.role, followParentConversion)) {
+                parentNote = getWrapped(resolveRef(spec.parentId));
+                cleanedSet.add(parentNote.noteId);
+              }
               activeStep = 'slot:' + spec.slotId;
-              const newId = createEmptyShell(prepared.context.studySetId, parentNote, spec.role, spec.title);
+              const newId = createEmptyShell(createContext, parentNote, spec.role, spec.title);
               slotMap[spec.slotId] = newId;
               createdIds.push(newId);
             }
@@ -2704,12 +3261,13 @@ var KnowledgeBaseChapterPrep = (function () {
               || extractExplicitLeafRole(text(sourceWrapped.noteTitle || sourceWrapped.title))
               || '';
             if (currentParentId !== targetParentId) {
-              const targetWrapped = getWrapped(targetParentId);
+              let targetWrapped = getWrapped(targetParentId);
               if (sourceRole && oldParentWrapped && T.getNoteType(oldParentWrapped, true, false) === '归类' && typeof T.cleanupClassificationContainLink === 'function') {
                 T.cleanupClassificationContainLink(oldParentWrapped, sourceWrapped);
                 cleanedSet.add(String(oldParentWrapped.noteId));
               }
-              if (sourceRole && prepareShellParent(targetWrapped, sourceRole)) {
+              if (sourceRole && prepareShellParent(targetWrapped, sourceRole, followParentConversion)) {
+                targetWrapped = getWrapped(resolveRef(c.targetParentRef));
                 cleanedSet.add(String(targetWrapped.noteId));
               }
               targetWrapped.addChild(sourceWrapped);
@@ -3072,7 +3630,7 @@ var KnowledgeBaseChapterPrep = (function () {
       function createProofStepSubtree(parentWrapped, steps) {
         for (const step of steps) {
           const stepTitle = typeof step.title === 'string' ? step.title.trim() : '';
-          const rawStep = Database.sharedInstance().createNoteWithTitleTopicid(stepTitle, prepared.context.studySetId);
+          const rawStep = createUnanchoredNote(stepTitle, createContext);
           const stepId = checkId(String(rawStep && rawStep.noteId || '').trim());
           const stepWrapped = getWrapped(stepId);
           stepWrapped.note.colorIndex = PROOF_STEP_COLOR_INDEX;
@@ -3137,7 +3695,7 @@ var KnowledgeBaseChapterPrep = (function () {
             }
             const mode = tree.mode === undefined ? 'full' : tree.mode;
             if (mode === 'outline' && Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0) {
-              const rawReq = Database.sharedInstance().createNoteWithTitleTopicid('“所需知识”相关命题', prepared.context.studySetId);
+              const rawReq = createUnanchoredNote('“所需知识”相关命题', createContext);
               const reqId = checkId(String(rawReq && rawReq.noteId || '').trim());
               const reqWrapped = getWrapped(reqId);
               const clsColor = (T && T.types && T.types['归类'] && Number.isInteger(T.types['归类'].colorIndex))
@@ -3213,12 +3771,19 @@ var KnowledgeBaseChapterPrep = (function () {
       }
 
       let pinExportPayload = null;
+      let archivedSections = [];
       if (hasPinPlan) {
         activeStep = 'buildPinExport';
-        pinExportPayload = buildPinExportPayload(plan, slotMap, prepared.before, prepared.idMap, effectiveCleanups);
+        pinExportPayload = buildPinExportPayload(plan, slotMap, prepared.before, record.idMap, effectiveCleanups);
         record.pinExportPayload = pinExportPayload;
         Runtime.writeJSON(path + '.pinner.json', pinExportPayload);
+        archivedSections = upsertBookReadingLibrary(plan, pinExportPayload);
+        if (archivedSections.length > 0) {
+          record.archivedSectionIds = archivedSections.map(s => s.sectionId);
+        }
       }
+      const savedLocatorCount = collectAndSaveSourceOccurrences(plan, slotMap, record.idMap);
+      if (savedLocatorCount > 0) record.savedLocatorCount = savedLocatorCount;
       record.slotMap = Object.assign({}, slotMap);
       record.reusedSlots = reusedSlots;
       record.createdIds = createdIds;
@@ -3297,27 +3862,31 @@ var KnowledgeBaseChapterPrep = (function () {
       const indexCandidateIds = new Set([...cleanedIds, ...movedTreeSet, ...survivingCleanupIds]);
       for (const id of indexCandidateIds) {
         if (createdSet.has(id) || removedSet.has(id)) continue;
-        const prior = membership ? (membership.get(id) || []) : [];
+        const prior = new Set(membership ? membership.get(id) || [] : []);
+        for (const [sourceId, hostId] of convertedParents) {
+          if (hostId === id && membership) for (const source of membership.get(sourceId) || []) prior.add(source);
+        }
+        const priorSources = Array.from(prior);
         let targetSourcesForId;
         if (movedTreeSet.has(id) && plan.indexSources.includes('main')) {
-          targetSourcesForId = ['main', ...prior.filter(s => s !== 'main' && plan.indexSources.includes(s))];
-          if (prior.includes('intermediate') && !plan.indexSources.includes('intermediate')) {
+          targetSourcesForId = ['main', ...priorSources.filter(s => s !== 'main' && plan.indexSources.includes(s))];
+          if (prior.has('intermediate') && !plan.indexSources.includes('intermediate')) {
             retireIntermediateIds.push(id);
           }
-          if (prior.includes('history-card') && !plan.indexSources.includes('history-card')) {
+          if (prior.has('history-card') && !plan.indexSources.includes('history-card')) {
             retireHistoryCardIds.push(id);
           }
         } else {
           targetSourcesForId = membership
-            ? prior.filter(s => plan.indexSources.includes(s))
+            ? priorSources.filter(s => plan.indexSources.includes(s))
             : plan.indexSources;
           if (plan.indexSources.includes('main') && !targetSourcesForId.includes('main')) {
             targetSourcesForId = ['main', ...targetSourcesForId];
           }
-          if (plan.indexSources.includes('main') && prior.includes('intermediate') && !plan.indexSources.includes('intermediate')) {
+          if (plan.indexSources.includes('main') && prior.has('intermediate') && !plan.indexSources.includes('intermediate')) {
             retireIntermediateIds.push(id);
           }
-          if (plan.indexSources.includes('main') && prior.includes('history-card') && !plan.indexSources.includes('history-card')) {
+          if (plan.indexSources.includes('main') && prior.has('history-card') && !plan.indexSources.includes('history-card')) {
             retireHistoryCardIds.push(id);
           }
         }
@@ -3365,6 +3934,12 @@ var KnowledgeBaseChapterPrep = (function () {
             continue;
           }
           need(res && res.success === true, 'chapter-prep-index-refresh-failed:' + job.id + (res && res.error ? ':' + res.error : ''));
+          for (const [sourceId, hostId] of convertedParents) {
+            if (hostId !== job.id) continue;
+            context(owner, prepared.context);
+            const removed = await owner.removeSearchCardIndex(sourceId, { indexSource: job.source, showHUD: false, reason: 'organization.chapterPrep.convertedParent' });
+            need(removed && removed.success, 'chapter-prep-converted-index-retire-failed:' + sourceId);
+          }
           record.index.completed.push(job);
           persist();
         }
@@ -3417,10 +3992,31 @@ var KnowledgeBaseChapterPrep = (function () {
       }
 
       if (hasPinPlan) {
-        activeStep = 'deliverToPinner';
-        await progress.stage('阶段 4/4：发送至 Pinner，等待导入确认', 90);
-        context(owner, prepared.context);
-        record.pinnerDelivery = deliverToPinner(plan, pinExportPayload, owner, record);
+        if (requestedDelivery === 'archive-only') {
+          record.pinnerDelivery = {
+            copied: false,
+            broadcasted: false,
+            status: 'archived',
+            sectionCount: archivedSections.length
+          };
+          logPrep('INFO', 'apply.archivedOnly', '已将顺读清单静默归档至本地书目库（未覆盖剪贴板、未自动推送 MNPinner）', {
+            requestId: plan.requestId,
+            sectionCount: archivedSections.length
+          });
+        } else if (requestedDelivery === 'push-first-section' && archivedSections.length > 0) {
+          activeStep = 'deliverToPinner';
+          await progress.stage('阶段 4/4：已归档全书顺读库，正在推送首节至 Pinner', 90);
+          context(owner, prepared.context);
+          const firstSec = archivedSections[0];
+          const meta = plan.meta || {};
+          const bookKey = text(meta.bookId || meta.bookTitle || plan.pinPlan.packageId || plan.requestId).trim();
+          record.pinnerDelivery = pushArchivedSectionToPinner(owner, bookKey, firstSec.sectionId, record).delivery;
+        } else {
+          activeStep = 'deliverToPinner';
+          await progress.stage('阶段 4/4：发送至 Pinner，等待导入确认', 90);
+          context(owner, prepared.context);
+          record.pinnerDelivery = deliverToPinner(plan, pinExportPayload, owner, record);
+        }
       }
       persist();
       logPrep('INFO', 'apply.complete', hasPinPlan ? '章节预备计划全部完成' : '局部整理与归类计划全部完成', {
@@ -3459,6 +4055,6 @@ var KnowledgeBaseChapterPrep = (function () {
     }
   }
 
-  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload };
+  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload, canonicalConceptStem, extractBookSectionsFromPinExport, loadBookReadingLibrary, saveBookReadingDelivery, pushArchivedSectionToPinner, loadCardSourceLocators, getCardSourceOccurrences };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseChapterPrep;

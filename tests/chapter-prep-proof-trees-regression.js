@@ -240,16 +240,23 @@ function createHarness() {
     },
     Database: {
       sharedInstance: () => ({
-        createNoteWithTitleTopicid(title, topicId) {
-          const id = 'NEW_UUID_' + (nextSeq++);
-          const created = makeNode(id, title, 0, false);
-          created.notebookId = topicId;
-          calls.push(['create', id, title]);
-          return created;
-        }
+        getNotebookById: topicId => ({ topicId, mainDocMd5: 'test-main-document' })
       })
     },
+    Note: {
+      createWithTitleNotebookDocument(title, notebook, doc) {
+        assert.equal(doc.docMd5, notebook.mainDocMd5);
+        const id = 'NEW_UUID_' + (nextSeq++);
+        const created = makeNode(id, title, 0, false);
+        created.notebookId = notebook.topicId;
+        created.startPage = null;
+        created.endPage = null;
+        calls.push(['create', id, title]);
+        return created;
+      }
+    },
     MNUtil: {
+      getDocById: docMd5 => ({ docMd5 }),
       currentWindow: window,
       currentNotebookId: 'SYNTH_STUDY_SET',
       dbFolder: '/db',
@@ -283,7 +290,7 @@ function createHarness() {
   });
   vm.runInContext(prepSource, ctx);
   vm.runInContext(atomsSource, ctx);
-  return { ctx, owner, nodes, calls, appBacklinks, indexedJobs };
+  return { ctx, owner, nodes, calls, appBacklinks, indexedJobs, makeNode };
 }
 
 (async () => {
@@ -555,7 +562,7 @@ function createHarness() {
   {
     const h = createHarness();
     const Prep = h.ctx.KnowledgeBaseChapterPrep;
-    const existingQaChild = h.ctx.Database.sharedInstance().createNoteWithTitleTopicid('', 'SYNTH_STUDY_SET');
+    const existingQaChild = h.makeNode('EXISTING_QA_CHILD', '', 0, false);
     existingQaChild.comments.push({ type: 'markdownComment', text: '已有答疑或待合并摘录子卡' });
     h.nodes.get('PROP_OUTLINE').addChild(existingQaChild);
 
