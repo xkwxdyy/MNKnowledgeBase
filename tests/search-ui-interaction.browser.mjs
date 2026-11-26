@@ -550,9 +550,11 @@ try {
   await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId, descendantIds: ['FULL'] }));
   await scopePage.waitForFunction(() => !state.isFilteringResults && !state.isRenderingResults && state.filteredCards.some(c => c.id === 'FULL'));
   await scopePage.evaluate(() => applyCardsPatch({ removedIds: ['ROOT'] }));
-  assert.equal(await scopePage.evaluate(() => state.localSearchRootId), null);
+  assert.equal(await scopePage.evaluate(() => state.localSearchRootId), 'ROOT', 'a failed local scope must not silently become a global search');
   assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0);
-  checks.push('structural patches reload local scope, ignore old responses, include moved-in cards and clear removed roots');
+  assert.match(await scopePage.locator('#localSearchBanner [role="alert"]').textContent(), /局部搜索根已移出索引/);
+  await scopePage.waitForFunction(() => !state.isFilteringResults && state.filteredCards.length === 0);
+  checks.push('structural patches reload local scope, ignore old responses, include moved-in cards and preserve failed local scope');
   const optimisticFeedback = await scopePage.evaluate(() => {
     const feedback = [];
     showMinorSuccessToast = text => feedback.push(text);
@@ -562,6 +564,67 @@ try {
   assert.deepEqual(optimisticFeedback, [], 'dispatching copy/Pin requests cannot claim successful completion');
   checks.push('copy and Pin requests no longer show optimistic success overlays');
   await scopePage.close();
+
+  const idPage = await browser.newPage();
+  idPage.on('pageerror', error => errors.push(error.message));
+  await idPage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  const indexedId = 'A1000000-0000-4000-8000-000000000001';
+  const nativeId = 'A2000000-0000-4000-8000-000000000002';
+  const missingId = 'A1000000-0000-4000-8000-000000000003';
+  await idPage.evaluate(({ indexedId, missingId }) => {
+    window.cardIdRequests = [];
+    postBridge = (action, params) => { window.cardIdRequests.push({ action, params }); return true; };
+    state.hasRealData = true;
+    state.searchSources = ['main'];
+    setCardsForDataset('knowledge', [
+      { id: indexedId, title: '索引目标', type: '命题', indexSource: 'history-card' },
+      { id: 'text-hit', title: '标题关键词', type: '定义', searchText: `${indexedId} ${missingId}` },
+      { id: 'body-hit', title: '另一张卡片', type: '定义', searchText: '正文关键词' },
+    ]);
+    selectTypeFilter('definitions');
+  }, { indexedId, missingId });
+  const idInput = idPage.locator('#searchInput');
+  const waitForSearchIds = (ids) => idPage.waitForFunction((expected) => (
+    !state.isFilteringResults && !state.isRenderingResults
+    && JSON.stringify(Array.from(document.querySelectorAll('.card'), element => element.dataset.id)) === JSON.stringify(expected)
+  ), ids);
+  const findLookupRequest = (id) => idPage.waitForFunction((noteId) => (
+    window.cardIdRequests.find(request => request.action === 'lookupSearchCardById' && request.params.noteId === noteId)?.params.requestId
+  ), id).then(handle => handle.jsonValue());
+  await idPage.waitForFunction(() => state.filteredCards.length === 2 && !state.isFilteringResults && !state.isRenderingResults);
+  await idInput.fill(`  ${indexedId.toLowerCase()}  `);
+  await waitForSearchIds([indexedId]);
+  assert.equal(await idPage.evaluate(() => window.cardIdRequests.some(request => request.action === 'lookupSearchCardById')), false);
+  assert.deepEqual(await idPage.evaluate(() => [state.searchSources, state.currentTypeKey]), [['main'], 'definitions']);
+
+  await idInput.fill(nativeId);
+  const nativeRequestId = await findLookupRequest(nativeId);
+  await idPage.evaluate(({ requestId, id }) => MNKB.completeSearchCardLookup({ requestId, card: { id, title: '数据库目标' } }), { requestId: nativeRequestId, id: nativeId });
+  await waitForSearchIds([nativeId]);
+  const nativeCard = idPage.locator(`.card[data-id="${nativeId}"]`);
+  await nativeCard.locator('.card-title').click();
+  await nativeCard.locator('[data-action="focus-mindmap"]').click();
+  assert.deepEqual(await idPage.evaluate(() => window.cardIdRequests.filter(request => request.action === 'focusCardInMindMap').map(request => request.params.id)), [nativeId]);
+  assert.equal(await idPage.evaluate(id => state.cardLookup.has(id), nativeId), false);
+
+  await idInput.fill(missingId);
+  const missingRequestId = await findLookupRequest(missingId);
+  await idPage.evaluate(requestId => MNKB.completeSearchCardLookup({ requestId, card: null }), missingRequestId);
+  await waitForSearchIds(['text-hit']);
+  await idInput.fill(nativeId.slice(0, -1));
+  await idPage.waitForFunction(query => state.userInput === query, nativeId.slice(0, -1));
+  await waitForSearchIds([]);
+
+  await idInput.fill(nativeId.toLowerCase());
+  const staleRequestId = await findLookupRequest(nativeId.toLowerCase());
+  await idInput.fill('标题关键词');
+  assert.equal(await idPage.evaluate(({ requestId, id }) => MNKB.completeSearchCardLookup({ requestId, card: { id } }), { requestId: staleRequestId, id: nativeId }), false);
+  await waitForSearchIds(['text-hit']);
+  await idInput.fill('正文关键词');
+  await waitForSearchIds(['body-hit']);
+  checks.push('full IDs match only their card across filters, look up unindexed cards and open the exact ID; partial IDs and late replies never select a card; title and body search still work');
+  await idPage.close();
+
   assert.deepEqual(errors, [], 'page must not raise uncaught JavaScript errors');
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors }, null, 2));
   console.log(`search UI browser regression ok (${checks.length} groups); screenshots: ${output}`);

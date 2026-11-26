@@ -104,6 +104,7 @@ function handleBridgeSetSearchResults(results, options = {}) {
             setSearchResults: handleBridgeSetSearchResults,
             appendSearchResults: handleBridgeAppendSearchResults,
             setSearchQuery: handleBridgeSetSearchQuery,
+            completeSearchCardLookup,
             locateCardById(noteId, options = {}) {
               return locateCardById(noteId, options);
             },

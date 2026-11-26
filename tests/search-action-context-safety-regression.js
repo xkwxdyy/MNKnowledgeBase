@@ -20,6 +20,7 @@ function nativeHarness() {
         if (wrappers.has(id)) return wrappers.get(id);
         const raw = notes.get(id); if (!raw) return null;
         const wrapper = { note: raw, get noteId() { return this.note.noteId; },
+          get title() { return this.note.noteTitle; },
           get noteTitle() { return this.note.noteTitle; }, get groupNoteId() { return this.note.groupNoteId; },
           appendNoteLink(note, type) { links.push({ receiver: this.noteId, argument: note.noteId, type }); } };
         wrappers.set(id, wrapper); return wrapper;
@@ -28,7 +29,7 @@ function nativeHarness() {
     },
     MNUtil: { getNoteById: id => notes.get(id), showHUD: message => errors.push(message), copyJSON() {} },
     KnowledgeBaseUtils: { log() {}, emitRuntimeLog() {}, addErrorLog() {} },
-    KnowledgeBaseTemplate: { removeDuplicateLinksInLastField() {}, getNoteIndexInAnotherNote(to, from) {
+    KnowledgeBaseTemplate: { getNoteType: () => '命题', removeDuplicateLinksInLastField() {}, getNoteIndexInAnotherNote(to, from) {
       return links.findIndex(link => (link.receiver === from.noteId && link.argument === to.noteId && link.type !== 'From')
         || (link.receiver === to.noteId && link.argument === from.noteId && ['From', 'Both'].includes(link.type)));
     } },
@@ -49,8 +50,13 @@ function nativeHarness() {
   const linkStart = controllerSource.indexOf("      case 'linkSearchCardToCurrentMNSelection':");
   const linkEnd = controllerSource.indexOf("      case 'moveFocusNoteToTargetNoteAsChild':", linkStart);
   const linkCase = controllerSource.slice(linkStart, linkEnd);
+  const lookupStart = controllerSource.indexOf('      case "lookupSearchCardById":');
+  const lookupEnd = controllerSource.indexOf("      case 'getDescendantCardIds':", lookupStart);
+  const lookupCase = controllerSource.slice(lookupStart, lookupEnd);
   execute = execute.slice(0, dispatchStart) + `
-    if (['linkSearchCardToCurrentMNSelection', 'bidirectionalLinkFromeFocusNoteToTargetNote'].includes(action)) { switch (action) { ${linkCase} } }
+    if (['linkSearchCardToCurrentMNSelection', 'bidirectionalLinkFromeFocusNoteToTargetNote', 'lookupSearchCardById'].includes(action)) {
+      switch (action) { ${linkCase} ${lookupCase} }
+    }
     else { await this.testDispatch({ action, targetNote, focusNote }); success = true; }
 ` + execute.slice(dispatchEnd);
   const verifyStart = controllerSource.indexOf('function assertSearchLinkWritten(');
@@ -97,6 +103,28 @@ function frontendHarness() {
 }
 
 (async () => {
+  {
+    const h = nativeHarness();
+    const replies = [];
+    h.context.window.MNKB = { completeSearchCardLookup: reply => replies.push(JSON.parse(JSON.stringify(reply))) };
+    h.controller.removeMissingSearchCardIndex = () => assert.fail('a lookup must not edit the index');
+    const autoCloseActions = controllerSource.slice(controllerSource.indexOf('const KB_PREVENT_AUTO_CLOSE_ACTIONS'), controllerSource.indexOf('const KB_COMMENT_MUTATION_ACTIONS'));
+    const autoCloseStart = controllerSource.indexOf('knowledgebaseWebController.prototype.shouldAutoCloseAfterAction =');
+    const autoCloseEnd = controllerSource.indexOf('knowledgebaseWebController.prototype.autoCloseAfterAction =', autoCloseStart);
+    vm.runInContext(autoCloseActions + controllerSource.slice(autoCloseStart, autoCloseEnd), h.context);
+    delete h.controller.shouldAutoCloseAfterAction;
+    h.controller.currentHTMLType = 'search';
+    h.controller.autoCloseMode = true;
+    h.controller.autoCloseAfterAction = () => assert.fail('a lookup must keep the search panel open');
+    await h.controller.executeAction({ host: 'lookupSearchCardById', params: { noteId: 'target', requestId: '1' } }, true);
+    await h.controller.executeAction({ host: 'lookupSearchCardById', params: { noteId: 'TARGE', requestId: '2' } }, true);
+    assert.deepEqual(replies, [
+      { requestId: '1', card: { id: 'TARGET', title: 'TARGET', type: '命题' } },
+      { requestId: '2', card: null },
+    ]);
+    assert.deepEqual(h.errors, []);
+    assert.equal(h.undoCount, 0);
+  }
   {
     const h = nativeHarness(); h.source.appendNoteLink = () => {};
     await h.run('bidirectionalLinkFromeFocusNoteToTargetNote', { sidebarRequestId: 'silent-link', sidebarSection: 'merge' });

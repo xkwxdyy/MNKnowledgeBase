@@ -1046,7 +1046,7 @@ function updateSearchCount(count, options = {}) {
   const failed = searchResultFeedbackError;
   const pending = !failed && (options.phase === 'pending' || state.isFilteringResults || state.isRenderingResults);
   const total = Array.isArray(state.filteredCards) ? state.filteredCards.length : count;
-  const waiting = !state.hasRealData && state.cards.length === 0;
+  const waiting = !state.hasRealData && state.cards.length === 0 && total === 0;
   dom.searchCount.textContent = pending ? '正在搜索…'
     : failed ? '搜索未完成'
     : waiting ? '等待数据'

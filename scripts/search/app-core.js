@@ -746,6 +746,7 @@ let typeBarStructureKey = '';
 let classificationBarStructureKey = '';
 let activeFilterTaskToken = 0;
 let pendingFilterTaskHandle = null;
+let pendingSearchCardLookup = null;
 let pendingResultRenderHandle = null;
 let activeResultRenderToken = 0;
 let pendingSearchDispatchHandle = null;
@@ -1319,6 +1320,10 @@ function shouldUseChunkedResultRender(totalItems) {
 
 function cancelPendingFilterTask() {
   state.isFilteringResults = false;
+  if (pendingSearchCardLookup) {
+    clearTimeout(pendingSearchCardLookup.timeout);
+    pendingSearchCardLookup = null;
+  }
   if (pendingFilterTaskHandle === null) return;
   if (typeof window.cancelAnimationFrame === 'function') {
     window.cancelAnimationFrame(pendingFilterTaskHandle);

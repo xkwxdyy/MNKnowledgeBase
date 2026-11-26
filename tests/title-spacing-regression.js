@@ -197,6 +197,8 @@ for (const title of [
 assert.strictEqual(context.actualPangu.spacing('2(x)'), '2 (x)', 'numeric bracket spacing remains unchanged');
 assert.strictEqual(context.actualPangu.spacing('(x)2'), '(x) 2', 'numeric bracket spacing remains unchanged');
 assert.strictEqual(context.actualPangu.spacing('条件(x)成立'), '条件 (x) 成立', 'CJK bracket spacing remains unchanged');
+assert.strictEqual(context.actualPangu.spacing('{ x }'), '{x}', 'ordinary set padding remains removable');
+assert.strictEqual(context.actualPangu.spacing('{ { { x } } }'), '{ { {x} } }', 'padding between matching braces prevents title-link syntax');
 madeNote.title = 'cyc(σ)';
 KBT.getNoteType = () => '作者';
 KBT.changeTitle(madeNote);
@@ -207,6 +209,32 @@ KBT.getNoteType = note => note.type;
 KBT.getReadingClassificationParentNote = () => null;
 KBT.getFirstClassificationParentNote = note => note.parentNote;
 KBT.syncClassificationContainInlineLinksForNote = () => {};
+const borelPrefix = '广义实数系 ℝ̄ 上的广义 Borel σ 代数 ℬ(ℝ̄)=σ(ℬ∪{±∞}) 的生成集';
+const borelParent = { type: '归类', title: `“${borelPrefix}”相关命题` };
+for (const [body, expectedNestedSets] of [
+  ['在 ℝ̄ 中, 下列各族分别生成 ℬ(ℝ̄)：① {(a, +∞]: a∈ℝ}∪{ {-∞} } ② {[a, +∞]: a∈ℝ}∪{ {-∞} } ③ {(-∞, b): b∈ℝ}∪{ {+∞} } ④ {(-∞, b]: b∈ℝ}∪{ {+∞} }', ['{ {-∞} }', '{ {-∞} }', '{ {+∞} }', '{ {+∞} }']],
+  ['在 ℝ̄ 上令 𝒥={[-∞, x): x∈ℝ}, 则 σ(𝒥)=ℬ(ℝ̄)=σ(ℬ(ℝ)∪{ {-∞}, {+∞} })', ['{ {-∞}, {+∞} }']],
+]) {
+  const child = {
+    type: '命题',
+    title: `【命题 >> 旧归类】${body}`,
+    get noteTitle() { return this.title; },
+    set noteTitle(title) { this.title = title; },
+    parentNote: borelParent,
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    KBT.changeTitle(child, true);
+    assert(child.title.startsWith(`【命题 >> ${borelPrefix}】`), 'forced prefix update must use the current classification');
+    assert.doesNotMatch(child.title, /\{\{|\}\}/, 'forced prefix update must not introduce title-link delimiters');
+    for (const nestedSet of new Set(expectedNestedSets)) {
+      assert.strictEqual(
+        child.title.split(nestedSet).length - 1,
+        expectedNestedSets.filter(value => value === nestedSet).length,
+        'forced prefix update must preserve the nested-set notation',
+      );
+    }
+  }
+}
 const compactAGLContext = 'ℤₚ 上的非恒等仿射置换 σ: x↦x+b∈AGL(1, p) (b≠0) 的基本性质';
 for (const forced of [false, true]) {
   for (const parentSpaced of [false, true]) {

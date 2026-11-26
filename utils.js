@@ -36584,7 +36584,12 @@ class Pangu {
     newText = newText.replace(FIX_SLASH_AS_SLASH, "$1$2$3")
     newText = newText.replace(CJK_LEFT_BRACKET, "$1 $2")
     newText = newText.replace(RIGHT_BRACKET_CJK, "$1 $2")
-    newText = newText.replace(FIX_LEFT_BRACKET_ANY_RIGHT_BRACKET, "$1$2")
+    newText = newText.replace(FIX_LEFT_BRACKET_ANY_RIGHT_BRACKET, (match, opening, closing, offset, text) => {
+      // Keep nested set braces apart so they cannot become native title-link delimiters.
+      if (opening === "{" && text[offset + match.length] === "{") return match
+      if (closing === "}" && text[offset - 1] === "}") return match
+      return opening || closing
+    })
     newText = newText.replace(
       ANS_CJK_LEFT_BRACKET_ANY_RIGHT_BRACKET,
       "$1 $2$3$4"

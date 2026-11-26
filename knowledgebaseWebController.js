@@ -16,6 +16,7 @@ const KB_PREVENT_AUTO_CLOSE_ACTIONS = new Set([
   "refreshalldata",
   "refreshsearchcardindex",
   "locatecurrentmnselectedcard",
+  "lookupsearchcardbyid",
   "getdescendantcardids",
   "applyclassificationtitleplan",
   "activatependinglocalsearch",
@@ -2316,6 +2317,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 		      "pintocurrentnode",
 		      "locateCurrentMNSelectedCard",
 		      "locatecurrentmnselectedcard",
+          "lookupsearchcardbyid",
 		      // comment-manager Bridge helpers that don't require a focused note
 		      "copyText",
 		      "copytext",
@@ -2714,6 +2716,31 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             noteId: selectedNoteId,
             result: locateResult,
           })
+          success = true
+        }
+        break
+
+      case "lookupSearchCardById":
+      case "lookupsearchcardbyid":
+        {
+          const requestId = String(config.params.requestId || "")
+          if (!requestId || !targetNoteId) break
+
+          const note = targetNote
+            || freshNoteById(targetNoteId.toUpperCase())
+            || freshNoteById(targetNoteId.toLowerCase())
+          let card = null
+          if (note) {
+            const title = String(note.title || "").trim()
+            card = {
+              id: normalizeNoteIdValue(note.noteId),
+              title: title || String(note.excerptText || "").trim().slice(0, 160),
+              type: KnowledgeBaseTemplate.getNoteType(note),
+              colorIndex: note.colorIndex,
+            }
+          }
+          const result = { requestId, card }
+          await this.runJavaScript(`window.MNKB && window.MNKB.completeSearchCardLookup && window.MNKB.completeSearchCardLookup(${JSON.stringify(result)})`)
           success = true
         }
         break
