@@ -76,8 +76,7 @@ var KnowledgeBaseChapterPrep = (function () {
       if (section) {
         if (['complete', 'failed', 'cancelled'].includes(section.delivery.status)) return false;
         Object.assign(section.delivery, update);
-        lib.updatedAt = Date.now();
-        Runtime.writeJSON(bookLibraryPath(), lib);
+        writeBookReadingLibrary(lib);
       }
       if (pending) {
         Object.assign(pending.record.pinnerDelivery, update);
@@ -787,7 +786,14 @@ var KnowledgeBaseChapterPrep = (function () {
       allowKeys(plan, ['schema', 'requestId', 'indexSources', 'scopedCleanups', 'newClassifications', 'newLeafShells'], ['meta', 'pinPlan', 'proofTrees', 'proofUpgrades', 'duplicateMerges', 'sourceOccurrences']);
       need(plan.schema === 'mnkb.chapter-prep.v1', 'chapter-prep-unsupported-schema');
       checkId(plan.requestId);
-      if (plan.meta !== undefined) need(isPlainObject(plan.meta), 'chapter-prep-invalid-meta');
+      if (plan.meta !== undefined) {
+        need(isPlainObject(plan.meta), 'chapter-prep-invalid-meta');
+        if (plan.meta.sectionId !== undefined) checkId(plan.meta.sectionId);
+        if (plan.meta.sectionIds !== undefined) {
+          need(isPlainObject(plan.meta.sectionIds), 'chapter-prep-invalid-section-ids');
+          for (const [folder, section] of Object.entries(plan.meta.sectionIds)) { checkId(folder); checkId(section); }
+        }
+      }
       need(Array.isArray(plan.indexSources) && new Set(plan.indexSources).size === plan.indexSources.length && plan.indexSources.every(s => SOURCES.includes(s)), 'chapter-prep-invalid-index-sources');
       need(Array.isArray(plan.scopedCleanups) && plan.scopedCleanups.length <= 2000, 'chapter-prep-cleanup-limit');
       need(Array.isArray(plan.newClassifications) && plan.newClassifications.length <= 1500, 'chapter-prep-classification-limit');
@@ -1053,10 +1059,11 @@ var KnowledgeBaseChapterPrep = (function () {
         }
       }
 
+      const MAX_PROOF_TREE_DEPTH = 24;
       const proofTrees = plan.proofTrees || [];
       const seenProofTargets = new Set();
       function validateStepNodes(nodes, depth, counter, treeTargetRef, mode) {
-        need(depth <= 6, 'chapter-prep-proof-depth-exceeded:' + treeTargetRef);
+        need(depth <= MAX_PROOF_TREE_DEPTH, 'chapter-prep-proof-depth-exceeded:' + treeTargetRef);
         for (const step of nodes) {
           counter.count += 1;
           need(counter.count <= 80, 'chapter-prep-proof-node-limit:' + treeTargetRef);
@@ -1111,10 +1118,13 @@ var KnowledgeBaseChapterPrep = (function () {
       }
 
       for (const tree of proofTrees) {
-        allowKeys(tree, ['targetRef', 'steps'], ['mode', 'requiredRefs']);
+        allowKeys(tree, ['targetRef', 'steps'], ['mode', 'requiredRefs', 'allowAdditionalProof']);
         checkRef(tree.targetRef);
         need(!seenProofTargets.has(tree.targetRef), 'chapter-prep-duplicate-proof-target:' + tree.targetRef);
         seenProofTargets.add(tree.targetRef);
+        if (tree.allowAdditionalProof !== undefined) {
+          need(typeof tree.allowAdditionalProof === 'boolean', 'chapter-prep-invalid-allow-additional-proof:' + tree.targetRef);
+        }
         if (isSlot(tree.targetRef)) {
           const targetSpec = declaredSlots.get(tree.targetRef);
           need(targetSpec && PROOF_ROLES.includes(targetSpec.role), 'chapter-prep-proof-target-invalid-slot:' + tree.targetRef);
@@ -1515,35 +1525,44 @@ var KnowledgeBaseChapterPrep = (function () {
     return Runtime.paths().directory + '/book-reading-library.json';
   }
 
+  function writeBookReadingLibrary(lib) {
+    lib.updatedAt = Math.max(Date.now(), (Number(lib.updatedAt) || 0) + 1);
+    Runtime.writeJSON(bookLibraryPath(), lib);
+  }
+
   function sourceLocatorsPath() {
     return Runtime.paths().directory + '/card-source-locators.json';
   }
 
   function loadBookReadingLibrary() {
+    const p = bookLibraryPath();
+    const schema = 'mnkb.book-reading-library.v1';
+    let library;
     try {
-      const p = bookLibraryPath();
-      if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.isfileExists === 'function' && MNUtil.isfileExists(p)) {
-        const raw = Runtime.readJSON(p);
-        if (isPlainObject(raw) && raw.schema === 'mnkb.book-reading-library.v1' && Array.isArray(raw.books)) {
-          return raw;
-        }
-      }
-    } catch (_) {}
-    return { schema: 'mnkb.book-reading-library.v1', updatedAt: 0, books: [] };
+      if (!MNUtil.isfileExists(p)) return { schema, updatedAt: 0, books: [] };
+      library = Runtime.readJSON(p);
+    } catch (_) {
+      throw Object.assign(Error('无法读取顺读归档，请核对当前数据库的归档文件。'), { code: 'book-reading-archive-unreadable' });
+    }
+    const valid = isPlainObject(library) && library.schema === schema && Array.isArray(library.books)
+      && library.books.every(book => isPlainObject(book) && typeof book.bookKey === 'string' && Array.isArray(book.sections)
+        && book.sections.every(section => isPlainObject(section) && typeof section.sectionId === 'string'));
+    if (!valid) {
+      throw Object.assign(Error('顺读归档格式异常，请核对当前数据库的归档文件。'), { code: 'book-reading-archive-invalid' });
+    }
+    return library;
   }
 
-  function saveBookReadingDelivery(bookKey, sectionId, delivery, lastTarget) {
+  function saveBookReadingDelivery(bookKey, sectionId, payload, previousDelivery, delivery) {
     const lib = loadBookReadingLibrary();
     const book = lib.books.find(b => b.bookKey === bookKey);
     const sec = book && book.sections.find(s => s.sectionId === sectionId);
-    need(sec && sec.pinExportPayload && sec.pinExportPayload.packageId === delivery.packageId, '顺读章节已更新，请重新核对。');
-    if (delivery.status !== 'unconfirmed' && (!sec.delivery || sec.delivery.requestId !== delivery.requestId)) return false;
+    need(sec && same(sec.pinExportPayload, payload) && same(sec.delivery || null, previousDelivery || null),
+      '顺读章节或导入记录已更新，请重新核对。');
     sec.delivery = delivery;
     sec.lastPushedAt = delivery.sentAt;
-    lib.updatedAt = Date.now();
-    if (lastTarget) lib.lastTarget = { node: lastTarget.node, group: lastTarget.group || '', label: lastTarget.label };
-    Runtime.writeJSON(bookLibraryPath(), lib);
-    return true;
+    writeBookReadingLibrary(lib);
+    return lib;
   }
 
   function loadCardSourceLocators() {
@@ -1665,43 +1684,323 @@ var KnowledgeBaseChapterPrep = (function () {
     }];
   }
 
-  function upsertBookReadingLibrary(plan, pinExportPayload) {
-    const sections = extractBookSectionsFromPinExport(plan, pinExportPayload);
-    if (sections.length === 0) return [];
-    const meta = isPlainObject(plan && plan.meta) ? plan.meta : {};
-    const bookKey = text(meta.bookId || meta.bookTitle || (plan && plan.pinPlan && plan.pinPlan.packageId) || plan.requestId).trim();
-    const bookTitle = text(meta.bookTitle || (plan && plan.pinPlan && plan.pinPlan.folderDisplayName) || bookKey).trim();
-    const docMd5 = text(meta.docMd5 || '').trim();
-    const now = Date.now();
-    const lib = loadBookReadingLibrary();
-    let bookEntry = lib.books.find(b => b && b.bookKey === bookKey);
-    if (!bookEntry) {
-      bookEntry = { bookKey, bookTitle, ...(docMd5 ? { docMd5 } : {}), updatedAt: now, sections: [] };
-      lib.books.push(bookEntry);
-    } else {
-      bookEntry.bookTitle = bookTitle || bookEntry.bookTitle;
-      if (docMd5) bookEntry.docMd5 = docMd5;
-      bookEntry.updatedAt = now;
+  function bookHeading(value) {
+    return text(value).normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function bookSectionKey(title) {
+    const heading = bookHeading(title);
+    if (!heading || /(?:·\s*)导览$/.test(heading)) return heading;
+    const reference = /^(?:(?:ch(?:apter)?\.?\s*([ivxlcdm]+|\d+)\s*|第\s*([一二三四五六七八九十百\d]+)\s*章\s*)§\s*|§\s*)(\d+(?:\.\d+)*[a-z]?)(?=\s|[^a-z\d.]|$)/u.exec(heading);
+    const dotted = !reference && /^(\d+(?:\.\d+)+[a-z]?)(?=\s|[^a-z\d.]|$)/u.exec(heading);
+    if (!reference && !dotted) return heading;
+    const part = /\(\s*(上|中|下|续|[a-z]|\d+\s*\/\s*\d+)\s*\)/u.exec(heading);
+    const number = reference ? reference[3] : dotted[1];
+    const chapter = reference && !number.includes('.') ? (reference[1] || reference[2] || '') : '';
+    return 'section:' + (chapter ? chapter + '/' : '') + number + (part ? '/' + part[1].replace(/\s/g, '') : '');
+  }
+
+  function bookReadingIdentity(plan) {
+    const meta = plan.meta || {};
+    const id = text(meta.bookId).trim();
+    const title = text(meta.bookTitle || plan.pinPlan.folderDisplayName).trim();
+    const docMd5 = text(meta.docMd5).trim().toLowerCase();
+    const key = id || text(meta.bookTitle || plan.pinPlan.packageId || plan.requestId).trim();
+    return { id, key, title, docMd5 };
+  }
+
+  function bookReadingMatches(plan, pinExportPayload, lib, choices = {}) {
+    const source = bookReadingIdentity(plan);
+    const exact = lib.books.filter(book => book.bookKey === source.key || (source.id && book.sourceBookId === source.id));
+    const candidates = exact.length ? exact : lib.books.filter(book => {
+      if (source.id && book.sourceBookId && book.sourceBookId !== source.id) return false;
+      const oldDocument = text(book.docMd5).toLowerCase();
+      if (source.docMd5 && oldDocument) return source.docMd5 === oldDocument;
+      const legacy = !book.sourceBookId && (book.bookKey === book.bookTitle ||
+        book.sections.some(section => book.bookKey === section.pinExportPayload?.packageId));
+      return (!source.id || legacy) && bookHeading(book.bookTitle) === bookHeading(source.title);
+    });
+    const conflicts = [];
+    if (choices.book) need(candidates.some(book => book.bookKey === choices.book), '可更新的书目已变化，请重新导入。');
+    if (candidates.length > 1 && !choices.book) {
+      return { conflicts: [{ key: 'book', title: source.title, items: candidates.map(book =>
+        ({ id: book.bookKey, label: (book.displayTitle || book.bookTitle) + ' · ' + book.bookKey })) }] };
     }
-    for (const sec of sections) {
-      const idx = bookEntry.sections.findIndex(s => s && s.sectionId === sec.sectionId);
-      const prev = idx >= 0 ? bookEntry.sections[idx] : null;
-      const nextSec = {
-        sectionId: sec.sectionId,
-        title: sec.title,
-        requestId: plan.requestId,
-        pinCount: sec.pinCount,
-        updatedAt: now,
-        lastPushedAt: prev && same(prev.pinExportPayload, sec.pinExportPayload) ? (prev.lastPushedAt || 0) : 0,
-        ...(prev && prev.delivery && same(prev.pinExportPayload, sec.pinExportPayload) ? { delivery: prev.delivery } : {}),
-        pinExportPayload: sec.pinExportPayload
+    const book = choices.book ? candidates.find(item => item.bookKey === choices.book) : candidates[0];
+    const existing = book ? book.sections : [];
+    const extracted = extractBookSectionsFromPinExport(plan, pinExportPayload);
+    const knownIds = new Set(existing.map(section => section.sectionId));
+    const claimed = new Set(), identities = new Set();
+    const rows = extracted.map(section => {
+      const supplied = (plan.meta?.sectionIds || {})[section.sectionId] ||
+        (extracted.length === 1 ? plan.meta?.sectionId : '');
+      const heading = bookSectionKey(section.title);
+      const identity = supplied ? 'id:' + supplied : heading;
+      if (identity.startsWith('section:') || supplied) {
+        need(!identities.has(identity), '导入包内有多个章节使用同一编号，请核对章节标识。');
+        identities.add(identity);
+      }
+      const compatible = existing.filter(old => {
+        if (identity && old.archiveKey === identity) return true;
+        // An explicit stable ID wins over a different explicit ID, even if headings agree.
+        const aliases = Array.isArray(old.archiveAliases) ? old.archiveAliases : [];
+        return (!supplied || !text(old.archiveKey).startsWith('id:')) && heading &&
+          (old.archiveKey === heading || bookSectionKey(old.title) === heading || aliases.includes(heading));
+      });
+      const prior = compatible.filter(old => old.pinExportPayload?.packageId === section.pinExportPayload.packageId);
+      const matched = prior.length ? prior : compatible;
+      const choiceKey = 'section:' + section.sectionId;
+      const selected = choices[choiceKey];
+      const unnamed = !matched.length
+        ? existing.filter(old => !text(old.archiveKey).startsWith('id:') &&
+          !bookSectionKey(old.title).startsWith('section:') && !/(?:·\s*)导览$/.test(bookHeading(old.title)))
+        : [];
+      if (selected) need((matched.length ? matched : unnamed).some(old => old.sectionId === selected), '可更新的章节已变化，请重新导入。');
+      if (selected === undefined && (matched.length > 1 || unnamed.length)) {
+        const items = (matched.length ? matched : unnamed).map(old =>
+          ({ id: old.sectionId, label: (old.displayTitle || old.title) + ' · ' + old.pinCount + ' 条 · ' + old.sectionId }));
+        if (unnamed.length) items.push({ id: '', label: '新增章节' });
+        conflicts.push({ key: choiceKey, title: section.title, items });
+      }
+      const previous = selected ? (matched.length ? matched : unnamed).find(old => old.sectionId === selected) : matched.length === 1 ? matched[0] : null;
+      let sectionId = previous ? previous.sectionId : section.sectionId;
+      if (!previous && knownIds.has(sectionId)) sectionId += '__' + digest([source.key, identity, section.pinExportPayload.packageId]).slice(0, 16);
+      need(!claimed.has(sectionId) && (previous || !knownIds.has(sectionId)), '导入包内有多个章节指向同一条目，请核对章节编号。');
+      claimed.add(sectionId);
+      return { ...section, sectionId, identity, previous };
+    });
+    return { source, book, rows, conflicts };
+  }
+
+  // Package and local folder IDs can change when the same text is exported again.
+  // Compare the actual Pin sequence, references, folder hierarchy and group layout.
+  function bookSectionContent(payload) {
+    const folders = new Map();
+    const visit = id => {
+      if (folders.has(id) || !payload.nodeTree?.[id]) return;
+      folders.set(id, folders.size);
+      for (const child of payload.nodeTree[id].childIds || []) visit(child);
+    };
+    for (const rootId of payload.rootNodeIds || []) visit(rootId);
+    const groups = new Map();
+    const nodes = [...folders.keys()].map(id => {
+      const { id: _, parentId, childIds, panelGroups = [], ...content } = payload.nodeTree[id];
+      for (const group of panelGroups) groups.set(id + '/' + group.id, groups.size);
+      return {
+        ...content, parent: folders.get(parentId) ?? null, children: (childIds || []).filter(child => folders.has(child)).map(child => folders.get(child)),
+        groups: panelGroups.map(({ id: _id, parentGroupId, ...data }) =>
+          ({ ...data, parent: groups.get(id + '/' + parentGroupId) ?? null }))
       };
-      if (idx >= 0) bookEntry.sections[idx] = nextSec;
-      else bookEntry.sections.push(nextSec);
+    });
+    const pins = (payload.pins || []).map(({ itemId: _, sourceNodeId, groupId, ...data }) =>
+      ({ ...data, folder: folders.get(sourceNodeId) ?? null, group: groups.get(sourceNodeId + '/' + groupId) ?? null }));
+    return { nodes, pins, placement: payload.importPlacement };
+  }
+
+  function sameBookSection(left, right) {
+    return left && (same(left, right) || same(bookSectionContent(left), bookSectionContent(right)));
+  }
+
+  function bookSectionIdentity(previous, identity) {
+    if (!previous) return { archiveKey: identity };
+    const archiveKey = text(previous.archiveKey).startsWith('id:') ? previous.archiveKey : identity;
+    const oldAliases = Array.isArray(previous.archiveAliases) ? previous.archiveAliases : [];
+    const aliases = [...new Set([...oldAliases, previous.archiveKey, bookSectionKey(previous.title), identity])]
+      .filter(alias => alias && alias !== archiveKey);
+    return { archiveKey, ...(aliases.length ? { archiveAliases: aliases } : {}) };
+  }
+
+  function describeBookSectionChanges(previous, incoming) {
+    if (!previous) return null;
+    const before = bookSectionContent(previous), after = bookSectionContent(incoming);
+    const counts = new Map();
+    for (const pin of before.pins) {
+      const key = Core.canonical(pin);
+      counts.set(key, (counts.get(key) || 0) + 1);
     }
-    lib.updatedAt = now;
-    Runtime.writeJSON(bookLibraryPath(), lib);
-    return sections;
+    let added = 0;
+    for (const pin of after.pins) {
+      const key = Core.canonical(pin), remaining = counts.get(key) || 0;
+      if (remaining) counts.set(key, remaining - 1);
+      else added++;
+    }
+    const removed = before.pins.length - (after.pins.length - added);
+    return { added, removed, structureChanged: !same(before.nodes, after.nodes) || before.placement !== after.placement,
+      unchanged: same(before, after) };
+  }
+
+  function writeBookReadingImport(plan, lib, match, replay = false) {
+    need(!match.conflicts.length, '顺读库有多个匹配条目，请确认要更新的位置。');
+    if (!match.rows.length) return [];
+    const { source } = match;
+    const now = Date.now();
+    const book = match.book || { bookKey: source.key, bookTitle: source.title, sections: [] };
+    if (!match.book) lib.books.push(book);
+    let changed = !match.book;
+    const assignBook = (key, value) => {
+      if (value && book[key] !== value) { book[key] = value; changed = true; }
+    };
+    if (!replay || !match.book) {
+      assignBook('bookTitle', source.title);
+      assignBook('sourceBookId', source.id);
+      assignBook('docMd5', source.docMd5);
+    }
+    const archived = [];
+    for (const row of match.rows) {
+      const previous = row.previous;
+      if (previous && replay && previous.requestId !== plan.requestId) continue;
+      const identity = bookSectionIdentity(previous, row.identity);
+      if (previous && sameBookSection(previous.pinExportPayload, row.pinExportPayload)) {
+        if (previous.archiveKey !== identity.archiveKey || !same(previous.archiveAliases || [], identity.archiveAliases || [])) {
+          Object.assign(previous, identity);
+          if (!identity.archiveAliases) delete previous.archiveAliases;
+          changed = true;
+        }
+        if (!previous.removedAt && !book.removedAt) archived.push({ ...previous, bookKey: book.bookKey });
+        continue;
+      }
+      const pinExportPayload = { ...row.pinExportPayload };
+      const originalPackage = pinExportPayload.packageId;
+      if (previous) {
+        pinExportPayload.packageId = originalPackage + '__rev_' + digest(bookSectionContent(pinExportPayload)).slice(0, 16);
+      }
+      const section = {
+        ...previous, sectionId: row.sectionId, title: row.title,
+        ...identity,
+        requestId: plan.requestId,
+        pinCount: row.pinCount, updatedAt: now, lastPushedAt: 0, pinExportPayload
+      };
+      if (!identity.archiveAliases) delete section.archiveAliases;
+      if (previous?.delivery) section.previousDelivery = previous.delivery;
+      delete section.delivery;
+      if (previous) book.sections[book.sections.indexOf(previous)] = section;
+      else book.sections.push(section);
+      changed = true;
+      if (!section.removedAt && !book.removedAt) archived.push({ ...section, bookKey: book.bookKey });
+    }
+    if (changed) {
+      book.updatedAt = now;
+      writeBookReadingLibrary(lib);
+    }
+    return archived;
+  }
+
+  function upsertBookReadingLibrary(plan, pinExportPayload, replay = false, choices) {
+    const lib = loadBookReadingLibrary();
+    return writeBookReadingImport(plan, lib, bookReadingMatches(plan, pinExportPayload, lib, choices), replay);
+  }
+
+  function bookReadingOperation(owner, expected, operation, params) {
+    context(owner, expected);
+    const lib = loadBookReadingLibrary();
+    const book = lib.books.find(item => item.bookKey === params.book);
+    const target = params.section === undefined ? book : book?.sections.find(item => item.sectionId === params.section);
+    need(target, '书目或章节已变化，请刷新后重试。');
+    need(String(lib.updatedAt) === params.revision, '顺读库已更新，请刷新后重试。');
+    if (operation === 'rename') {
+      const title = text(params.title).trim();
+      need(title.length > 0 && title.length <= 200 && !/[\u0000-\u001f\u007f]/u.test(title), '名称须为 1 至 200 个字符。');
+      need(!book.removedAt && !target.removedAt, '请先恢复条目，再修改名称。');
+      if (title === (target.displayTitle || target.bookTitle || target.title)) return lib;
+      target.displayTitle = title;
+    } else if (operation === 'remove') {
+      if (target.removedAt) return lib;
+      need(!book.removedAt, '该书目已移除。');
+      target.removedAt = Date.now();
+    } else if (operation === 'restore') {
+      if (!target.removedAt) return lib;
+      need(target === book || !book.removedAt, '请先恢复所属书目。');
+      delete target.removedAt;
+    } else {
+      throw Error('顺读库操作无效。');
+    }
+    writeBookReadingLibrary(lib);
+    return lib;
+  }
+
+  function previewBookReadingImport(owner, input, choices = {}) {
+    const plan = validate(input);
+    if (!plan.pinPlan) return null;
+    const binding = context(owner);
+    const lib = loadBookReadingLibrary();
+    const slotNames = [...plan.newClassifications, ...plan.newLeafShells].map(item => item.slotId);
+    const placeholders = Object.fromEntries(slotNames.map((slot, index) => [slot, 'archive_preview_' + index]));
+    const outline = buildPinExportPayload(plan, placeholders, {});
+    const match = bookReadingMatches(plan, outline, lib, choices);
+    if (match.conflicts.length) return { conflicts: match.conflicts };
+    const matched = match.rows.filter(row => row.previous);
+    if (!matched.length) return Object.keys(choices).length ? { newEntries: true } : null;
+
+    const planHash = digest(plan);
+    const path = basePath(plan);
+    const archiveReceiptPath = path + '.book-archive.json';
+    const archiveReceipt = Runtime.readJSON(archiveReceiptPath);
+    const ownReceipt = Runtime.readJSON(path + '.json');
+    for (const receipt of [archiveReceipt, ownReceipt].filter(Boolean)) {
+      need(receipt.requestId === plan.requestId && receipt.planHash === planHash && same(receipt.context, binding),
+        '该导入请求已有其他计划或学习集的回执，请使用新的请求编号。');
+    }
+    const archiveRevision = digest(lib);
+    if (archiveReceipt?.status === 'complete' || ownReceipt?.status === 'complete') {
+      return { archiveOnly: true, replayed: true, binding, planHash, archiveRevision, updates: [] };
+    }
+    if (archiveReceipt) {
+      need(archiveReceipt.archiveRevision === archiveRevision || matched.some(row => row.previous.requestId === plan.requestId),
+        '上次更新尚未完成，顺读库又有变化。请先核对现有条目，再用新的请求更新。');
+    }
+    const previousIds = new Set(matched.map(row => row.previous.requestId).filter(id => ID_PATTERN.test(id)));
+    const receipts = [archiveReceipt, ownReceipt];
+    for (const id of previousIds) {
+      if (id === plan.requestId) continue;
+      const previousPath = Runtime.paths().directory + '/chapter-prep/' + id;
+      receipts.push(Runtime.readJSON(previousPath + '.book-archive.json'), Runtime.readJSON(previousPath + '.json'));
+    }
+    const slots = {}, idMap = {}, existing = {};
+    const liveReceipts = receipts.filter(receipt => receipt?.slotMap && receipt.context && same(receipt.context, binding));
+    for (const item of plan.pinPlan.items) {
+      if (item.type !== 'card') continue;
+      const ref = item.cardRef;
+      if (Object.prototype.hasOwnProperty.call(idMap, ref) || Object.prototype.hasOwnProperty.call(slots, ref)) continue;
+      const currentRequest = [archiveReceipt, ownReceipt].find(receipt => receipt?.slotMap?.[ref]);
+      const possibleIds = currentRequest ? [currentRequest.slotMap[ref]] : liveReceipts.map(receipt => receipt.slotMap[ref]).filter(Boolean);
+      const candidates = isSlot(ref) ? [...new Set(possibleIds)] : [ref];
+      need(candidates.length === 1, '更新顺读库需要引用已有卡片。请为未能定位的条目提供现有卡片编号。');
+      const resolution = resolveCardIdentity(owner, candidates[0], 'bookReadingUpdate');
+      existing[resolution.resolvedId] = { title: text(resolution.wrapped.title || resolution.wrapped.noteTitle) };
+      if (isSlot(ref)) slots[ref] = resolution.resolvedId;
+      else idMap[ref] = resolution.resolvedId;
+    }
+    const payload = buildPinExportPayload(plan, slots, existing, idMap, []);
+    const prepared = bookReadingMatches(plan, payload, lib, choices);
+    const updates = prepared.rows.map(row => ({
+      title: row.previous?.displayTitle || row.title, to: row.pinCount,
+      changes: describeBookSectionChanges(row.previous?.pinExportPayload, row.pinExportPayload),
+      hidden: Boolean(prepared.book?.removedAt || row.previous?.removedAt)
+    }));
+    return { archiveOnly: true, binding, planHash, choices, archiveRevision, payload, slots, updates };
+  }
+
+  function applyBookReadingImport(owner, plan, prepared) {
+    context(owner, prepared.binding);
+    need(prepared.planHash === digest(plan), '导入计划已变化，请重新预览。');
+    const lib = loadBookReadingLibrary();
+    need(prepared.archiveRevision === digest(lib), '顺读库在预览后已变化，请重新导入。');
+    if (prepared.payload) {
+      for (const noteId of new Set(prepared.payload.pins.filter(pin => pin.type === 'card').map(pin => pin.noteId))) {
+        need(resolveCardIdentity(owner, noteId, 'bookReadingUpdate').resolvedId === noteId,
+          '章节引用的卡片已变化，请重新导入。');
+      }
+      const match = bookReadingMatches(plan, prepared.payload, lib, prepared.choices);
+      need(!match.conflicts.length, '顺读条目已变化，请重新导入。');
+      const receiptPath = basePath(plan) + '.book-archive.json';
+      const receipt = { requestId: plan.requestId, planHash: prepared.planHash, context: prepared.binding,
+        slotMap: prepared.slots, archiveRevision: prepared.archiveRevision, status: 'prepared' };
+      Runtime.writeJSON(receiptPath, receipt);
+      writeBookReadingImport(plan, lib, match);
+      receipt.status = 'complete';
+      Runtime.writeJSON(receiptPath, receipt);
+    }
+    return { status: 'complete', archiveOnly: true, replayed: Boolean(prepared.replayed) };
   }
 
   function collectAndSaveSourceOccurrences(plan, slotMap, idMap) {
@@ -1798,6 +2097,7 @@ var KnowledgeBaseChapterPrep = (function () {
     need(book, 'chapter-prep-book-not-found:' + String(bookKey));
     const sec = (book.sections || []).find(s => s && s.sectionId === sectionId);
     need(sec && isPlainObject(sec.pinExportPayload), 'chapter-prep-section-not-found:' + String(sectionId));
+    need(!book.removedAt && !sec.removedAt, '请先恢复顺读条目。');
     const syntheticPlan = {
       requestId: sec.requestId || 'book-push',
       pinPlan: {
@@ -1817,8 +2117,7 @@ var KnowledgeBaseChapterPrep = (function () {
       delivery.requestId = token;
       delivery.sentAt = Date.now();
       archive.sec.delivery = delivery;
-      archive.lib.updatedAt = delivery.sentAt;
-      Runtime.writeJSON(bookLibraryPath(), archive.lib);
+      writeBookReadingLibrary(archive.lib);
     }
     if (owner && record) {
       if (!(owner._mnkbPinnerDeliveries instanceof Map)) owner._mnkbPinnerDeliveries = new Map();
@@ -1870,8 +2169,7 @@ var KnowledgeBaseChapterPrep = (function () {
         if (!broadcasted) delivery.error = copyError || broadcastError || (copied ? '未发送通知，可在 MNPinner 中粘贴导入' : '无法复制顺读清单');
         sec.delivery = delivery;
         if (broadcasted) sec.lastPushedAt = delivery.sentAt;
-        lib.updatedAt = Date.now();
-        Runtime.writeJSON(bookLibraryPath(), lib);
+        writeBookReadingLibrary(lib);
       }
     }
     return delivery;
@@ -2612,6 +2910,17 @@ var KnowledgeBaseChapterPrep = (function () {
   }
 
   function describe(prepared) {
+    if (prepared.archiveOnly) {
+      return ['仅更新顺读库。', ...prepared.updates.map(item => {
+        const change = item.changes;
+        const action = !change ? '新增章节 · ' + item.to + ' 条' : change.unchanged ? '内容相同' : [
+          change.added ? '加入 ' + change.added + ' 条' : '',
+          change.removed ? '移出或改写 ' + change.removed + ' 条' : '',
+          change.structureChanged ? '目录或分组调整' : ''
+        ].filter(Boolean).join('，') || '顺序调整';
+        return item.title + ' · ' + action + (item.hidden ? ' · 保持移出' : '');
+      }), ...(prepared.updates.length ? [] : ['已有更新的版本，保留当前条目。'])].join('\n');
+    }
     if (prepared.replayed) {
       return prepared.receipt && prepared.receipt.pinExportPayload
         ? '该章节预备计划已完成，再次确认可更新书目库归档，再到书目顺读库选择章节和位置（不会重复建卡）。'
@@ -2825,8 +3134,11 @@ var KnowledgeBaseChapterPrep = (function () {
   }
 
   async function apply(owner, input, prepared, applyOptions) {
-    const plan = validate(input), old = previous(owner, plan);
+    const plan = validate(input);
+    if (prepared?.archiveOnly) return applyBookReadingImport(owner, plan, prepared);
+    const old = previous(owner, plan);
     const hasPinPlan = !!(plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    if (hasPinPlan) loadBookReadingLibrary();
     const requestedDelivery = (applyOptions && text(applyOptions.deliveryMode).trim())
       || (isPlainObject(plan.meta) && text(plan.meta.pinnerDelivery).trim())
       || 'immediate';
@@ -2860,17 +3172,16 @@ var KnowledgeBaseChapterPrep = (function () {
           collectAndSaveSourceOccurrences(plan, liveSlotMap, liveIdMap);
         } catch (_) {}
       }
-      const archivedSections = replayPayload ? upsertBookReadingLibrary(plan, replayPayload) : [];
+      const archivedSections = replayPayload ? upsertBookReadingLibrary(plan, replayPayload, true, prepared?.bookReadingChoices) : [];
       let pinnerDelivery = old.pinnerDelivery || null;
       if (replayPayload && requestedDelivery === 'archive-only') {
         pinnerDelivery = { copied: false, broadcasted: false, status: 'archived', sectionCount: archivedSections.length };
         old.pinnerDelivery = pinnerDelivery;
         Runtime.writeJSON(basePath(plan) + '.json', old);
-      } else if (replayPayload && requestedDelivery === 'push-first-section' && archivedSections.length > 0) {
+      } else if (replayPayload && requestedDelivery === 'push-first-section') {
         await MNUtil.delay(0.12);
         const firstSec = archivedSections[0];
-        const firstPlan = { ...plan, pinPlan: { ...plan.pinPlan, packageId: firstSec.pinExportPayload.packageId || plan.pinPlan.packageId } };
-        pinnerDelivery = deliverToPinner(firstPlan, firstSec.pinExportPayload, owner, old);
+        if (firstSec) pinnerDelivery = pushArchivedSectionToPinner(owner, firstSec.bookKey, firstSec.sectionId, old).delivery;
         Runtime.writeJSON(basePath(plan) + '.json', old);
       } else if (replayPayload) {
         await MNUtil.delay(0.12);
@@ -3684,12 +3995,16 @@ var KnowledgeBaseChapterPrep = (function () {
             const targetId = resolveRef(tree.targetRef);
             const targetWrapped = getWrapped(targetId);
             const pState = inspectProofFieldState(targetWrapped);
-            if (pState.hasAnyContent || hasExistingPinkProofSubtree(targetWrapped, tree)) {
+            const allowAdditional = tree.allowAdditionalProof === true;
+            const skipByNonEmpty = !allowAdditional && pState.hasAnyContent;
+            const skipByDuplicateSubtree = hasExistingPinkProofSubtree(targetWrapped, tree);
+            if (skipByNonEmpty || skipByDuplicateSubtree) {
               skippedProofTreeIds.push(targetId);
-              logPrep('INFO', 'apply.proofTreeSkip', pState.hasAnyContent ? '目标卡片已有证明内容，跳过挂载证明子卡片树' : '目标卡片已挂有同源粉色证明步骤子卡，幂等跳过重复挂载', {
+              logPrep('INFO', 'apply.proofTreeSkip', skipByNonEmpty ? '目标卡片已有证明内容，跳过挂载证明子卡片树' : '目标卡片已挂有同源粉色证明步骤子卡，幂等跳过重复挂载', {
                 requestId: plan.requestId,
                 noteId: targetId,
-                hasProofContent: pState.hasAnyContent
+                hasProofContent: pState.hasAnyContent,
+                allowAdditionalProof: allowAdditional
               });
               continue;
             }
@@ -3777,7 +4092,7 @@ var KnowledgeBaseChapterPrep = (function () {
         pinExportPayload = buildPinExportPayload(plan, slotMap, prepared.before, record.idMap, effectiveCleanups);
         record.pinExportPayload = pinExportPayload;
         Runtime.writeJSON(path + '.pinner.json', pinExportPayload);
-        archivedSections = upsertBookReadingLibrary(plan, pinExportPayload);
+        archivedSections = upsertBookReadingLibrary(plan, pinExportPayload, false, prepared.bookReadingChoices);
         if (archivedSections.length > 0) {
           record.archivedSectionIds = archivedSections.map(s => s.sectionId);
         }
@@ -4003,14 +4318,12 @@ var KnowledgeBaseChapterPrep = (function () {
             requestId: plan.requestId,
             sectionCount: archivedSections.length
           });
-        } else if (requestedDelivery === 'push-first-section' && archivedSections.length > 0) {
+        } else if (requestedDelivery === 'push-first-section') {
           activeStep = 'deliverToPinner';
           await progress.stage('阶段 4/4：已归档全书顺读库，正在推送首节至 Pinner', 90);
           context(owner, prepared.context);
           const firstSec = archivedSections[0];
-          const meta = plan.meta || {};
-          const bookKey = text(meta.bookId || meta.bookTitle || plan.pinPlan.packageId || plan.requestId).trim();
-          record.pinnerDelivery = pushArchivedSectionToPinner(owner, bookKey, firstSec.sectionId, record).delivery;
+          if (firstSec) record.pinnerDelivery = pushArchivedSectionToPinner(owner, firstSec.bookKey, firstSec.sectionId, record).delivery;
         } else {
           activeStep = 'deliverToPinner';
           await progress.stage('阶段 4/4：发送至 Pinner，等待导入确认', 90);
@@ -4055,6 +4368,6 @@ var KnowledgeBaseChapterPrep = (function () {
     }
   }
 
-  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload, canonicalConceptStem, extractBookSectionsFromPinExport, loadBookReadingLibrary, saveBookReadingDelivery, pushArchivedSectionToPinner, loadCardSourceLocators, getCardSourceOccurrences };
+  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload, canonicalConceptStem, extractBookSectionsFromPinExport, loadBookReadingLibrary, bookReadingOperation, previewBookReadingImport, saveBookReadingDelivery, pushArchivedSectionToPinner, loadCardSourceLocators, getCardSourceOccurrences };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseChapterPrep;

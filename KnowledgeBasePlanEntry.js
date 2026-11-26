@@ -407,21 +407,38 @@ var KnowledgeBasePlanEntry = (function () {
     const dialogTitle = isResearchAtoms
       ? '导入课题原子卡片'
       : (isChapterPrep ? (plan.pinPlan ? '章节预备建壳与 Pin 回填' : '局部整理与归类计划') : '局部整理计划');
-    const preview = isResearchAtoms ? engine.preview(owner, plan, previewOptions) : engine.preview(owner, plan);
+    const hasChapterPinPlan = !!(isChapterPrep && plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    const choices = Object.create(null);
+    let archivePreview = null;
+    if (hasChapterPinPlan) {
+      archivePreview = engine.previewBookReadingImport(owner, plan, choices);
+      while (archivePreview && archivePreview.conflicts && archivePreview.conflicts.length) {
+        const item = archivePreview.conflicts[0];
+        const choice = await selectActionIndex('选择要更新的顺读条目', item.title, item.items.map(candidate => candidate.label));
+        scope(owner);
+        need(importToken === owner._mnkbScopedImportToken && String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
+        const candidate = item.items[choice - 1];
+        if (!candidate) { cancelPending(owner); return null; }
+        choices[item.key] = candidate.id;
+        archivePreview = engine.previewBookReadingImport(owner, plan, choices);
+      }
+      if (archivePreview && archivePreview.newEntries) archivePreview = null;
+    }
+    const preview = archivePreview || (isResearchAtoms ? engine.preview(owner, plan, previewOptions) : engine.preview(owner, plan));
+    if (hasChapterPinPlan && !archivePreview && Object.keys(choices).length) preview.bookReadingChoices = choices;
     logEntry('INFO', 'importSelectedPlan.previewReady', '整理计划预检完成，等待确认', {
       fileName,
       schema: String(plan.schema),
       requestId: plan.requestId ? String(plan.requestId) : '',
       replayed: !!(preview && preview.replayed)
     });
-    const hasChapterPinPlan = !!(isChapterPrep && plan && plan.pinPlan && Array.isArray(plan.pinPlan.items));
     const confirmButtons = hasChapterPinPlan
-      ? ['仅归档书目库（推荐）', '归档并打开书目顺读库']
+      ? (archivePreview ? ['更新顺读库', '更新并打开顺读库'] : ['仅归档书目库（推荐）', '归档并打开书目顺读库'])
       : ['执行'];
     // The native alert owns its callback. Do not retain the alert or full
     // preview on the owner: host cancellation may not invoke the tap block.
     let executing = false;
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(dialogTitle, engine.describe(preview), 0, '取消', confirmButtons, function (_, index) {
+    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(archivePreview ? '更新书目顺读库' : dialogTitle, engine.describe(preview), 0, '取消', confirmButtons, function (_, index) {
       if (executing) return;
       const buttonIndex = Number(index);
       const validConfirm = hasChapterPinPlan ? (buttonIndex === 1 || buttonIndex === 2) : (buttonIndex === 1);
@@ -574,8 +591,14 @@ var KnowledgeBasePlanEntry = (function () {
       need(await controller.canReplaceCommentSurface(), '当前面板有未保存的修改，请先保存。');
       scope(owner);
       need(String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
-      const htmlPath = KnowledgeBaseConfig.mainPath + '/book-reading-library.html';
-      need(MNUtil.isfileExists(htmlPath), '未找到书目顺读库页面。');
+      const asset = 'book-reading-library.html';
+      const htmlPath = KnowledgeBaseConfig.mainPath + '/' + asset;
+      if (!MNUtil.isfileExists(htmlPath)) {
+        throw Object.assign(Error('知识库插件缺少书目顺读库页面，请更新完整安装包后重试。'), {
+          code: 'book-reading-page-missing',
+          detail: { asset }
+        });
+      }
       const previous = controller.bookReadingContext;
       if (!previous || previous.owner !== owner || previous.studySetId !== studySetId || previous.folder !== folder) {
         controller.bookReadingContext = { owner, studySetId, folder };

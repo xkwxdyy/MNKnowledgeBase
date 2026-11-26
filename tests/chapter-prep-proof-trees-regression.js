@@ -665,6 +665,118 @@ function createHarness() {
     assert.equal(h.nodes.get(newChPropId).childNotes[0].noteTitle, '');
   }
 
+  // Deep asymmetric proofTrees (> 6 layers) must pass validation and mount all nested levels;
+  // stack-safety guard (> 24 layers) still rejects pathological nesting.
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    function makeChain(depthCount) {
+      let node = { title: `最深层目标 ${depthCount}`, paragraphs: ['引用 [$X$ 紧](marginnote4app://note/BASE_COMPACT)。'] };
+      for (let d = depthCount - 1; d >= 1; d -= 1) {
+        node = { title: `中层子目标 ${d}`, children: [node] };
+      }
+      return node;
+    }
+    const deepPlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-deep-proof-tree-8',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [
+        {
+          slotId: '$slot:deep_prop',
+          parentId: 'CLS_ROOT',
+          role: '命题',
+          title: '【命题 >> 紧 Hausdorff 空间 X 的基本性质】深层非对称证明树测试命题'
+        }
+      ],
+      proofTrees: [
+        {
+          targetRef: '$slot:deep_prop',
+          mode: 'full',
+          steps: [
+            { title: '浅层直出目标', paragraphs: ['一步完成 [$X$ 紧](marginnote4app://note/BASE_COMPACT)。'] },
+            makeChain(8)
+          ]
+        }
+      ]
+    };
+    const deepPrep = Prep.preview(h.owner, deepPlan);
+    const deepReceipt = copy(await Prep.apply(h.owner, deepPlan, deepPrep));
+    assert.equal(deepReceipt.status, 'complete');
+    const propNode = h.nodes.get(deepReceipt.slotMap['$slot:deep_prop']);
+    assert.equal(propNode.childNotes.length, 2);
+    let walk = propNode.childNotes[1];
+    let measuredDepth = 1;
+    while (walk.childNotes.length > 0) {
+      walk = walk.childNotes[0];
+      measuredDepth += 1;
+    }
+    assert.equal(measuredDepth, 8, 'depth-8 proof subtree should mount intact');
+
+    const tooDeepPlan = copy(deepPlan);
+    tooDeepPlan.requestId = 'req-deep-proof-tree-25';
+    tooDeepPlan.proofTrees[0].steps = [makeChain(25)];
+    assert.throws(() => Prep.validate(tooDeepPlan), /chapter-prep-proof-depth-exceeded/);
+  }
+
+  // allowAdditionalProof: true allows mounting an independent alternative proof subtree on a card
+  // whose proof field is already non-empty, while still preserving idempotency against duplicate pink subtrees.
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const basePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-additional-proof-1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [
+        {
+          targetRef: 'PROP_WITH_HANDWRITING',
+          mode: 'full',
+          allowAdditionalProof: true,
+          steps: [
+            {
+              title: '终衍接触链证法',
+              children: [
+                {
+                  title: '核验紧性前提',
+                  paragraphs: ['直接引用 [$X$ 紧](marginnote4app://note/BASE_COMPACT)。']
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const badFlagPlan = copy(basePlan);
+    badFlagPlan.proofTrees[0].allowAdditionalProof = 'yes';
+    assert.throws(() => Prep.validate(badFlagPlan), /chapter-prep-invalid-allow-additional-proof/);
+
+    const prep1 = Prep.preview(h.owner, basePlan);
+    const r1 = copy(await Prep.apply(h.owner, basePlan, prep1));
+    assert.equal(r1.status, 'complete');
+    assert.deepEqual(r1.skippedProofTreeIds || [], [], 'allowAdditionalProof must bypass non-empty proof field skip');
+    const targetNode = h.nodes.get('PROP_WITH_HANDWRITING');
+    assert.equal(targetNode.childNotes.length, 1);
+    assert.equal(targetNode.childNotes[0].noteTitle, '终衍接触链证法');
+    assert.equal(targetNode.childNotes[0].childNotes.length, 1);
+    assert.equal(targetNode.childNotes[0].childNotes[0].noteTitle, '核验紧性前提');
+
+    // Re-importing another package with the same pink proof subtree must idempotently skip
+    const replayPlan = copy(basePlan);
+    replayPlan.requestId = 'req-additional-proof-2';
+    const prep2 = Prep.preview(h.owner, replayPlan);
+    const r2 = copy(await Prep.apply(h.owner, replayPlan, prep2));
+    assert.equal(r2.status, 'complete');
+    assert.deepEqual(r2.skippedProofTreeIds, ['PROP_WITH_HANDWRITING'], 'duplicate pink subtree must still skip idempotently');
+    assert.equal(targetNode.childNotes.length, 1, 'no duplicate method root created');
+  }
+
   console.log('chapter-prep-proof-trees-regression ok');
 })().catch(err => {
   console.error(err);

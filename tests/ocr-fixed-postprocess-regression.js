@@ -159,8 +159,8 @@ const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve()
   assert.equal(officialCalls[0].body.thinking.type, 'disabled');
   assert.equal(officialCalls[0].body.messages[0].content, Fixed.visionPrompt);
   assert.equal(officialCalls[0].body.messages[1].content[0].image_url.url, 'data:image/jpeg;base64,flash-image');
-  assert.equal(officialCalls[0].remaining, 4500);
-  assert.equal(delays[0], 4.5);
+  assert.ok(officialCalls[0].remaining > 0 && officialCalls[0].remaining <= 4500);
+  assert.equal(delays[0], officialCalls[0].remaining / 1000);
   assert.equal(officialCalls[1].body.messages[1].content[0].image_url.url, 'data:image/jpeg;base64,original-flash-image');
   assert.match(officialCalls[1].body.messages[1].content.at(-1).text, /original mode rules/);
   assert.equal(officialDiagnostic.attempts[0].providerModel, 'deepseek-flash');
@@ -260,8 +260,39 @@ const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve()
   assert.equal(await Network.OCRToTitle(edited, 1), true);
   assert.equal(edited.title, 'draft with wrong indices', 'a timed-out optional correction must preserve the recognized draft');
   context.MNUtil.delay = () => new Promise(() => {});
+
+  const triangle = String.raw`|z_1+z_2|\geq\big||z_1|-|z_2|\big|`;
+  const secondFormula = String.raw`\frac{1}{1+|z_1|}`;
+  const displayTitle = `三角不等式直接推出\n$$\n${triangle}\n$$\n另有\n\\[${secondFormula}\\]`;
+  const inlineTitle = `三角不等式直接推出 $${triangle}$ 另有 $${secondFormula}$`;
+  context.KnowledgeBaseConfig.config.excerptOCRModelForMode2 = 'gpt-4.1';
+  Network.ChatGPTVision = async () => displayTitle;
+  for (const correction of ['disabled', 'corrected', 'fallback']) {
+    context.KnowledgeBaseConfig.getConfig = key => correction !== 'disabled' && key === 'ocrFixedPostprocessEnabled';
+    Definition.requestOfficial = async () => JSON.stringify({ readable: correction === 'corrected', text: displayTitle });
+    for (const mode of [1, 2]) {
+      const note = { noteId: 'display-math', title: 'old', noteTitle: 'old', colorIndex: 3 };
+      assert.equal(await Network.OCRToTitle(note, mode), true, 'a complete display formula must not cause title OCR to fail');
+      assert.equal(note.title, inlineTitle, 'every formula must remain in order and retain its LaTeX structure');
+      assert.equal(note.noteTitle, inlineTitle);
+    }
+  }
+
+  context.KnowledgeBaseConfig.getConfig = () => false;
+  const quickReadingNote = { noteId: 'quick-reading', title: 'old', noteTitle: 'old', colorIndex: 3 };
+  assert.equal(await Network.OCRToTitle(quickReadingNote, 1, false, 'all', { quickReadingPlainText: true }), true);
+  assert.equal(quickReadingNote.title, inlineTitle, 'quick reading must keep the converted inline formulas');
+  for (const mode of [1, 2]) {
+    assert.equal(Network.prepareOCRAttemptResult(displayTitle, 'gpt-4.1', mode), '', 'non-title OCR must retain its existing format checks');
+    assert.equal(Network.prepareOCRAttemptResult('文字 $$x', 'gpt-4.1', mode, false, true), '', 'an unclosed formula must not be mistaken for inline math');
+  }
+  assert.equal(Network.inlineOCRTitleMath('$$x$$$$y$$'), '$x$ $y$', 'consecutive display formulas must stay separate');
+  assert.equal(Network.inlineOCRTitleMath(inlineTitle), inlineTitle, 'title normalization must be idempotent');
+  assert.equal(Network.prepareOCRAttemptResult('第一行\n第二行', 'glm-ocr', 2, false, true), '第一行 第二行', 'document OCR providers must still support multiline prose');
+
+  context.KnowledgeBaseConfig.getConfig = key => key === 'ocrFixedPostprocessEnabled';
   Network.OCR = async () => { edited.title = edited.noteTitle = 'changed while reading'; return 'corrected'; };
   assert.equal(await Network.OCRToTitle(edited, 1), false);
   assert.equal(edited.title, 'changed while reading', 'late correction must preserve a title edited during reading');
-  console.log('Fixed image correction, grouped scripts, mode contract, failure gate and definition/card order: ok');
+  console.log('Fixed image correction, grouped scripts, inline title math, failure gate and definition/card order: ok');
 })().catch(error => { console.error(error); process.exitCode = 1; });

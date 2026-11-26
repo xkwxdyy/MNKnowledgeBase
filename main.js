@@ -1628,6 +1628,22 @@ JSB.newAddon = function(mainPath){
       }
     },
 
+    resetToolbarUsage: async function() {
+      try {
+        const reset = await KBToolbarUsage.resetUsage()
+        if (!reset) return
+        MNUtil.showHUD(
+          reset.clearedCount > 0
+            ? `已清理 ${reset.clearedCount} 个旧分片，新一轮将从 part-0001 原地重计`
+            : '新一轮统计已就绪，将从 part-0001 开始记录',
+          2
+        )
+      } catch (error) {
+        KBToolbarUsage.logFailure('resetUsage', error)
+        MNUtil.showHUD('重置工具栏统计失败：' + error.message, 2)
+      }
+    },
+
     exportActualSearchIndex: function() {
       try {
         MNKnowledgeBaseClass.prototype.exportActualSearchIndexInternal.call(self)
@@ -3482,6 +3498,7 @@ JSB.newAddon = function(mainPath){
       this.tableItem('📤 导出历史索引卡点 JSON', 'exportHistoryIndexCheckpoint:'),
       this.tableItem('📤 导出持久化诊断日志', 'exportPersistentDiagnosticLog:'),
       this.tableItem('📤 导出工具栏使用统计', 'exportToolbarUsage:'),
+      this.tableItem('🔄 清空并开启新一轮统计', 'resetToolbarUsage:', button),
       this.tableItem(KBToolbarUsage.toggleTitle(), 'toggleToolbarUsage:', button),
       this.menuSeparator(),
       this.tableItem('🧭 诊断过程索引卡点', 'diagnoseIntermediateIndex:', button),

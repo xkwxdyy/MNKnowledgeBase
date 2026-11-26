@@ -19,7 +19,7 @@ const mnaiNotificationSource = fs.readFileSync(
 );
 const mnaiPatchSource = fs.readFileSync(path.join(root, '..', 'mnai', 'update-mnchatglm.py'), 'utf8');
 const fetchLatestAddonsSource = fs.readFileSync(
-  path.join(root, '..', 'batch_fetch_latest_addons.sh'),
+  path.join(root, '..', 'fetch.zsh'),
   'utf8',
 );
 

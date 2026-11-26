@@ -764,6 +764,90 @@ const flush = async () => {
     assert.ok(h.calls.some(c => c[0] === 'broadcast' && c[1] === 'AddonBroadcast' && String(c[2]).includes('packageId=pkg-sw-workbench')));
   }
 
+  // 11. MNNotification progress reporter emits stage updates outside undoGrouping and closes on both success and failure
+  {
+    const h = createHarness();
+    const events = [];
+    let insideUndo = false;
+    h.ctx.MNUtil.delay = async () => { await new Promise(r => setImmediate(r)); };
+    const origUndo = h.ctx.MNUtil.undoGrouping;
+    h.ctx.MNUtil.undoGrouping = fn => {
+      insideUndo = true;
+      try { return origUndo(fn); } finally { insideUndo = false; }
+    };
+    h.ctx.MNNotification = {
+      async progress(title, desc, percent) {
+        assert.equal(insideUndo, false, 'MNNotification.progress must stay outside undoGrouping');
+        events.push({ kind: 'progress', title, desc, percent });
+        return { success: true, id: 'notif-atoms-1' };
+      },
+      async setProgress(id, percent, opts) {
+        assert.equal(insideUndo, false, 'MNNotification.setProgress must stay outside undoGrouping');
+        events.push({ kind: 'setProgress', id, percent, title: opts && opts.title, desc: opts && opts.desc });
+        return { success: true };
+      },
+      async removeNotification(id) {
+        events.push({ kind: 'remove', id });
+        return { success: true };
+      }
+    };
+
+    const progressPkg = {
+      schema: 'mnkb.research-atoms.v1',
+      requestId: 'atoms-progress-ok-001',
+      targetNoteId: 'LEMMA_4_6',
+      indexSources: ['intermediate'],
+      items: [
+        {
+          slotId: '$slot:p_atom_1',
+          role: '命题',
+          prefix: '素数 p 的有限域 ℤₚ 上的形式多项式 P∈ℤₚ[X] 的基本性质',
+          body: '若 deg P≤p-1 且 ∀x∈ℤₚ 有 P(x)=0, 则 P=0'
+        }
+      ],
+      pinPlan: {
+        packageId: 'pkg-progress-check',
+        folderDisplayName: '【进度测试】原子工作台',
+        groups: [{ id: 'g1', name: '新建原子', order: 0 }],
+        items: [{ itemId: 'p1', type: 'card', cardRef: '$slot:p_atom_1', groupId: 'g1' }]
+      }
+    };
+
+    const preview = h.Atoms.preview(h.owner, progressPkg);
+    const receipt = await h.Atoms.apply(h.owner, progressPkg, preview);
+    assert.equal(receipt.status, 'complete');
+    assert.equal(events[0].kind, 'progress');
+    assert.equal(events[0].title, '导入原子卡片');
+    assert.match(events[0].desc, /阶段 1\/4/);
+    assert.ok(events.some(e => e.kind === 'setProgress' && /阶段 2\/4/.test(e.desc)));
+    assert.ok(events.some(e => e.kind === 'setProgress' && /阶段 3\/4/.test(e.desc)));
+    assert.ok(events.some(e => e.kind === 'setProgress' && /阶段 4\/4/.test(e.desc)));
+    const removes = events.filter(e => e.kind === 'remove');
+    assert.equal(removes.length, 1, 'progress notification must be closed exactly once');
+    assert.equal(removes[0].id, 'notif-atoms-1');
+
+    // Failure path also closes the progress notification cleanly
+    events.length = 0;
+    const failPkg = {
+      schema: 'mnkb.research-atoms.v1',
+      requestId: 'atoms-progress-fail-001',
+      targetNoteId: 'LEMMA_4_6',
+      indexSources: ['intermediate'],
+      items: [
+        {
+          slotId: '$slot:p_atom_fail',
+          role: '命题',
+          prefix: '素数 p 的有限域 ℤₚ 上的形式多项式 P∈ℤₚ[X] 的基本性质',
+          body: '任意非零多项式至少有一个非零系数'
+        }
+      ]
+    };
+    const failPreview = h.Atoms.preview(h.owner, failPkg);
+    h.ctx.MNUtil.undoGrouping = () => { throw new Error('simulated-native-failure'); };
+    await assert.rejects(() => h.Atoms.apply(h.owner, failPkg, failPreview), /simulated-native-failure/);
+    assert.equal(events.filter(e => e.kind === 'remove').length, 1, 'progress notification must close on failure');
+  }
+
   console.log('Research atoms import regression checks passed');
 })().catch(error => {
   console.error(error);

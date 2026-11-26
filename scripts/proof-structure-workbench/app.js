@@ -28,7 +28,12 @@
     const title = Core.stripHtml(firstLine).replace(/^#{1,6}\s+/, '').replace(/\*\*|__|`|\$/g, '');
     return title.length > 100 ? `${title.slice(0, 100)}…` : title;
   };
-  const label = item => labels[item.htmlMDType || item.detailedType] || '评论';
+  const label = item => {
+    const key = item.htmlMDType || item.detailedType;
+    if (labels[key]) return labels[key];
+    if (/^level[1-9]\d*$/.test(String(key || ''))) return '小节';
+    return '评论';
+  };
   const flatNodes = () => state.parsed ? Core.flatten(state.parsed.tree) : [];
   const findItem = id => state.parsed && (state.parsed.items.find(item => item.id === id) || state.parsed.tree);
 

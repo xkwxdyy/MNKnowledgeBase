@@ -111,8 +111,23 @@
       return match && match[1] ? decodeHtmlEntityText(match[1]).trim() : '';
     }
 
+    function parseHtmlMDLevelNumber(type) {
+      const match = String(type || '').trim().toLowerCase().match(/^level([1-9]\d*)$/);
+      return match ? Number(match[1]) : null;
+    }
+
+    function isHtmlMDNavType(type) {
+      return HTML_MD_NAV_TYPES.has(type) || parseHtmlMDLevelNumber(type) !== null;
+    }
+
+    function getHtmlMDNavTypeMeta(type) {
+      if (HTML_MD_NAV_TYPE_META[type]) return HTML_MD_NAV_TYPE_META[type];
+      if (parseHtmlMDLevelNumber(type) !== null) return { icon: '·', prefix: '' };
+      return {};
+    }
+
     function normalizeHtmlMDAnchorTitle(rawContent, type) {
-      const meta = HTML_MD_NAV_TYPE_META[type] || {};
+      const meta = getHtmlMDNavTypeMeta(type);
       let content = decodeHtmlEntityText(rawContent || '')
         .replace(/\r?\n/g, ' ')
         .replace(/\s+/g, ' ')
@@ -131,9 +146,9 @@
     function getHtmlMDAnchorDepth(type) {
       const normalizedType = String(type || '').trim().toLowerCase();
       if (normalizedType === 'goal' || normalizedType === 'level1') return 1;
-      const levelMatch = normalizedType.match(/^level([2-5])$/);
-      if (levelMatch) {
-        return Math.max(2, Math.min(5, Number(levelMatch[1]) || 2));
+      const levelNum = parseHtmlMDLevelNumber(normalizedType);
+      if (levelNum !== null && levelNum >= 2) {
+        return levelNum;
       }
       return 1;
     }
@@ -141,9 +156,9 @@
     function getHtmlMDGroupRank(type) {
       const normalizedType = String(type || '').trim().toLowerCase();
       if (normalizedType === 'method') return 0;
-      const levelMatch = normalizedType.match(/^level([1-5])$/);
-      if (levelMatch) {
-        return Number(levelMatch[1]);
+      const levelNum = parseHtmlMDLevelNumber(normalizedType);
+      if (levelNum !== null) {
+        return levelNum;
       }
       return null;
     }
@@ -159,14 +174,14 @@
       if (!/^<span\b/i.test(stripped.cleanText)) return null;
 
       const type = (comment.htmlMarkdownType || extractHtmlMDAttr(stripped.cleanText, 'id') || '').trim();
-      if (!HTML_MD_NAV_TYPES.has(type)) return null;
+      if (!isHtmlMDNavType(type)) return null;
 
       const contentMatch = stripped.cleanText.match(/<span[^>]*>([\s\S]*?)<\/span>/i);
       const title = normalizeHtmlMDAnchorTitle(
         comment.htmlMarkdownContent || (contentMatch && contentMatch[1]) || '',
         type
       );
-      const meta = HTML_MD_NAV_TYPE_META[type] || {};
+      const meta = getHtmlMDNavTypeMeta(type);
 
       return {
         uid: `htmlmd-${position}`,

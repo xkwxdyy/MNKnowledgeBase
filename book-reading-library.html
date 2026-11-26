@@ -27,54 +27,65 @@
     .meta, #empty { color: var(--color-muted); }
     .meta { font-size: var(--text-sm); } .send { color: var(--color-accent-strong); flex: none; }
     #error, .error { color: var(--color-red); overflow-wrap: anywhere; } #error:not(:empty) { padding: 8px 20px; }
+    .book-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .more { position: relative; flex: none; }
+    .more summary { display: grid; place-items: center; list-style: none; cursor: pointer; min-width: 32px; min-height: var(--control-height); border-radius: var(--radius-md); }
+    .more summary::-webkit-details-marker { display: none; }
+    .more summary:focus-visible { outline: 2px solid var(--color-focus); }
+    .menu { position: absolute; z-index: 2; inset-inline-end: 0; min-width: max-content; display: grid; gap: 4px; padding: 6px; border: 1px solid var(--color-rule); background: var(--color-paper); border-radius: var(--radius-md); }
+    #removed[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); }
+    dialog { width: min(360px, calc(100% - 24px)); padding: 18px; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper); color: var(--color-ink); }
+    dialog::backdrop { background: rgb(0 0 0 / 24%); }
+    dialog p { overflow-wrap: anywhere; }
+    dialog input[hidden] { display: none; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
     @media(max-width: 500px) {
       .layout { display: flex; flex-direction: column; }
       nav { max-height: 36%; flex-shrink: 0; } .sections { flex: 1; }
       header, .sections { padding: 12px; }
     }
-    #destination { padding: 16px 20px; border-top: 1px solid var(--color-rule); background: var(--color-paper-2); max-height: 52vh; overflow: auto; }
-    #destination[hidden], #more[hidden] { display: none; }
-    .dest-head, .dest-footer { display: flex; align-items: center; gap: 10px; } .dest-head strong, #chosen { flex: 1; overflow-wrap: anywhere; }
-    #target-list, #existing { display: flex; flex-direction: column; gap: 4px; }
-    #target-list { max-height: 16vh; overflow: auto; }
-    .choice { text-align: left; overflow-wrap: anywhere; } .choice[aria-pressed="true"] { color: var(--color-accent-strong); background: var(--color-accent-soft); border-color: var(--color-accent); }
-    #existing:not(:empty), #warning:not(:empty), #target-filter, .dest-footer { margin-top: 8px; }
-    #warning { color: var(--color-amber); } #import { color: var(--color-accent-ink); background: var(--color-accent); }
   </style>
 </head>
 <body>
 <main>
-  <header><h1>书目顺读库</h1><button id="refresh" type="button" title="刷新书目与导入状态" aria-label="刷新书目与导入状态">↻</button></header>
+  <header><h1>书目顺读库</h1><button id="removed" type="button" aria-pressed="false">已移除</button><button id="refresh" type="button" title="刷新书目与导入状态" aria-label="刷新书目与导入状态">↻</button></header>
   <div id="error" role="status"></div>
   <div class="layout">
     <nav aria-label="书目"><input id="filter" type="search" placeholder="搜索书目或章节" aria-label="搜索书目或章节"><div id="books"></div></nav>
-    <section class="sections"><h2 id="title"></h2><div id="rows"></div><p id="empty" role="status">正在读取书目…</p></section>
+    <section class="sections"><div class="book-head"><h2 id="title"></h2><div id="book-actions"></div></div><div id="rows"></div><p id="empty" role="status">正在读取书目…</p></section>
   </div>
-  <section id="destination" hidden aria-label="章节导入位置">
-    <div class="dest-head"><strong id="section-title"></strong><button id="dismiss" title="关闭位置选择" aria-label="关闭位置选择">×</button></div>
-    <div id="existing"></div>
-    <input id="target-filter" type="search" placeholder="搜索 MNPinner 文件夹或面板分组" aria-label="搜索导入位置">
-    <div id="target-list"></div><button id="more" hidden>显示更多位置</button>
-    <div id="warning" role="status"></div>
-    <div class="dest-footer"><span id="chosen"></span><button id="import">导入章节</button></div>
-  </section>
 </main>
+<dialog id="editor" aria-labelledby="edit-title">
+  <form id="edit-form">
+    <h2 id="edit-title"></h2>
+    <p id="edit-text"></p>
+    <input id="edit-name" aria-label="名称" maxlength="200">
+    <div id="edit-error" role="status" class="error"></div>
+    <div class="dialog-actions">
+      <button id="edit-cancel" type="button">取消</button>
+      <button id="edit-save" type="submit">保存</button>
+    </div>
+  </form>
+</dialog>
 <script>
 'use strict'
 const byId = id => document.getElementById(id)
 const labels = { '': '待导入', legacy: '曾尝试发送，导入状态未知', unconfirmed: '尚无导入回执，请核对位置',
-  received: '曾收到，尚无导入回执', complete: '已导入', failed: '导入失败', cancelled: '已取消', 'not-sent': '未发出' }
-let books = [], selected = '', waiting = false, timeout, preview = null, target = null, limit = 35, active = null
-const same = (a, b) => a && b && a.node === b.node && (a.group || '') === (b.group || '')
+  received: '曾收到，尚无导入回执', complete: '已导入', updated: '有更新，待导入', failed: '导入失败', cancelled: '已取消', 'not-sent': '未发出' }
+let books = [], selected = '', waiting = false, archiveUnavailable = false, timeout
+let revision = '', showingRemoved = false, edit = null, submittingEdit = false
 function send(host, params = {}) {
   if (waiting) return
   waiting = true
+  byId('error').textContent = ''
   draw()
-  timeout = setTimeout(() => {
-    waiting = false
-    byId('error').textContent = '尚未收到结果，请刷新后核对。'
-    draw()
-  }, host === 'bookreadingcommit' ? 30000 : 8000)
+  if (host === 'bookreadingrefresh') {
+    timeout = setTimeout(() => {
+      waiting = false
+      byId('error').textContent = '尚未收到结果，请刷新后核对。'
+      draw()
+    }, 8000)
+  }
   const query = Object.entries(params).map(([key, value]) => key + '=' + encodeURIComponent(value)).join('&')
   window.location.href = 'mnknowledgebase-comment://' + host + (query ? '?' + query : '')
 }
@@ -84,107 +95,119 @@ function button(label, action, style) {
   if (style) el.className = style
   return el
 }
-function resetDestination() {
-  active = null; preview = null; target = null
-  byId('destination').hidden = true
+function manage(kind, book, section) {
+  const name = section ? section.title : book.bookTitle
+  const params = {book: book.bookKey, revision}
+  if (section) params.section = section.sectionId
+  if (kind === 'restore') {
+    selected = book.bookKey
+    send('bookreadingrestore', params)
+    return
+  }
+  edit = {kind, params}
+  const renaming = kind === 'rename'
+  byId('edit-title').textContent = renaming ? '重命名' : '移出顺读库'
+  byId('edit-text').textContent = renaming ? name : '移出「' + name + '」？可在「已移除」中恢复。'
+  byId('edit-name').value = name
+  byId('edit-name').hidden = !renaming
+  byId('edit-name').required = renaming
+  byId('edit-error').textContent = ''
+  byId('edit-save').textContent = renaming ? '保存' : '移除'
+  byId('editor').showModal()
+  if (renaming) { byId('edit-name').focus(); byId('edit-name').select() }
 }
-function choose(t) { target = t; drawDestination() }
-function drawDestination() {
-  const visible = active && preview && preview.bookKey === active.book && preview.sectionId === active.section
-  byId('destination').hidden = !visible
-  if (!visible) return
-  byId('section-title').textContent = active.title
-  const existing = byId('existing'), list = byId('target-list')
-  existing.replaceChildren(); list.replaceChildren()
-  const old = preview.existing.find(t => same(t, target))
-  const elsewhere = preview.existing.length > 0 && target && !old
-  for (const t of preview.existing) {
-    const label = '已有位置 · ' + t.label + ' · ' + t.count + '/' + active.count + (t.complete ? '' : ' · 待复核')
-    const el = button(label, () => choose(t), 'choice')
-    el.disabled = waiting || !t.available
-    el.setAttribute('aria-pressed', String(!!same(t, target))); existing.append(el)
+function actions(book, section) {
+  const target = section || book
+  if (target.removed) {
+    const restore = button('恢复', () => manage('restore', book, section))
+    restore.disabled = waiting
+    return restore
   }
-  const terms = byId('target-filter').value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean)
-  const matches = preview.targets.filter(t => terms.every(term => t.label.toLocaleLowerCase().includes(term)))
-  for (const t of matches.slice(0, limit)) {
-    const el = button((t.group ? '分组 · ' : '文件夹 · ') + t.label, () => choose(t), 'choice')
-    el.setAttribute('aria-pressed', String(!!same(t, target))); el.disabled = waiting; list.append(el)
+  if (book.removed || showingRemoved) return document.createTextNode('')
+  const details = document.createElement('details'), summary = document.createElement('summary'), menu = document.createElement('div')
+  details.className = 'more'; menu.className = 'menu'
+  summary.textContent = '⋯'; summary.title = '更多操作'; summary.setAttribute('aria-label', (section ? section.title : book.bookTitle) + '的更多操作')
+  for (const [kind, label] of [['rename', '重命名'], ['remove', '移除']]) {
+    const item = button(label, () => { details.open = false; manage(kind, book, section) })
+    item.disabled = waiting
+    menu.append(item)
   }
-  if (!matches.length) list.textContent = '没有匹配的位置。'
-  byId('more').hidden = matches.length <= limit
-  byId('warning').textContent = elsewhere ? '该章节已导入其他位置。另存会在所选位置建立一份副本。'
-    : !target && preview.existing.length > 1 ? '已有多个导入位置，请选择要复核的位置。' : ''
-  byId('chosen').textContent = target ? target.label : '请选择导入位置。'
-  const confirm = byId('import')
-  confirm.disabled = waiting || !target
-  confirm.textContent = elsewhere ? '另存到此位置' : old ? '复核已有位置' : '导入章节'
+  details.append(summary, menu)
+  return details
 }
 function draw() {
   const query = byId('filter').value.trim().toLocaleLowerCase()
   const matches = title => String(title || '').toLocaleLowerCase().includes(query)
-  const visible = books.filter(book => matches(book.bookTitle) || book.sections.some(sec => matches(sec.title)))
+  const inView = book => book.sections.filter(sec => showingRemoved ? book.removed || sec.removed : !sec.removed)
+  const visible = books.filter(book => showingRemoved ? book.removed || inView(book).length : !book.removed)
+    .filter(book => matches(book.bookTitle) || inView(book).some(sec => matches(sec.title)))
   const book = visible.find(item => item.bookKey === selected) || visible[0]
-  byId('books').replaceChildren(); byId('rows').replaceChildren()
+  byId('books').replaceChildren(); byId('rows').replaceChildren(); byId('book-actions').replaceChildren()
   byId('title').textContent = book ? book.bookTitle : ''
   byId('refresh').disabled = waiting
-  byId('empty').textContent = book ? '' : query ? '没有匹配的书目或章节。' : '导入章节预备包后，书目和章节会显示在此处。'
+  byId('removed').setAttribute('aria-pressed', String(showingRemoved))
+  byId('empty').textContent = book || archiveUnavailable ? '' : query ? '没有匹配的书目或章节。'
+    : showingRemoved ? '暂无已移除的书目或章节。' : '导入章节预备包后，书目和章节会显示在此处。'
   for (const item of visible) {
-    const control = button(item.bookTitle, () => { selected = item.bookKey; resetDestination(); draw() })
+    const control = button(item.bookTitle, () => { selected = item.bookKey; draw() })
     control.setAttribute('aria-current', String(item === book)); byId('books').append(control)
   }
-  if (book) {
-    const sections = book.sections.filter(sec => matches(book.bookTitle) || matches(sec.title))
-    if (!sections.length) byId('empty').textContent = '当前书目尚无章节。'
-    for (const sec of sections) {
-      const row = document.createElement('div'), detail = document.createElement('div'), meta = document.createElement('div')
-      row.className = 'row'; detail.className = 'detail'; meta.className = 'meta'
-      detail.textContent = sec.title
-      meta.textContent = sec.pinCount + ' 条 · ' + (labels[sec.status] || '状态未知')
-      if (sec.status === 'complete') {
-        if (sec.targetLabel) meta.textContent += ' · ' + sec.targetLabel
-        if (Number.isInteger(sec.imported)) meta.textContent += ' · 新增 ' + sec.imported + ' 条'
-        if (sec.verifiedExisting) meta.textContent += ' · 已存在 ' + sec.verifiedExisting + ' 条'
-      }
-      detail.append(meta)
-      if (sec.error && ['failed', 'not-sent'].includes(sec.status)) {
-        const message = document.createElement('div')
-        message.className = 'meta error'; message.textContent = sec.error; detail.append(message)
-      }
-      const control = button(sec.status ? '核对位置' : '选择位置', () => {
-        resetDestination(); active = {book: book.bookKey, section: sec.sectionId, title: sec.title, count: sec.pinCount}
-        send('bookreadingpreview', {book: active.book, section: active.section})
-      }, 'send')
-      control.disabled = waiting
-      row.append(detail, control); byId('rows').append(row)
+  if (!book) return
+  byId('book-actions').append(actions(book))
+  const sections = inView(book).filter(sec => matches(book.bookTitle) || matches(sec.title))
+  if (!sections.length) byId('empty').textContent = '当前书目尚无章节。'
+  for (const sec of sections) {
+    const row = document.createElement('div'), detail = document.createElement('div'), meta = document.createElement('div')
+    row.className = 'row'; detail.className = 'detail'; meta.className = 'meta'
+    detail.textContent = sec.title
+    meta.textContent = sec.pinCount + ' 条 · ' + (labels[sec.status] || '状态未知')
+    if (sec.status === 'complete') {
+      if (sec.targetLabel) meta.textContent += ' · ' + sec.targetLabel
+      if (Number.isInteger(sec.imported)) meta.textContent += ' · 新增 ' + sec.imported + ' 条'
+      if (sec.verifiedExisting) meta.textContent += ' · 已存在 ' + sec.verifiedExisting + ' 条'
     }
+    detail.append(meta)
+    if (sec.error && ['failed', 'not-sent'].includes(sec.status)) {
+      const message = document.createElement('div')
+      message.className = 'meta error'; message.textContent = sec.error; detail.append(message)
+    }
+    row.append(detail)
+    if (!showingRemoved) {
+      const control = button('选择位置', () => send('bookreadingpreview', {book: book.bookKey, section: sec.sectionId}), 'send')
+      control.title = '在 MN Pinner 中选择导入文件夹'
+      control.disabled = waiting
+      row.append(control, actions(book, sec))
+    } else if (!book.removed) row.append(actions(book, sec))
+    byId('rows').append(row)
   }
-  drawDestination()
 }
 window.renderBookLibrary = function(data) {
   clearTimeout(timeout); waiting = !!data.busy; books = data.books || []
-  const next = data.preview
-  if (active && next && active.book === next.bookKey && active.section === next.sectionId) {
-    if (!preview || next.requestId !== preview.requestId) {
-      limit = 35; byId('target-filter').value = ''
-      const available = next.existing.length === 1 && next.existing[0].available && next.existing[0].complete
-      const preferred = next.existing.length ? (available ? next.existing[0] : null) : data.lastTarget
-      target = next.targets.find(t => same(t, preferred)) || null
-    }
-    preview = next
-  } else if (!next) { preview = null; target = null }
-  byId('error').textContent = data.error || ''; draw(); return true
+  archiveUnavailable = !!data.archiveUnavailable
+  revision = data.revision || ''
+  if (submittingEdit) {
+    submittingEdit = false
+    byId('edit-save').disabled = false
+    if (data.error) byId('edit-error').textContent = data.error
+    else byId('editor').close()
+  } else byId('error').textContent = data.error || ''
+  draw(); return true
 }
-byId('filter').oninput = () => { resetDestination(); draw() }
+byId('edit-form').onsubmit = event => {
+  event.preventDefault()
+  if (!edit || waiting) return
+  const params = {...edit.params}
+  if (edit.kind === 'rename') params.title = byId('edit-name').value.trim()
+  submittingEdit = true
+  byId('edit-save').disabled = true
+  byId('edit-error').textContent = ''
+  send('bookreading' + edit.kind, params)
+}
+byId('edit-cancel').onclick = () => byId('editor').close()
+byId('editor').onclose = () => { edit = null }
+byId('removed').onclick = () => { showingRemoved = !showingRemoved; draw() }
+byId('filter').oninput = draw
 byId('refresh').onclick = () => send('bookreadingrefresh')
-byId('target-filter').oninput = () => { limit = 35; drawDestination() }
-byId('more').onclick = () => { limit += 60; drawDestination() }
-byId('dismiss').onclick = () => { resetDestination(); draw() }
-byId('import').onclick = () => {
-  if (!preview || !target || !active || waiting) return
-  const copy = preview.existing.length > 0 && !preview.existing.some(t => same(t, target))
-  send('bookreadingcommit', { book:active.book, section:active.section, request:preview.requestId,
-    node:target.node, group:target.group || '', copy:copy ? '1' : '0' })
-}
 send('bookreadingrefresh')
 </script>
 </body>

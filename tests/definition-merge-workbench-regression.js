@@ -101,7 +101,8 @@ const main = read('main.js');
 const utils = read('utils.js');
 const menu = readRepo('mntoolbar/mntoolbar/xdyy_menu_registry.js');
 const actions = readRepo('mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
-const batchBuild = readRepo('batch_build_addons.sh');
+const batchBuild = readRepo('build.zsh');
+const batchPayload = require('../build/build.js').loadPayload();
 const triggerStart = actions.indexOf('global.registerCustomAction("openDefinitionMergeWorkbenchWebview"');
 const triggerEnd = actions.indexOf('\n\n\n', triggerStart);
 const trigger = actions.slice(triggerStart, triggerEnd === -1 ? undefined : triggerEnd);
@@ -171,12 +172,14 @@ assert(trigger.includes('只有选中的卡片及其直接父卡片都是定义�
 assert(!trigger.includes('focusNotes'), 'definition merge trigger must not infer target from multi-focus candidates');
 assert(menu.includes('定义卡合并工作台（当前卡与父卡）'));
 
+assert.match(batchBuild, /loadPayload\(\)\.join.*"\$full_path\/build\/build\.js"/,
+  'batch build must load the project runtime payload');
 [
   'definition-merge-workbench.html',
   'styles/definition-merge-workbench.css',
   'scripts/definition-merge-workbench/core.js',
   'scripts/definition-merge-workbench/app.js',
-].forEach((file) => assert(batchBuild.includes(file), `batch build missing ${file}`));
+].forEach((file) => assert(batchPayload.includes(file), `batch build payload missing ${file}`));
 
 // Exercise the actual Toolbar callback with the production data provider and opener.
 // Native rendering and note storage are doubles; preflight is never replaced.

@@ -78,6 +78,41 @@ make(mixedReferences);
 assert.deepEqual(contents(mixedReferences, '证明'), [earlierProof, newInk, markdownReference, mergedReference, proofReference]);
 assert.deepEqual(contents(mixedReferences, '应用'), [olderApp]);
 
+// The first handwritten block starts the proof, even when another reference
+// sits between it and the final handwritten block.
+const linkedInk = { type: 'mergedImageCommentWithDrawing', hash: 'ink-with-source-link' };
+const finalInk = { type: 'imageCommentWithDrawing', hash: 'final-ink' };
+for (const [leadingLink, middleLink, trailingLinks] of [
+  [olderApp, proofReference, []],
+  [markdownReference, mergedReference, [proofReference]],
+]) {
+  const appendedProof = [linkedInk, middleLink, finalInk, ...trailingLinks];
+  const expectedProof = [earlierProof, ...appendedProof];
+  const note = makeCompleteProposition([leadingLink, ...appendedProof]);
+  note.comments.splice(1, 0, earlierProof);
+  for (let repeat = 0; repeat < 2; repeat++) {
+    assert.equal(make(note), note);
+    const proofItems = contents(note, '证明');
+    assert.deepEqual(proofItems, expectedProof);
+    proofItems.forEach((item, index) => assert.equal(item, expectedProof[index]));
+    assert.deepEqual(contents(note, '应用'), [leadingLink]);
+  }
+}
+
+for (const type of ['imageComment', 'mergedImageComment']) {
+  const image = { type, hash: 'original-image-bytes' };
+  for (const appendedProof of [[image], [image, markdownReference, newInk], [newInk, image, proofReference]]) {
+    const note = makeCompleteProposition([olderApp, ...appendedProof]);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      assert.equal(make(note), note);
+      const proofItems = contents(note, '证明');
+      assert.deepEqual(proofItems, appendedProof, `${type}: images must not split proof content`);
+      assert.equal(proofItems[appendedProof.indexOf(image)], image);
+      assert.deepEqual(contents(note, '应用'), [olderApp]);
+    }
+  }
+}
+
 const applicationList = { type: 'markdownComment', text: '- [应用](marginnote4app://note/APP)' };
 for (const tail of [[olderApp, proofReference], [olderApp, newInk, applicationList]]) {
   const note = makeCompleteProposition(tail);

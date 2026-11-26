@@ -23,7 +23,11 @@ var KBToolbarUsage = (() => {
     if (!request || request.window !== MNUtil.currentWindow || request.windowToken !== params.windowToken) return false;
     pending.delete(params.requestId);
     clearTimeout(request.timer);
-    request.resolve(params.ok === 1 || params.ok === '1', String(params.errorMessage || '').slice(0, 240));
+    request.resolve(
+      params.ok === 1 || params.ok === '1',
+      String(params.errorMessage || '').slice(0, 240),
+      { clearedCount: Number(params.clearedCount) || 0, roundId: String(params.roundId || '') }
+    );
     return true;
   }
   function request(action, enabled) {
@@ -32,7 +36,7 @@ var KBToolbarUsage = (() => {
     const requestId = 'usage-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
     return new Promise(resolve => {
       const timer = setTimeout(() => { pending.delete(requestId); resolve({ requestId, windowToken: token, ready: false, timedOut: true }); }, 2000);
-      pending.set(requestId, { timer, window: MNUtil.currentWindow, windowToken: token, resolve: (ok, errorMessage) => resolve({ requestId, windowToken: token, ready: ok, timedOut: false, errorMessage }) });
+      pending.set(requestId, { timer, window: MNUtil.currentWindow, windowToken: token, resolve: (ok, errorMessage, extra) => resolve({ requestId, windowToken: token, ready: ok, timedOut: false, errorMessage, ...(extra || {}) }) });
       try {
         MNUtil.postNotification('AddonBroadcast', { message: 'mntoolbar?action=' + action + '&source=mnknowledgebase&requestId=' + requestId + '&windowToken=' + token + (enabled === undefined ? '' : '&enabled=' + !!enabled) });
       } catch (_) { clearTimeout(timer); pending.delete(requestId); resolve({ requestId, windowToken: token, ready: false, timedOut: true }); }
@@ -43,14 +47,30 @@ var KBToolbarUsage = (() => {
       const manifest = read(rootPath() + '/snapshots/' + requestResult.requestId + '.json');
       if (manifest.requestId !== requestResult.requestId || manifest.schemaVersion !== 1 || !Array.isArray(manifest.files)) throw new Error('统计快照校验失败');
       const files = manifest.files.map(name => {
-        if (!new RegExp('^' + requestResult.requestId + '-\\d{4}-\\d{2}-\\d{2}(?:-\\d{6})?\\.json$').test(name)) throw new Error('统计快照路径无效');
+        if (!new RegExp('^' + requestResult.requestId + '-(?:part-\\d{4}|\\d{4}-\\d{2}-\\d{2}(?:-\\d{6})?)\\.json$').test(name)) throw new Error('统计快照路径无效');
         return rootPath() + '/snapshots/' + name;
       });
-      return { files, cutoff: manifest.cutoff, fresh: true, sourceId: manifest.sourceId, writeFailureObserved: manifest.writeFailureObserved === true };
+      return { files, cutoff: manifest.cutoff, roundId: manifest.roundId || null, roundStartedAt: manifest.roundStartedAt || null, fresh: true, sourceId: manifest.sourceId, writeFailureObserved: manifest.writeFailureObserved === true };
     }
     if (!requestResult.timedOut) throw new Error('工具栏统计快照生成失败，未导出不完整数据' + (requestResult.errorMessage ? '：' + requestResult.errorMessage : ''));
-    const files = list(rootPath()).filter(name => /^\d{4}-\d{2}-\d{2}(?:-\d{6})?\.json$/.test(name)).sort().map(name => rootPath() + '/' + name);
-    return { files, cutoff: null, fresh: false };
+    const listing = list(rootPath());
+    const legacyFiles = listing.filter(name => /^\d{4}-\d{2}-\d{2}(?:-\d{6})?\.json$/.test(name)).sort().map(name => rootPath() + '/' + name);
+    const partFiles = [];
+    let roundId = null, roundStartedAt = null;
+    if (NSFileManager.defaultManager().fileExistsAtPath(rootPath() + '/settings.json')) {
+      try {
+        const meta = read(rootPath() + '/settings.json');
+        if (meta && meta.roundId) roundId = meta.roundId;
+        if (meta && meta.roundStartedAt) roundStartedAt = meta.roundStartedAt;
+        if (meta && Number.isInteger(meta.activeParts) && meta.activeParts > 0) {
+          for (let i = 1; i <= meta.activeParts; i++) {
+            const name = 'part-' + String(i).padStart(4, '0') + '.json';
+            if (listing.includes(name)) partFiles.push(rootPath() + '/' + name);
+          }
+        }
+      } catch (_) {}
+    }
+    return { files: [...legacyFiles, ...partFiles], cutoff: null, roundId, roundStartedAt, fresh: false };
   }
   function aggregate(events, summary, seen) {
     const accepted = [];
@@ -105,6 +125,8 @@ var KBToolbarUsage = (() => {
       for (const row of Object.values(map)) row.activeDays = Object.keys(row.daily).length;
     }
     const metadata = { schemaVersion: 1, exportedAt: new Date().toISOString(), freshSnapshot: snapshot.fresh, writeFailureObserved, cutoff: snapshot.cutoff, countMeaning: 'user-triggered; not completion or success' };
+    if (snapshot.roundId) metadata.roundId = snapshot.roundId;
+    if (snapshot.roundStartedAt) metadata.roundStartedAt = snapshot.roundStartedAt;
     writer.append('],"metadata":' + JSON.stringify(metadata) + ',"summary":' + JSON.stringify(summary) + '}');
     return summary;
   }
@@ -157,11 +179,31 @@ var KBToolbarUsage = (() => {
     if (isEnabled() !== !enabled) throw new Error('统计开关状态未保存，请重试');
     return !enabled;
   }
+  async function resetUsage() {
+    const confirmed = await MNUtil.confirm(
+      '清空并开启新一轮统计',
+      '将清理旧分片并从 part-0001.json 原地覆写重新统计（不再堆积本地归档文件）。\n\n请先完成「导出工具栏使用统计」留底，确认开启新一轮吗？'
+    );
+    if (!confirmed) return null;
+    const result = await request('resetUsage');
+    if (!result.ready || result.windowToken !== windowToken(MNUtil.currentWindow)) {
+      throw new Error(result.timedOut ? '未收到工具栏响应，请确认新版 MNToolbar 已加载后重试' : '重置工具栏统计失败' + (result.errorMessage ? '：' + result.errorMessage : ''));
+    }
+    const legacyRemaining = list(rootPath()).filter(name => /^\d{4}-\d{2}-\d{2}(?:-\d{6})?\.json$/.test(name));
+    if (legacyRemaining.length > 0) throw new Error('重置后仍有旧统计分片残留，请检查目录状态');
+    const settingsPath = rootPath() + '/settings.json';
+    if (!NSFileManager.defaultManager().fileExistsAtPath(settingsPath)) throw new Error('重置后统计设置缺失，请检查目录状态');
+    const meta = read(settingsPath);
+    if (!meta || meta.activeParts !== 0 || (result.roundId && meta.roundId !== result.roundId)) {
+      throw new Error('重置后统计轮次状态未保存，请重试');
+    }
+    return { clearedCount: result.clearedCount || 0, roundId: result.roundId || '' };
+  }
   function logFailure(action, error) {
     const detail = { action, errorMessage: String(error && error.message || error), stack: String(error && error.stack || '') };
     try { KnowledgeBaseUtils.emitRuntimeLog('ERROR', detail.errorMessage, 'toolbarUsage.' + action, detail); } catch (_) {}
     try { KnowledgeBaseUtils.appendPersistentDiagnosticLog('mnknowledgebase.toolbarUsage', 'operation.failed', detail, 'ERROR'); } catch (_) {}
   }
-  return { receive, request, collectFiles, aggregate, exportFiles, exportUsage, isEnabled, toggleTitle, toggle, windowToken, logFailure };
+  return { receive, request, collectFiles, aggregate, exportFiles, exportUsage, isEnabled, toggleTitle, toggle, resetUsage, windowToken, logFailure };
 })();
 if (typeof module !== 'undefined') module.exports = KBToolbarUsage;

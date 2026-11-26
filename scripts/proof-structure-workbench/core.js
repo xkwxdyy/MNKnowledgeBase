@@ -9,6 +9,19 @@
   const semanticTypes = ['method', 'idea', 'key', 'question', 'alert', 'danger', 'case', 'step', 'check', 'sketch', 'remark'];
   const knownHtmlMDTypes = new Set(hierarchyTypes.concat(semanticTypes));
   const structuralTypes = new Set(hierarchyTypes.concat(['step']));
+  function parseLevelNumber(type) {
+    const match = text(type).trim().match(/^level([1-9]\d*)$/);
+    return match ? Number(match[1]) : null;
+  }
+  function isHierarchyType(type) {
+    return type === 'goal' || parseLevelNumber(type) !== null;
+  }
+  function isStructuralType(type) {
+    return isHierarchyType(type) || type === 'step';
+  }
+  function isKnownHtmlMDType(type) {
+    return knownHtmlMDTypes.has(type) || parseLevelNumber(type) !== null;
+  }
   const typeIcons = {
     root: '▣', goal: '◎', level1: '1', level2: '2', level3: '3', level4: '4', level5: '5',
     method: 'M', idea: 'I', key: 'K', question: '?', alert: '!', danger: '!!', case: 'C', step: 'S',
@@ -58,18 +71,19 @@
         type: explicitType,
         content: cleanHtmlMDContent(match && match[1].trim() === explicitType
           ? match[2] : (comment.htmlMarkdownContent || comment.text)),
-        known: knownHtmlMDTypes.has(explicitType),
+        known: isKnownHtmlMDType(explicitType),
       };
     }
     if (!match) return null;
     const type = text(match[1]).trim();
-    return { type, content: cleanHtmlMDContent(match[2]), known: knownHtmlMDTypes.has(type) };
+    return { type, content: cleanHtmlMDContent(match[2]), known: isKnownHtmlMDType(type) };
   }
 
   function describeComment(comment) {
     const source = comment || {};
     const htmlMD = parseHtmlMD(source);
     const detailedType = text(source.detailedType || source.type || 'unknownComment');
+    const htmlMDLevelNum = htmlMD ? parseLevelNumber(htmlMD.type) : null;
     const item = {
       id: `comment-${Number(source.index)}`,
       sourceIndex: Number(source.index),
@@ -88,7 +102,7 @@
       linkedNoteTitle: text(source.linkedNoteTitle),
       title: '',
       preview: '',
-      icon: typeIcons[htmlMD && htmlMD.type] || typeIcons[detailedType] || typeIcons.unknown,
+      icon: (htmlMD && typeIcons[htmlMD.type]) || (htmlMDLevelNum !== null ? String(htmlMDLevelNum) : '') || typeIcons[detailedType] || typeIcons.unknown,
       role: 'content',
       decision: 'content',
       reason: '按原始顺序归入最近的 step；没有 step 时归入最近的 level。',
@@ -98,7 +112,7 @@
     if (htmlMD && htmlMD.known) {
       item.title = stripHtml(htmlMD.content) || `${htmlMD.type}（空内容）`;
       item.preview = `HtmlMD · ${htmlMD.type}`;
-      if (hierarchyTypes.includes(htmlMD.type)) {
+      if (isHierarchyType(htmlMD.type)) {
         item.role = htmlMD.type === 'goal' ? 'goal' : 'level';
         item.decision = 'structured';
         item.reason = htmlMD.type === 'goal'
@@ -200,8 +214,9 @@
         levelStack.length = 0;
         return;
       }
-      if (/^level[1-5]$/.test(item.htmlMDType)) {
-        const rank = Number(item.htmlMDType.slice(5));
+      const levelRank = parseLevelNumber(item.htmlMDType);
+      if (levelRank !== null) {
+        const rank = levelRank;
         let parent = currentGoal || root;
         for (let depth = rank - 1; depth >= 1; depth -= 1) {
           if (levelStack[depth]) {
@@ -259,8 +274,8 @@
     return {
       items,
       tree,
-      structuralCount: items.filter((item) => structuralTypes.has(item.htmlMDType)).length,
-      contentCount: items.filter((item) => !structuralTypes.has(item.htmlMDType) && item.decision !== 'ignored').length,
+      structuralCount: items.filter((item) => isStructuralType(item.htmlMDType)).length,
+      contentCount: items.filter((item) => !isStructuralType(item.htmlMDType) && item.decision !== 'ignored').length,
       diagnosticCount: items.reduce((sum, item) => sum + item.diagnostics.length, 0),
     };
   }

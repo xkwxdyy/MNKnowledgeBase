@@ -69,7 +69,7 @@ function researchFixture(active = true) {
     const h = researchFixture(), note = h.add(failure), diagnostic = {}
     let late
     h.context.Definition.requestOfficial = () => failure === 'timeout' ? new Promise(resolve => { late = resolve })
-      : failure === 'format' ? Promise.resolve('$x_n$') : failure === 'empty' ? Promise.resolve(' ')
+      : failure === 'format' ? Promise.resolve('$x_n') : failure === 'empty' ? Promise.resolve(' ')
       : Promise.reject(Error(failure === 'truncated' ? 'completion-length' : 'http-503'))
     const task = h.context.Network.OCRToTitle(note, 1, false, 'all', { ocrDiagnosticTarget: diagnostic })
     if (failure === 'timeout') {

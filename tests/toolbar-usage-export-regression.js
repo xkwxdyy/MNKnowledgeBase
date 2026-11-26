@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../toolbarUsageExport.js'), 'utf8');
 const files = new Map();
+const dirs = new Set(['/db', '/db/data', '/temp']);
 const timers = new Map();
 let timerId = 0;
 const sent = [];
@@ -14,9 +15,10 @@ const context = vm.createContext({ module: { exports: {} }, console,
   MNUtil: { dbFolder: '/db', currentWindow: 'W1', tempPath: '/temp',
     postNotification(value, data) { sent.push(data.message); },
     string2data: text => text, showHUD() {}, saveFile(file) { context.shared = file; },
+    confirm: async () => true,
   },
   KnowledgeBaseUtils: { readTextFile: name => files.get(name) || '', writeTextFile(name, text) { files.set(name, text); return true; } },
-  NSFileManager: { defaultManager: () => ({ fileExistsAtPath: name => files.has(name) || [...files.keys()].some(key => key.startsWith(name + '/')), contentsOfDirectoryAtPath: directory => [...files.keys()].filter(key => key.startsWith(directory + '/')).map(key => key.slice(directory.length + 1)) }) },
+  NSFileManager: { defaultManager: () => ({ fileExistsAtPath: name => files.has(name) || dirs.has(name) || [...files.keys()].some(key => key.startsWith(name + '/')), contentsOfDirectoryAtPath: directory => [...files.keys()].filter(key => key.startsWith(directory + '/')).map(key => key.slice(directory.length + 1)), moveItemAtPathToPath(from, to) { files.set(to, files.get(from)); files.delete(from); } }) },
   NSFileHandle: { fileHandleForWritingAtPath: name => ({ writeData(text) { files.set(name, files.get(name) + text); }, synchronizeFile() {}, closeFile() {} }) },
 });
 vm.runInContext(source, context);
@@ -45,6 +47,13 @@ assert(result.events.every(item => !('title' in item)));
 assert.throws(() => exporter.collectFiles({ ready: true, requestId: '../bad' }));
 assert.throws(() => exporter.exportFiles({ files: ['bad'] }, { append() {} }, () => ({ schemaVersion: 2, events: [] })));
 assert.throws(() => exporter.aggregate([{ ...event('valid', '2026-10-17', 'menu_card'), eventId: '../bad' }], summary, new Set()));
+let completed = false;
+process.on('beforeExit', () => {
+  if (!completed && !process.exitCode) {
+    console.error('Async regression exited before completing all assertions');
+    process.exitCode = 1;
+  }
+});
 (async () => {
   const pending = exporter.request('usageSnapshot');
   const requestId = new URLSearchParams(sent.at(-1).split('?')[1]).get('requestId');
@@ -108,7 +117,7 @@ assert.throws(() => exporter.aggregate([{ ...event('valid', '2026-10-17', 'menu_
   vm.runInContext('class ProductionParser {\n' + utilSource.slice(parserStart, parserEnd) + '\n}; this.parseProductionURL = ProductionParser.parseURL;', context);
   context.NSString = { stringWithContentsOfFileEncodingError: name => files.get(name), stringWithString: text => ({ writeToFileAtomicallyEncodingError(name) { files.set(name, text); return true; } }) };
   const originalFM = context.NSFileManager.defaultManager;
-  context.NSFileManager.defaultManager = () => ({ ...originalFM(), createDirectoryAtPathWithIntermediateDirectoriesAttributesError: () => true, removeItemAtPathError: name => files.delete(name) });
+  context.NSFileManager.defaultManager = () => ({ ...originalFM(), createDirectoryAtPathWithIntermediateDirectoriesAttributesError: name => { dirs.add(name); return true; }, removeItemAtPathError: name => files.delete(name), moveItemAtPathToPathError(from, to) { files.set(to, files.get(from)); files.delete(from); } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../mntoolbar/mntoolbar/xdyy_usage_statistics.js'), 'utf8'), context);
   const toolbar = context.module.exports;
   context.MNUtil.postNotification = (name, data) => {
@@ -135,5 +144,45 @@ assert.throws(() => exporter.aggregate([{ ...event('valid', '2026-10-17', 'menu_
   context.MNUtil.currentWindow = 'W2';
   [...timers.values()].forEach(fn => fn()); timers.clear();
   await assert.rejects(switched, /窗口已切换/);
-  console.log('Toolbar usage export: daily/entry totals, dedupe, redaction, streaming JSON, snapshot receipts, stale windows, timeout fallback and cleanup passed');
+
+  // Test resetUsage: cancel, timeout, confirm over real ProductionParser, in-place part-0001 overwrite, and clean V2 export.
+  context.MNUtil.currentWindow = 'W1';
+  context.MNUtil.confirm = async () => false;
+  const sentBeforeCancel = sent.length;
+  assert.equal(await exporter.resetUsage(), null);
+  assert.equal(sent.length, sentBeforeCancel, 'cancelled resetUsage must not send broadcast');
+  assert(files.has(dir + '2026-10-17.json'));
+
+  context.MNUtil.confirm = async () => true;
+  context.MNUtil.postNotification = () => {};
+  const timedReset = exporter.resetUsage();
+  for (let i = 0; i < 10 && timers.size === 0; i++) await Promise.resolve();
+  [...timers.values()].forEach(fn => fn()); timers.clear();
+  await assert.rejects(timedReset, /未收到工具栏响应/);
+
+  files.set(dir + 'part-0001.json', JSON.stringify({ schemaVersion: 1, sourceId: 'device1', roundId: 'old', part: 1, events: [event('e3', '2026-10-19', 'menu_card')] }));
+  context.MNUtil.postNotification = (name, data) => {
+    sent.push(data.message);
+    const config = context.parseProductionURL('marginnote4app://addon/' + data.message);
+    if (config.pathComponents[0] === 'mntoolbar') toolbar.handleBroadcast(config, { window: 'W1' });
+    else exporter.receive(config.params);
+  };
+  const resetRes = await exporter.resetUsage();
+  assert.equal(resetRes.clearedCount, 3);
+  assert.match(resetRes.roundId, /^round-/);
+  assert.equal(context.NSFileManager.defaultManager().contentsOfDirectoryAtPath('/db/data/mntoolbar-usage').filter(n => /^\d{4}-\d{2}-\d{2}/.test(n)).length, 0);
+  assert.equal(JSON.parse(files.get(dir + 'part-0001.json')).events.length, 0);
+  assert.equal(JSON.parse(files.get(dir + 'settings.json')).activeParts, 0);
+  assert.equal(await exporter.exportUsage(), false, 'empty post-reset round has no usage to export');
+
+  toolbar.getStore().record({ actionId: 'v2Action', buttonId: 'custom8', menuId: 'menu_proof', entryKey: 'v2', gesture: 'click', eventKind: 'action', label: '' }, {});
+  assert.equal(JSON.parse(files.get(dir + 'part-0001.json')).events.length, 1);
+  assert.equal(await exporter.exportUsage(), true);
+  const v2Export = JSON.parse(files.get(context.shared));
+  assert.equal(v2Export.summary.totalActions, 1);
+  assert.equal(v2Export.events[0].actionId, 'v2Action');
+  assert.equal(v2Export.metadata.roundId, resetRes.roundId);
+  assert(v2Export.metadata.roundStartedAt, 'roundStartedAt metadata must be exported after reset');
+  completed = true;
+  console.log('Toolbar usage export: daily/entry totals, dedupe, redaction, streaming JSON, snapshot receipts, stale windows, timeout fallback, fixed-slot overwrite reset and cleanup passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

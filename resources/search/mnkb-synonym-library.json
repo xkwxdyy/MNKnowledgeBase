@@ -1,7 +1,7 @@
 {
   "$schema": "mnkb.synonym-library.v1",
   "version": 1,
-  "revision": 3,
+  "revision": 4,
   "description": "MNKnowledgeBase 本地维护的稳定同义词库。旧版 kbSearchConfig.synonymGroups 与 search.html 固定基础同义词已迁移到此文件；编辑后重新打开搜索或重建索引即可生效。",
   "groups": [
     {
@@ -746,11 +746,11 @@
     {
       "id": "group_1757337332491",
       "words": [
-        "Span",
+        "span",
         "线性扩张",
-        "线性张成"
-      ],
-      "caseSensitive": true
+        "线性张成",
+        "线性组合"
+      ]
     },
     {
       "id": "group_1757419393384",

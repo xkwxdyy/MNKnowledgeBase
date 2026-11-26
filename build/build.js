@@ -25,7 +25,7 @@ function loadPayload() {
     const file = path.join(root, name);
     if (!fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file) throw new Error(`Runtime payload must be a regular local file: ${name}`);
   }
-  for (const required of ['main.js', 'utils.js', 'mnaddon.json', 'logo.png']) {
+  for (const required of ['main.js', 'utils.js', 'mnaddon.json', 'logo.png', 'book-reading-library.html', 'styles/workbench-tokens.css']) {
     if (!files.includes(required)) throw new Error(`Missing runtime entry: ${required}`);
   }
   return files;

@@ -14,6 +14,8 @@ npm test
 
 `tests/proof-merge-check-fold-regression.js` 直接加载生产合并与折叠代码，覆盖多层父子、同级卡片、主摘录差异、重复内容、标题和后续评论保留、字段移动、链接清理、原生空值及来源字段变更，并检查异常中止和原生折叠读回。模拟测试不能替代宿主显示、展开和撤销验收。
 
+修改普通制卡的卡尾归位后，运行 `node tests/trailing-text-proof-regression.js`。完整命题模板需覆盖只有链接、链接与手写交替、普通及合并图片、正文带内联链接、现有证明、独立 Markdown 链接列表和重复制卡。
+
 归类树合并的离线回归分为运行流程、内容与通信检查。`definition-merge-runtime-regression.js` 串联真实数据建模、版本检查、前端方案和执行函数；`definition-merge-content-regression.js` 使用真实字段解析、合并、链接维护和评论提取函数，检查内容保留、缺失字段拒绝及异常传播；`definition-merge-bridge-regression.js` 检查重复请求和交换上下文。宿主卡片存取、部分字段移动及撤销注册使用隔离模拟，测试结果不代表设备验收。
 
 ## 跨仓库回归
@@ -22,13 +24,15 @@ npm test
 npm run test:integration
 ```
 
-运行前，需要通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`internal` 指向包含维护脚本的目录；定制项目路径保留当前内部目录布局。
+运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。定制项目路径沿用内部目录布局。
 
 该入口仅验证已配置源码的互操作契约。缺少路径配置时，测试明确失败；公开持续集成不运行该套件，不要求访问私有源码。
 
 `definition-merge-workbench-regression.js` 还执行真实 Toolbar 注册回调，接入知识库的真实预检与打开函数，避免仅凭入口字符串和始终通过的预检模拟判断功能可用。
 
 ## 浏览器与设备验收
+
+普通制卡修复须先在 Mac 验收候选包，覆盖与改动相关的常见卡尾排列，再交付 iPad 安装包。使用隔离卡片，先回读输入的原生评论类型和顺序，再用普通制卡入口核对字段归属、评论顺序、媒体标识及重复执行。记录 Mac 宿主版本、候选包摘要和验收结果。
 
 浏览器脚本保留在 `tests/*.browser.mjs`。运行环境需另外提供 Playwright 或 Playwright Core，以及可用浏览器。脚本顶部记录对应环境变量。浏览器测试使用模拟原生接口，不能替代 MarginNote 的实际运行验收。
 

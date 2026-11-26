@@ -150,6 +150,7 @@
     "ai-card-search-model-rerank-regression.js",
     "dangerous-path-logging-regression.js",
     "definition-merge-workbench-regression.js",
+    "descendant-prefix-link-cleanup-regression.js",
     "direct-ocr-handwriting-regression.js",
     "equivalence-native-reference-regression.js",
     "extend-note-canonical-regression.js",

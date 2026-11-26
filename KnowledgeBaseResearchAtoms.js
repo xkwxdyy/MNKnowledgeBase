@@ -10,6 +10,41 @@ var KnowledgeBaseResearchAtoms = (function () {
   const ROLE_ORDER = ['定义', '命题', '例子', '反例', '思想方法', '问题'];
   let busy = false;
 
+  // Notification calls stay outside the synchronous native undo transaction.
+  function progressReporter() {
+    let notificationId = '', closed = false;
+    const invoke = async fn => {
+      try { return await Promise.race([Promise.resolve().then(fn), MNUtil.delay(2).then(() => null)]); }
+      catch (_) { return null; }
+    };
+    return {
+      async stage(title, percent) {
+        if (closed || typeof MNNotification === 'undefined') return;
+        if (!notificationId && typeof MNNotification.progress === 'function') {
+          const result = await invoke(() => MNNotification.progress('导入原子卡片', title, percent, {
+            autoCloseSeconds: 0, onManualClose() { closed = true; }
+          }).then(value => {
+            if (closed && value && value.id) MNNotification.removeNotification(value.id);
+            return value;
+          }));
+          if (result && result.success && result.id) notificationId = result.id;
+          else { closed = true; return; }
+        } else if (notificationId && typeof MNNotification.setProgress === 'function') {
+          await invoke(() => MNNotification.setProgress(notificationId, percent, { title: '导入原子卡片', desc: title, forceUpdate: true }));
+        }
+        await MNUtil.delay(0.02);
+      },
+      async close() {
+        closed = true;
+        if (notificationId && typeof MNNotification !== 'undefined' && typeof MNNotification.removeNotification === 'function') {
+          const idToClose = notificationId;
+          notificationId = '';
+          await invoke(() => MNNotification.removeNotification(idToClose));
+        }
+      }
+    };
+  }
+
   function logAtoms(level, stage, message, detail) {
     try {
       const normalizedLevel = String(level || 'INFO').trim().toUpperCase();
@@ -1864,8 +1899,12 @@ var KnowledgeBaseResearchAtoms = (function () {
 
     busy = true;
     owner._searchMutationInFlight = true;
+    const progress = progressReporter();
+    const hasPinPlan = !!plan.pinPlan;
+    const totalStages = hasPinPlan ? 4 : 3;
     let activeStep = 'init';
     try {
+      await progress.stage('阶段 1/' + totalStages + '：核验并保存恢复记录', 5);
       Runtime.writeJSON(path + '.before.json', { plan, prepared });
       persist();
 
@@ -1877,6 +1916,7 @@ var KnowledgeBaseResearchAtoms = (function () {
       const classificationIds = Object.create(null);
       let ran = false, finished = false, failure = null;
 
+      await progress.stage('阶段 2/' + totalStages + '：创建原子卡片与归类（共 ' + plan.items.length + ' 张）', 25);
       MNUtil.undoGrouping(() => {
         ran = true;
         try {
@@ -2052,8 +2092,10 @@ var KnowledgeBaseResearchAtoms = (function () {
       persist();
 
       if (jobs.length > 0 && owner && typeof owner.refreshSearchCardIndex === 'function') {
+        await progress.stage('阶段 3/' + totalStages + '：正在更新搜索索引 (0/' + jobs.length + ')', 55);
         try {
-          for (const job of jobs) {
+          for (let ji = 0; ji < jobs.length; ji++) {
+            const job = jobs[ji];
             await MNUtil.delay(0.01);
             context(owner, prepared.context);
             need(prepared.epoch === epoch(owner), 'research-atoms-scene-changed');
@@ -2062,6 +2104,7 @@ var KnowledgeBaseResearchAtoms = (function () {
             if (qualification.skipped) {
               record.index.skipped.push({ id: job.id, source: job.source, reason: qualification.reason });
               persist();
+              await progress.stage('阶段 3/' + totalStages + '：正在更新搜索索引 (' + (ji + 1) + '/' + jobs.length + ')', 55 + Math.floor(30 * (ji + 1) / jobs.length));
               continue;
             }
             const res = await owner.refreshSearchCardIndex(job.id, {
@@ -2076,11 +2119,13 @@ var KnowledgeBaseResearchAtoms = (function () {
             if (res && (res.skipped === true || res.error === '无法为该卡片构建索引条目')) {
               record.index.skipped.push({ id: job.id, source: job.source, reason: text(res.reason || 'unindexable-card') });
               persist();
+              await progress.stage('阶段 3/' + totalStages + '：正在更新搜索索引 (' + (ji + 1) + '/' + jobs.length + ')', 55 + Math.floor(30 * (ji + 1) / jobs.length));
               continue;
             }
             need(res && res.success === true, 'research-atoms-index-refresh-failed:' + job.id);
             record.index.completed.push(job);
             persist();
+            await progress.stage('阶段 3/' + totalStages + '：正在更新搜索索引 (' + (ji + 1) + '/' + jobs.length + ')', 55 + Math.floor(30 * (ji + 1) / jobs.length));
           }
           record.index.status = 'complete';
         } catch (indexError) {
@@ -2092,10 +2137,12 @@ var KnowledgeBaseResearchAtoms = (function () {
           });
         }
       } else {
+        await progress.stage('阶段 3/' + totalStages + '：无需新增索引条目', 80);
         record.index.status = 'complete';
       }
-      if (plan.pinPlan) {
+      if (hasPinPlan) {
         activeStep = 'deliverToPinner';
+        await progress.stage('阶段 4/4：发送至 MNPinner，等待导入确认', 92);
         context(owner, prepared.context);
         const pinExportPayload = buildAtomsPinExportPayload(plan, slotMap, prepared.pinExistingCards || {}, prepared.pinIdMap || {});
         record.pinExportPayload = pinExportPayload;
@@ -2103,13 +2150,18 @@ var KnowledgeBaseResearchAtoms = (function () {
         record.pinnerDelivery = deliverAtomsToPinner(plan, pinExportPayload, owner, record, path + '.json');
       }
       persist();
+      await progress.close();
 
       const summaryMsg = '已导入原子卡片：新建 ' + createdLeafIds.length + ' 张'
         + (reusedSlots.length > 0 ? ('，复用 ' + reusedSlots.length + ' 张') : '')
         + (createdClassificationIds.length > 0 ? ('（新建归类 ' + createdClassificationIds.length + ' 张）') : '')
         + (plan.pinPlan ? ('，已推送 ' + plan.pinPlan.items.length + ' 条 Pin') : '');
       try {
-        Application.sharedInstance().showHUD(summaryMsg, owner.window, 2.2);
+        if (typeof Application !== 'undefined' && Application && typeof Application.sharedInstance === 'function') {
+          Application.sharedInstance().showHUD(summaryMsg, owner.window, 2.2);
+        } else if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.showHUD === 'function') {
+          MNUtil.showHUD(summaryMsg, 2.2);
+        }
       } catch (_) {}
 
       logAtoms('INFO', 'apply.complete', summaryMsg, {
@@ -2135,6 +2187,7 @@ var KnowledgeBaseResearchAtoms = (function () {
     } finally {
       busy = false;
       owner._searchMutationInFlight = false;
+      await progress.close();
     }
   }
 

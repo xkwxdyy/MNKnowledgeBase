@@ -754,4 +754,50 @@ test('untitled sibling cards with Check marker or >2 comments break concatenatio
   assert.equal(nonShells[6].testTag, 'u6-b');
 });
 
+test('progressive level styles extend past level5 for deep asymmetric proof trees without flattening', () => {
+  const h = harness({ freshWrappers: true });
+  assert.equal(h.api.isLevelType('level6'), true);
+  assert.equal(h.api.isLevelType('level8'), true);
+  assert.equal(h.api.isLevelType('level0'), false);
+  assert.equal(h.api.getSpanNextLevelType('level5'), 'level6');
+  assert.equal(h.api.getSpanNextLevelType('level6'), 'level7');
+  assert.equal(h.api.getSpanLastLevelType('level7'), 'level6');
+  assert.equal(h.api.getSpanLastLevelType('level6'), 'level5');
+
+  const span6 = h.api.createHtmlMarkdownText('六级目标', 'level6');
+  const span7 = h.api.createHtmlMarkdownText('七级目标', 'level7');
+  assert.match(span6, /<span id="level6" style="[^"]*margin:2px 0 2px 75px;/);
+  assert.match(span7, /<span id="level7" style="[^"]*margin:2px 0 2px 90px;/);
+  assert.equal(h.api.getSpanTextContent(span6), '六级目标');
+
+  const root = new h.Note('ROOT');
+  const methodNode = root.addChild(new h.Note('M1', [], { title: '终衍接触链证法' }));
+  // Asymmetric: shallow direct leaf at depth 2 + deep chain down to depth 7 (level6)
+  methodNode.addChild(new h.Note('SHALLOW', [comment('sh', '一步直出结论。', { markdown: true })], { title: '浅层单步结论' }));
+  let cursor = methodNode;
+  for (let d = 1; d <= 6; d += 1) {
+    const isLeaf = d === 6;
+    cursor = cursor.addChild(new h.Note(`DEEP_${d}`, isLeaf ? [comment('dp', '深层推导正文。', { markdown: true })] : [], { title: `第${d}级子目标` }));
+  }
+
+  h.api.upwardMergeWithStyledComments(h.fresh(root), 'method');
+  const texts = root.comments.map(c => c.text);
+  assert.ok(texts.some(t => /<span id="method"/.test(t) && t.includes('终衍接触链证法')));
+  assert.ok(texts.some(t => /<span id="level1"/.test(t) && t.includes('浅层单步结论')));
+  assert.ok(texts.some(t => /<span id="level5"/.test(t) && t.includes('第5级子目标')));
+  assert.ok(texts.some(t => /<span id="level6"/.test(t) && /margin:2px 0 2px 75px;/.test(t) && t.includes('第6级子目标')));
+
+  // Shifting highest level down from level1 to level2 must advance level6 -> level7 (not clamp to level5)
+  const shiftComments = [
+    { text: h.api.createHtmlMarkdownText('一', 'level1') },
+    { text: h.api.createHtmlMarkdownText('六', 'level6') },
+  ];
+  const shifted = h.api.adjustHtmlMDLevelsByHighest({ MNComments: shiftComments }, 'level2');
+  assert.equal(shifted, 2);
+  assert.match(shiftComments[0].text, /<span id="level2"/);
+  assert.match(shiftComments[1].text, /<span id="level7" style="[^"]*margin:2px 0 2px 90px;/);
+  const refreshed = h.api.refreshHtmlMDCommentStyle({ text: '<span id="level6" style="color:red;">· 六级旧样式</span>' });
+  assert.equal(refreshed, true);
+});
+
 console.log(`proof merge Check folding regression: ${passed} scenarios passed`);

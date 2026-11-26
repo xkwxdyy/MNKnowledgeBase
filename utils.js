@@ -250,7 +250,7 @@ const kbSearchConfig = {
     { "id": "group_1757088664654", "words": ["元素", "向量"], "partialReplacement": true, "caseSensitive": true, "contextTriggers": ["内积空间", "Hilbert 空间", "赋范线性空间", "Banach 空间", "线性空间"], "contextMode": "any" },
     { "id": "group_1757143821142", "words": ["正交补", "^⊥"], "caseSensitive": true },
     { "id": "group_1757164613329", "words": ["至多是可数", "至多可数", "至多可列", "至多是可列"] },
-    { "id": "group_1757337332491", "words": ["Span", "span", "线性扩张", "线性张成"], "caseSensitive": true },
+    { "id": "group_1757337332491", "words": ["span", "线性扩张", "线性张成", "线性组合"] },
     { "id": "group_1757419393384", "words": ["非负整数", "∈ℕ"], "partialReplacement": true, "caseSensitive": true },
     { "id": "group_1757420940564", "words": ["任意", "任取", "任意一个", "任取一个", "每个", "每一个"], "caseSensitive": true },
     { "id": "group_1757471519968", "words": ["σ 代数", "σ代数", "σ-代数", "σ-algebra", "σ algebra"], "partialReplacement": true },
@@ -4439,32 +4439,26 @@ class KnowledgeBaseTemplate {
     if (!last || this.normalizeFieldName(last.text) !== "应用" ||
       !fields.some(item => this.normalizeFieldName(item.text) === this.normalizeFieldName(field))) return false
     const comments = this.getSafeComments(note, true)
-    const drawingTypes = ["drawingComment", "imageCommentWithDrawing", "mergedImageCommentWithDrawing"]
-    const tail = comments.length - 1
-    let beforeLinks = tail
-    for (; beforeLinks > last.index; beforeLinks--) {
-      const comment = comments[beforeLinks], type = this.getSafeCommentType(comment)
-      if (type === "linkComment") continue
-      if (type !== "markdownComment" && type !== "mergedMarkdownComment") break
-      const text = this.getSafeCommentText(comment)
-      if (this.isLinkOnlyBulletCommentText(text) || !this.isStandaloneMarkdownMarginNoteLinkText(text)) break
-    }
-    // An appended drawing can end with card references. Standalone application
-    // links still form a boundary when there is no drawing immediately above them.
-    const hasDrawingBeforeLinks = beforeLinks > last.index &&
-      drawingTypes.includes(this.getSafeCommentType(comments[beforeLinks]))
-    let index = hasDrawingBeforeLinks ? beforeLinks : tail
-    for (; index > last.index; index--) {
+    const mediaTypes = ["drawingComment", "imageComment", "imageCommentWithDrawing", "mergedImageComment", "mergedImageCommentWithDrawing"]
+    const markdownTypes = ["markdownComment", "mergedMarkdownComment"]
+    const textTypes = ["textComment", "mergedTextComment", "blankTextComment", ...markdownTypes]
+    let start = -1
+    for (let index = last.index + 1; index < comments.length; index++) {
       const comment = comments[index], type = this.getSafeCommentType(comment)
-      if (!drawingTypes.includes(type)) {
-        if (!["textComment", "markdownComment", "mergedTextComment", "mergedMarkdownComment", "blankTextComment"].includes(type)) break
-        const text = this.getSafeCommentText(comment).trim()
-        if (!text || text.startsWith("#") || this.isStructuralNoteLinkComment(comment) || this.isLinkOnlyBulletCommentText(text)) break
-        if (type === "mergedMarkdownComment" && this.isStandaloneMarkdownMarginNoteLinkText(text)) break
+      // Skip leading references. References after proof begins stay in the range.
+      if (type === "linkComment") continue
+      if (!mediaTypes.includes(type)) {
+        const text = textTypes.includes(type) ? this.getSafeCommentText(comment).trim() : ""
+        if (!text || text.startsWith("#") || this.isLinkOnlyBulletCommentText(text)) {
+          start = -1
+          continue
+        }
+        if (markdownTypes.includes(type) && this.isStandaloneMarkdownMarginNoteLinkText(text)) continue
       }
+      if (start === -1) start = index
     }
-    if (index === tail) return false
-    const indices = Array.from({ length: tail - index }, (_, offset) => index + 1 + offset)
+    if (start === -1) return false
+    const indices = Array.from({ length: comments.length - start }, (_, offset) => start + offset)
     this.moveCommentsArrToField(note, indices, field, true, noteType)
     return true
   }
@@ -5956,7 +5950,10 @@ class KnowledgeBaseTemplate {
     if (cache && cache.has(normalizedNoteId)) {
       return cache.get(normalizedNoteId);
     }
-    const exists = this.isExistingNoteId(normalizedNoteId);
+    // The MNNote wrapper cache can still contain a deleted card.
+    const exists = typeof MNUtil !== "undefined" && typeof MNUtil.getNoteById === "function"
+      ? !this.isNSNullLike(MNUtil.getNoteById(normalizedNoteId, false))
+      : this.isExistingNoteId(normalizedNoteId);
     if (cache) {
       cache.set(normalizedNoteId, exists);
     }
@@ -8999,8 +8996,10 @@ class KnowledgeBaseTemplate {
     
     // 批量处理
     MNUtil.undoGrouping(() => {
+      if (descendant) this.cleanupStaleClassificationContainInlineLinks(note);
       descendants.forEach(note => {
         const mnNote = MNNote.new(note);
+        if (descendant) this.cleanupStaleClassificationContainInlineLinks(mnNote);
         
         // 跳过没有标题的卡片
         if (!mnNote.noteTitle) {
@@ -26811,7 +26810,7 @@ class SynonymManager {
     const words = [];
     group.words.forEach(word => {
       const normalized = this.normalizeWord(word);
-      const key = normalized.toLowerCase();
+      const key = group.caseSensitive === true ? normalized : normalized.toLowerCase();
       if (!normalized || seen.has(key)) return;
       seen.add(key);
       words.push(normalized);
@@ -31055,6 +31054,7 @@ class KnowledgeBaseNetwork {
 - 删除正文中的编号引用及引用名称，例如 (命题 1.9 与命题 1.10)、(推论 4.22)、根据定理 2.3；整理删除后多余的连接词、空括号和标点。
 - 删除陈述标记、编号以及附带的命题名称、概括性标题和教材定位标签，例如 (素数阶分类; T-01)。前置、后置、以逗号或分号连接的附注均直接删除，不把名称移到末尾；没有定位编号的标题附注也删除。
 - 标题只保留原文的条件和结论；正文中实际定义的概念、有效限定说明、函数参数、收敛方式 (SOT)、公式分组和数学数值必须保留。
+- 原图单独成行的公式属于正文内容，必须按原文顺序接入同一行标题，保留公式的全部内容和分组。
 - 保留文献引用 [1]、[1, 2]、[5, p. 15, Proposition]；删除附注时也必须保留附注内的文献引用和有效说明。
 - 正文标点统一使用西文标点 , . : ; ! ? ( ) [ ] " '；逗号、冒号及句间句点后用一个空格，普通标题内的分号按现有约定改为逗号，只有明确的标题变体分隔符保留分号。
 - 删除标题末尾的句号、逗号、分号、冒号、问号和感叹号；保留公式、文献引用和引号的闭合符号。
@@ -31384,6 +31384,19 @@ class KnowledgeBaseNetwork {
       .replace(/\s*([≤≥≈≠∈∉⊂⊆∪∩])\s*/g, '$1')
   }
 
+  static inlineOCRTitleMath(ocrResult) {
+    if (!ocrResult) return ocrResult
+    const text = String(ocrResult)
+    // Consume existing inline math and escapes so delimiters inside them stay literal.
+    const math = /\$\$((?:\\[\s\S]|[^\\$]|\$(?!\$))*)\$\$|\\\[((?:\\(?!\])[\s\S]|[^\\])*)\\\]|\\\(((?:\\(?!\))[\s\S]|[^\\])*)\\\)|\$(?:\\[\s\S]|[^\\$])+\$|\\[\s\S]/g
+    const inlined = text.replace(math, (whole, dollars, brackets, parentheses) => {
+      const formula = dollars ?? brackets ?? parentheses
+      if (!formula || !formula.trim()) return whole
+      return ' $' + formula.trim() + '$ '
+    })
+    return inlined === text ? text : inlined.replace(/\s*[\r\n]+\s*|[ \t]{2,}/g, ' ').trim()
+  }
+
   static normalizeOCRTitleMarkdownResult(ocrResult) {
     if (!ocrResult) return ocrResult
 
@@ -31476,7 +31489,10 @@ class KnowledgeBaseNetwork {
     }
 
     if (options && options.quickReadingPlainText === true && !fixedMath) {
-      result = this.normalizeQuickReadingPlainOCRResult(result)
+      const inlineMath = options.preserveInlineMath === true && typeof KnowledgeBaseOCRPostprocess !== 'undefined'
+        ? KnowledgeBaseOCRPostprocess.protectLiterals(result, { formulas: true, textCommands: false }) : null
+      result = this.normalizeQuickReadingPlainOCRResult(inlineMath ? inlineMath.text : result)
+      if (inlineMath) result = inlineMath.restore(result)
     } else if (typeof KnowledgeBaseOCRPostprocess !== 'undefined') {
       // Script typography does not require the optional image-correction service.
       result = KnowledgeBaseOCRPostprocess.normalizeScripts(result, this.normalizeQuickReadingScript.bind(this))
@@ -32600,13 +32616,16 @@ ${this.OCRNumberingRules}
     }, "ERROR")
   }
 
-  static getOCRResultFormatViolation(result, mode = 1) {
+  static getOCRResultFormatViolation(result, mode = 1, forTitle = false) {
     const text = String(result || '').trim()
     if (!text) return ''
-    if ((mode === 1 || mode === 2) && /\\begin\{cases\}/.test(text)) return 'OCR 分段公式必须使用单行带圈数字分支'
+    const prose = forTitle
+      ? text.replace(/\\[\s\S]|\$(?:\\[^\r\n]|[^\\$\r\n])+\$/g, part => part[0] === '$' ? '' : part)
+      : text
+    if ((mode === 1 || mode === 2) && /\\begin\{cases\}/.test(prose)) return 'OCR 分段公式必须使用单行带圈数字分支'
     if (mode === 1) {
-      if (/\$|\\\[|\\\]|\\\(|\\\)/.test(text) ||
-        /\\(?:frac|sum|bigoplus|oplus|otimes|mathbb|mathcal|operatorname|left|right|infty|subset|leq|geq|neq|to)(?![A-Za-z])/.test(text)) {
+      if (/\$|\\\[|\\\]|\\\(|\\\)/.test(prose) ||
+        /\\(?:frac|sum|bigoplus|oplus|otimes|mathbb|mathcal|operatorname|left|right|infty|subset|leq|geq|neq|to)(?![A-Za-z])/.test(prose)) {
         return '直接 OCR 检测到不支持的 Markdown/LaTeX 公式格式'
       }
       return ''
@@ -32615,10 +32634,10 @@ ${this.OCRNumberingRules}
       if (/\$\$|\\\[|\\\]/.test(text) || /[\r\n]/.test(text)) {
         return 'Markdown OCR 只允许单行行内公式'
       }
-      const dollarPairs = (text.match(/\$/g) || []).length
+      const unmatchedDollars = (prose.match(/\$/g) || []).length
       const parenOpen = (text.match(/\\\(/g) || []).length
       const parenClose = (text.match(/\\\)/g) || []).length
-      if (dollarPairs % 2 !== 0 || parenOpen !== parenClose) {
+      if ((forTitle ? unmatchedDollars !== 0 : unmatchedDollars % 2 !== 0) || parenOpen !== parenClose) {
         return 'Markdown OCR 的行内公式分隔符不完整'
       }
     }
@@ -32828,6 +32847,7 @@ ${this.OCRNumberingRules}
 
   static async OCRToTitle(note, mode = 1, needTranslation = undefined, place = "all", options = {}) {
     const researchOCR = this.usesResearchOCR(options)
+    const acceptsInlineMath = mode === 1 || mode === 2
     const quickReadingPlainText = !!(options && options.quickReadingPlainText) || (researchOCR && mode === 1)
     const guardedOCR = researchOCR || quickReadingPlainText || (typeof KnowledgeBaseOCRPostprocess !== 'undefined' && KnowledgeBaseOCRPostprocess.enabled())
     const originalSnapshot = guardedOCR ? KnowledgeBaseDefinitionConcept.snapshot(note) : ''
@@ -32966,21 +32986,24 @@ ${this.OCRNumberingRules}
         researchOCRModel: researchOCR ? ocrModel : undefined,
         originalImageData: imageInput.data,
         mode,
+        forTitle: acceptsInlineMath,
 	      fallbackSource: fallbackModel,
 	      ocrDiagnosticTarget: ocrDiagnostic,
 	    })
       this.logOCRStage('ocr.finished', { provider: ocrDiagnostic.finalModel || ocrModel, success: !!result, correctionFallback: !!ocrDiagnostic.correctionFallback })
+      if (acceptsInlineMath) result = this.inlineOCRTitleMath(result)
       // A failed optional correction keeps the recognized draft and uses the existing formatter.
       if (ocrDiagnostic.correctionFallback && result) {
         result = this.postProcessOCRResult(result, {
           ...this.buildOCRPostProcessOptions(note, { forceTheoremHeadingCleanup: quickReadingPlainText || researchOCR }),
           normalizeMarkdownTitle: mode === 2,
           quickReadingPlainText,
+          preserveInlineMath: acceptsInlineMath,
           normalizeTitlePunctuation: true,
           preserveTitleLinkSeparator: place === 'firstTitleLinkWord' || place === 'lastTitleLinkWord',
         })
       }
-      const formatViolation = this.getOCRResultFormatViolation(result, mode)
+      const formatViolation = this.getOCRResultFormatViolation(result, mode, acceptsInlineMath)
       if (formatViolation) {
         this.logOCRStage('title.rejected', { reason: 'format-rejected', provider: ocrModel })
         KnowledgeBaseUtils.log('OCR result format rejected', 'OCRToTitle', {
@@ -33000,6 +33023,7 @@ ${this.OCRNumberingRules}
       }
       if (quickReadingPlainText) {
         postProcessOptions.quickReadingPlainText = true
+        postProcessOptions.preserveInlineMath = acceptsInlineMath
       }
       postProcessOptions.normalizeTitlePunctuation = true
       postProcessOptions.preserveTitleLinkSeparator = place === 'firstTitleLinkWord' || place === 'lastTitleLinkWord'
@@ -33151,15 +33175,16 @@ ${this.OCRNumberingRules}
     } catch (_) { return 'broker-unknown' }
   }
 
-  static prepareOCRAttemptResult(value, source, mode, fixedMath = false) {
+  static prepareOCRAttemptResult(value, source, mode, fixedMath = false, forTitle = false) {
     if (typeof value !== 'string' || !value.trim()) return ''
     let text = typeof KnowledgeBaseOCRPostprocess !== 'undefined' ? KnowledgeBaseOCRPostprocess.cleanDecoration(value) : value.trim()
+    if (forTitle && !fixedMath) text = this.inlineOCRTitleMath(text)
     if (mode === 2 && /^(?:glm-ocr|deepseek-ocr|doc2x(?:pdf)?|simpletex)$/i.test(source)) {
       text = this.normalizeOCRTitleMarkdownResult(text)
     }
     if (!text || /[□�]/.test(text)) return ''
     // Optional image correction retains its original first-stage LaTeX contract.
-    if (!fixedMath && this.getOCRResultFormatViolation(text, mode)) return ''
+    if (!fixedMath && this.getOCRResultFormatViolation(text, mode, forTitle)) return ''
     return text
   }
 
@@ -33200,7 +33225,7 @@ ${this.OCRNumberingRules}
             : this.ChatGPTVision(imageBase64, candidate, fixedMath ? KnowledgeBaseOCRPostprocess.visionPrompt : prompt, showProgressHUD,
               { requestTimeoutSeconds: attemptSeconds, attemptDiagnosticTarget: attempt })
           const raw = /^(?:doc2x(?:pdf)?|simpletex)$/i.test(candidate) ? await this.waitForOCRNetwork(send, attemptSeconds, candidate) : await send()
-          result = Date.now() < deadline ? this.prepareOCRAttemptResult(raw, candidate, mode, fixedMath) : ''
+          result = Date.now() < deadline ? this.prepareOCRAttemptResult(raw, candidate, mode, fixedMath, options.forTitle) : ''
           if (result && fixedMath) {
             const correctionStartedAt = Date.now(), draft = result
             const corrected = await KnowledgeBaseOCRPostprocess.correct(options.originalImageData || imageData, draft, prompt,
@@ -33211,7 +33236,7 @@ ${this.OCRNumberingRules}
             diagnostic.correctionFallback = !corrected
             this.logOCRStage('correction.result', { success: !!corrected, correctionFallback: !corrected, durationMs: diagnostic.correctionMs })
           }
-          if (result) result = this.prepareOCRAttemptResult(result, candidate, mode)
+          if (result) result = this.prepareOCRAttemptResult(result, candidate, mode, false, options.forTitle)
           attempt.success = !!result
           if (!result && !attempt.errorCategory) attempt.errorCategory = raw ? 'invalid-result' : 'empty-result'
         } catch (error) {
@@ -34785,11 +34810,58 @@ class HtmlMarkdownUtils {
   // 定义即使内容为空也要输出的类型白名单
   static emptyContentWhitelist = ['check', 'sketch'];
   
+  static parseLevelNumber(type) {
+    if (typeof type !== 'string') return null;
+    const match = type.trim().match(/^level([1-9]\d*)$/);
+    return match ? parseInt(match[1], 10) : null;
+  }
+
+  static getLevelRank(type) {
+    if (type === 'goal') return 0;
+    const levelNum = this.parseLevelNumber(type);
+    return levelNum !== null ? levelNum : -1;
+  }
+
+  static getLevelTypeByRank(rank) {
+    const safeRank = Math.max(0, Math.floor(Number(rank) || 0));
+    return safeRank === 0 ? 'goal' : `level${safeRank}`;
+  }
+
+  static getIconForType(type) {
+    if (Object.prototype.hasOwnProperty.call(this.icons, type)) {
+      return this.icons[type];
+    }
+    const levelNum = this.parseLevelNumber(type);
+    if (levelNum !== null && levelNum > 5) {
+      return '·';
+    }
+    return '';
+  }
+
+  static getPrefixForType(type) {
+    if (Object.prototype.hasOwnProperty.call(this.prefix, type)) {
+      return this.prefix[type];
+    }
+    return '';
+  }
+
+  static getStyleForType(type) {
+    if (Object.prototype.hasOwnProperty.call(this.styles, type)) {
+      return this.styles[type];
+    }
+    const levelNum = this.parseLevelNumber(type);
+    if (levelNum !== null && levelNum > 5) {
+      const indentPx = (levelNum - 1) * 15;
+      return `display:inline-block;box-sizing:border-box;font-weight:500;font-size:0.87em;line-height:1.4;color:#64748B;background:transparent;border-left:1.5px dashed #CBD5E1;padding:2px 8px;margin:2px 0 2px ${indentPx}px;`;
+    }
+    return '';
+  }
+
   static createHtmlMarkdownText(text, type = 'none') {
     // 对于白名单中的类型，特殊处理
     if (this.emptyContentWhitelist.includes(type) && (!text || (typeof text === 'string' && text.trim() === ''))) {
       // 对于白名单类型，即使内容为空也返回完整的 HTML
-      return `<span id="${type}" style="${this.styles[type]} ">${this.icons[type]} ${this.prefix[type]}</span>`;
+      return `<span id="${type}" style="${this.getStyleForType(type)} ">${this.getIconForType(type)} ${this.getPrefixForType(type)}</span>`;
     }
     
     // 处理 undefined 或 null 的情况
@@ -34822,9 +34894,9 @@ class HtmlMarkdownUtils {
         }
       }
       // 防御性编程：确保 icons 和 prefix 不会返回 undefined
-      const icon = this.icons[type] || '';
-      const prefix = this.prefix[type] || '';
-      const style = this.styles[type] || '';
+      const icon = this.getIconForType(type);
+      const prefix = this.getPrefixForType(type);
+      const style = this.getStyleForType(type);
       return `<span id="${type}" style="${style} ">${icon} ${prefix}${handledText}</span>`;
     }
   }
@@ -34913,38 +34985,20 @@ class HtmlMarkdownUtils {
    * 获取 id（类型） 往下一级的类型
    */
   static getSpanNextLevelType(type) {
-    const levelMap = {
-      goal: 'level1',
-      // step: 'point',
-      // point: 'subpoint',
-      // subpoint: 'subsubpoint',
-      // subsubpoint: 'subsubpoint'
-      level1: 'level2',
-      level2: 'level3',
-      level3: 'level4',
-      level4: 'level5',
-      level5: 'level5',
-    };
-    return levelMap[type] || undefined;
+    if (type === 'goal') return 'level1';
+    const levelNum = this.parseLevelNumber(type);
+    if (levelNum !== null) return `level${levelNum + 1}`;
+    return undefined;
   }
 
   /**
    * 获取 id（类型） 往上一级的类型
    */
   static getSpanLastLevelType(type) {
-    const levelMap = {
-      // point: 'step',
-      // subpoint: 'point',
-      // subsubpoint: 'subpoint',
-      // step: 'goal',
-      goal: 'goal',
-      level1: 'goal',
-      level2: 'level1',
-      level3: 'level2',
-      level4: 'level3',
-      level5: 'level4',
-    };
-    return levelMap[type] || undefined;
+    if (type === 'goal') return 'goal';
+    const levelNum = this.parseLevelNumber(type);
+    if (levelNum !== null) return levelNum <= 1 ? 'goal' : `level${levelNum - 1}`;
+    return undefined;
   }
 
   /**
@@ -34953,9 +35007,7 @@ class HtmlMarkdownUtils {
    * 防止对 remark 等类型进行处理
    */
   static isLevelType(type) {
-    // const levelTypes = ['goal', 'step', 'point', 'subpoint', 'subsubpoint'];
-    const levelTypes = ['goal', 'level1', 'level2', 'level3', 'level4', 'level5',];
-    return levelTypes.includes(type);
+    return type === 'goal' || this.parseLevelNumber(type) !== null;
   }
 
   /**
@@ -35092,7 +35144,7 @@ class HtmlMarkdownUtils {
     }
     if (!this.isHtmlMDComment(cleanText)) return false;
     const type = this.getSpanType(cleanText);
-    const nextStyle = this.styles[type];
+    const nextStyle = this.getStyleForType(type);
     if (!nextStyle) return false;
     const updatedSpan = cleanText.replace(
       /^<span(\s+[^>]*?)style="[^"]*"([^>]*)>/i,
@@ -35206,9 +35258,8 @@ class HtmlMarkdownUtils {
       return 0;
     }
     
-    // 定义层级顺序（从高到低）
-    const levelOrder = ['goal', 'level1', 'level2', 'level3', 'level4', 'level5'];
-    const targetIndex = levelOrder.indexOf(targetHighestLevel);
+    // 支持 goal 与任意正整数 levelN（不再在 level5 处截断）
+    const targetIndex = this.getLevelRank(targetHighestLevel);
     
     if (targetIndex === -1) {
       MNUtil.showHUD("无效的目标层级");
@@ -35217,7 +35268,7 @@ class HtmlMarkdownUtils {
     
     // 第一遍扫描：找出当前最高层级
     let currentHighestLevel = null;
-    let currentHighestIndex = levelOrder.length;
+    let currentHighestIndex = Infinity;
     
     // 收集所有层级类型的评论信息
     const levelComments = [];
@@ -35237,7 +35288,7 @@ class HtmlMarkdownUtils {
         const type = this.getSpanType(cleanText);
         
         if (this.isLevelType(type)) {
-          const levelIndex = levelOrder.indexOf(type);
+          const levelIndex = this.getLevelRank(type);
           if (levelIndex !== -1) {
             levelComments.push({
               comment: comment,
@@ -35275,8 +35326,8 @@ class HtmlMarkdownUtils {
     let adjustedCount = 0;
     
     levelComments.forEach(item => {
-      const newLevelIndex = Math.max(0, Math.min(levelOrder.length - 1, item.levelIndex + offset));
-      const newType = levelOrder[newLevelIndex];
+      const newLevelIndex = Math.max(0, item.levelIndex + offset);
+      const newType = this.getLevelTypeByRank(newLevelIndex);
       
       if (newType !== item.type) {
         const newHtmlText = this.createHtmlMarkdownText(item.content, newType);

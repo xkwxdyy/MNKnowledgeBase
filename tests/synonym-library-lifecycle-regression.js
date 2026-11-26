@@ -117,4 +117,23 @@ assert.strictEqual(manager.normalizeLibraryPayload({ $schema: 'mnkb.synonym-libr
 assert.strictEqual(logs.length, 0, 'valid local files should not emit load warnings');
 assert.match(buildSource, /resources\/search\/mnkb-synonym-library\.json/);
 
+const linearCombExpansion = manager.expandKeyword('线性组合', true);
+assert.ok(linearCombExpansion.includes('span'), '线性组合 should expand to span');
+assert.ok(linearCombExpansion.includes('线性张成'), '线性组合 should expand to 线性张成');
+assert.ok(linearCombExpansion.includes('线性扩张'), '线性组合 should expand to 线性扩张');
+['span', 'Span'].forEach((term) => {
+  const expanded = manager.expandKeyword(term, true);
+  assert.ok(expanded.includes('线性组合'), `${term} should expand to 线性组合`);
+  assert.ok(expanded.includes('线性张成'), `${term} should expand to 线性张成`);
+});
+const augLinearComb = mathCore.augmentQueryWithSynonyms('线性组合', loaded.groups);
+assert.ok(augLinearComb.includes('span') && augLinearComb.includes('线性张成'));
+const augSpan = mathCore.augmentQueryWithSynonyms('span', loaded.groups);
+assert.ok(augSpan.includes('线性组合'));
+
+const casePairGroup = manager.normalizeGroup({ id: 'case-pair', words: ['A', 'a', 'alpha'], caseSensitive: true }, 'user');
+assert.deepStrictEqual(Array.from(casePairGroup.words), ['A', 'a', 'alpha'], 'caseSensitive group should keep distinct-case variants');
+const caseInsensitiveGroup = manager.normalizeGroup({ id: 'case-pair-off', words: ['A', 'a', 'alpha'], caseSensitive: false }, 'user');
+assert.deepStrictEqual(Array.from(caseInsensitiveGroup.words), ['A', 'alpha'], 'case-insensitive group should deduplicate case variants');
+
 console.log('synonym-library-lifecycle-regression: ok');

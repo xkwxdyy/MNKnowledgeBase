@@ -395,10 +395,27 @@
     }, {});
   }
 
+  function parseLevelNumber(typeId) {
+    const match = String(typeId || '').trim().match(/^level([1-9]\d*)$/);
+    return match ? parseInt(match[1], 10) : null;
+  }
+
+  function getBuiltinStyleText(baseType) {
+    if (Object.prototype.hasOwnProperty.call(BUILTIN_STYLE_MAP, baseType)) {
+      return BUILTIN_STYLE_MAP[baseType];
+    }
+    const levelNum = parseLevelNumber(baseType);
+    if (levelNum !== null && levelNum > 5) {
+      const indentPx = (levelNum - 1) * 15;
+      return `display:inline-block;box-sizing:border-box;font-weight:500;font-size:0.87em;line-height:1.4;color:#64748B;background:transparent;border-left:1.5px dashed #CBD5E1;padding:2px 8px;margin:2px 0 2px ${indentPx}px;`;
+    }
+    return BUILTIN_STYLE_MAP.remark;
+  }
+
   function getBaseStyleMap(typeId) {
     const baseType = getTypeDefinition(typeId).baseType || typeId || 'remark';
     if (!STYLE_PARSE_CACHE[baseType]) {
-      STYLE_PARSE_CACHE[baseType] = parseStyleTextToMap(BUILTIN_STYLE_MAP[baseType] || BUILTIN_STYLE_MAP.remark);
+      STYLE_PARSE_CACHE[baseType] = parseStyleTextToMap(getBuiltinStyleText(baseType));
     }
     return cloneStyleMap(STYLE_PARSE_CACHE[baseType]);
   }
@@ -522,7 +539,20 @@
   function getTypeDefinition(typeId) {
     const fallback = BUILTIN_TYPES.find((item) => item.id === 'remark');
     const allTypes = getAllTypes();
-    return allTypes.find((item) => item.id === typeId) || fallback;
+    const matched = allTypes.find((item) => item.id === typeId);
+    if (matched) return matched;
+    const levelNum = parseLevelNumber(typeId);
+    if (levelNum !== null && levelNum > 5) {
+      return {
+        id: `level${levelNum}`,
+        label: `${levelNum}级`,
+        icon: '·',
+        prefix: '',
+        baseType: `level${levelNum}`,
+        isLevel: true,
+      };
+    }
+    return fallback;
   }
 
   function collectEmbeddedType(typeId, attrs) {
@@ -1050,7 +1080,7 @@
     };
     const definition = getTypeDefinition(draft.typeId);
     const baseType = definition.baseType || definition.id || 'remark';
-    const baseStyle = BUILTIN_STYLE_MAP[baseType] || BUILTIN_STYLE_MAP.remark;
+    const baseStyle = getBuiltinStyleText(baseType);
     const overrideStyle = buildOverrideStyle(draft.overrides);
     const finalStyle = mergeStyles([
       baseStyle,
@@ -1467,13 +1497,13 @@
       const candidate = getCandidateByIndex(index);
       if (!candidate || !candidate.parsedHtmlMD) return null;
       const currentType = candidate.parsedHtmlMD.typeId;
-      const levelIndex = LEVEL_ORDER.indexOf(currentType);
-      if (levelIndex < 0) return null;
+      const levelRank = currentType === 'goal' ? 0 : parseLevelNumber(currentType);
+      if (levelRank === null || levelRank < 0) return null;
 
-      const nextIndex = direction === 'up'
-        ? Math.max(0, levelIndex - 1)
-        : Math.min(LEVEL_ORDER.length - 1, levelIndex + 1);
-      const nextType = LEVEL_ORDER[nextIndex];
+      const nextRank = direction === 'up'
+        ? Math.max(0, levelRank - 1)
+        : levelRank + 1;
+      const nextType = nextRank === 0 ? 'goal' : `level${nextRank}`;
       const sourceDraft = mode === 'single'
         ? activeDraft()
         : createDraftFromCandidate(candidate);

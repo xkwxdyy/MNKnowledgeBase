@@ -1591,93 +1591,80 @@ knowledgebaseWebController.prototype.pinSearchCardToPinner = async function(note
 knowledgebaseWebController.prototype.updateBookReadingPanel = async function(action = 'bookreadingrefresh', params = {}) {
   const session = this.bookReadingContext
   if (this.currentHTMLType !== 'book-reading-library' || !session) return
+  const sameDatabase = () => session.owner.window === MNUtil.currentWindow && session.folder === MNUtil.dbFolder
   const current = () => this.currentHTMLType === 'book-reading-library' && this.bookReadingContext === session &&
-    session.owner.window === MNUtil.currentWindow && session.folder === MNUtil.dbFolder && session.studySetId === String(MNUtil.currentNotebookId)
+    sameDatabase() && session.studySetId === String(MNUtil.currentNotebookId)
   const need = (condition, message) => { if (!condition) throw Error(message) }
-  const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
-    (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
-  let library = { books: [] }, error = ''
+  let library, error = ''
   try {
     need(current(), '当前学习集已切换，请重新打开书目顺读库。')
     library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
-    if (action !== 'bookreadingrefresh') {
-      need(api && typeof api.previewBookSection === 'function' && typeof api.importBookSection === 'function',
-        '请更新并启用配套的 MNPinner 插件，再打开章节。')
-      need(!session.committing, '上一节仍在导入，请稍候。')
-      const bookKey = String(params.book), sectionId = String(params.section)
-      const book = library.books.find(b => b.bookKey === bookKey)
-      const section = book && book.sections.find(s => s.sectionId === sectionId)
+    if (['bookreadingrename', 'bookreadingremove', 'bookreadingrestore'].includes(action)) {
+      need(!this.bookReadingImportInFlight, '上一节仍在导入，请稍候。')
+      library = KnowledgeBaseChapterPrep.bookReadingOperation(session.owner,
+        { studySetId: session.studySetId, databaseFolder: session.folder }, action.slice('bookreading'.length), params)
+    }
+    if (action === 'bookreadingpreview') {
+      need(!this.bookReadingImportInFlight, '上一节仍在导入，请稍候。')
+      const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
+        (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
+      need(api && typeof api.call === 'function', '当前无法连接 MN Pinner，请打开 MN Pinner 后重试。')
+      const book = library.books.find(item => item.bookKey === String(params.book))
+      const section = book && book.sections.find(item => item.sectionId === String(params.section))
       need(section && section.pinExportPayload, '当前章节未归档。')
-      const payload = section.pinExportPayload, packageId = payload.packageId
-      if (action === 'bookreadingpreview') {
-        const requestId = 'book-direct-' + Date.now() + '-' + Math.random().toString(36).slice(2)
-        session.preview = null
-        session.previewRequest = requestId
-        const result = await api.previewBookSection({ requestId, packageId, payload: JSON.parse(JSON.stringify(payload)) })
-        if (!current() || session.previewRequest !== requestId) return
-        need(result && result.ok, String(result && (result.error || result.message) || 'MNPinner 未返回可用位置，请重新核对。'))
-        need(result.requestId === requestId && result.packageId === packageId && result.token && result.digest &&
-          Array.isArray(result.targets) && Array.isArray(result.existing), 'MNPinner 的预检回执与当前章节不匹配。')
-        session.preview = { bookKey, sectionId, requestId, packageId, payload, token: result.token, digest: result.digest,
-          targets: JSON.parse(JSON.stringify(result.targets)), existing: JSON.parse(JSON.stringify(result.existing)) }
-      } else if (action === 'bookreadingcommit') {
-        const preview = session.preview
-        need(preview && preview.requestId === params.request && preview.packageId === packageId &&
-          preview.bookKey === bookKey && preview.sectionId === sectionId && KnowledgeBasePlanCore.same(payload, preview.payload),
-          '章节已更新，请重新核对导入位置。')
-        const target = preview.targets.find(t => t.node === String(params.node) && (t.group || '') === String(params.group || ''))
-        need(target, '请选择有效的导入位置。')
-        const previous = preview.existing.find(t => t.node === target.node && (t.group || '') === (target.group || ''))
-        const copy = preview.existing.length > 0 && !previous
-        need(!copy || String(params.copy) === '1', '已在其他位置导入，请明确选择另存。')
-        const identity = {requestId: preview.requestId, packageId}
-        const pending = { ...identity, status: 'unconfirmed', targetLabel: target.label, sentAt: Date.now() }
-        KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, pending)
-        session.committing = true
-        let result
-        try {
-          result = await api.importBookSection({ ...identity, token: preview.token, digest: preview.digest,
-            targetNodeId: target.node, targetGroupId: target.group || '', confirmCopy: copy })
-        } finally {
-          session.committing = false
-          session.preview = null
-        }
-        need(session.folder === MNUtil.dbFolder, '数据库已切换，请在原库重新核对导入状态。')
-        need(result && result.requestId === identity.requestId && result.packageId === packageId,
-          '未收到匹配的导入回执，请重新核对。')
-        if (result.ok === true && result.status === 'completed') {
-          need(result.targetNodeId === target.node && String(result.targetGroupId || '') === String(target.group || '') &&
+      need(!book.removedAt && !section.removedAt, '请先恢复顺读条目。')
+
+      const payload = section.pinExportPayload
+      const packageId = payload.packageId
+      const sentAt = Date.now()
+      const requestId = 'book-import-' + sentAt + '-' + Math.random().toString(36).slice(2)
+      this.bookReadingImportInFlight = true
+      try {
+        const result = await api.call('importPinJSON', {
+          requestId, packageId, payload: JSON.parse(JSON.stringify(payload)), fileName: section.title,
+          placement: payload.importPlacement === 'new' ? 'new' : 'current', confirm: true
+        }, { sourceAddon: 'mnknowledgebase', isCurrent: current, silentError: true })
+        need(sameDatabase(), '数据库或窗口已切换，请在原库核对导入状态。')
+        // The standard picker returns the request ID alone when cancelled.
+        if (!result || result.status !== 'cancelled' || result.requestId !== requestId) {
+          need(result && result.ok === true && result.status === 'completed',
+            String(result && (result.error || result.message || (Array.isArray(result.errors) && result.errors.join('，'))) ||
+              'MN Pinner 未确认完成，请核对导入位置。'))
+          need(result.requestId === requestId && result.packageId === packageId,
+            'MN Pinner 返回的导入回执与当前章节不匹配，请核对导入位置。')
+          need(typeof result.targetNodeId === 'string' && result.targetNodeId.trim() &&
             Number.isInteger(result.imported) && Number.isInteger(result.verifiedExisting) &&
             result.imported >= 0 && result.verifiedExisting >= 0 && result.imported + result.verifiedExisting === section.pinCount,
-            '导入回执中的位置或条数不符，请重新核对。')
-          const delivery = { ...pending, status: 'complete', targetNodeId: target.node, targetGroupId: target.group || '',
-            targetLabel: result.targetLabel || target.label, imported: result.imported, verifiedExisting: result.verifiedExisting }
-          KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, delivery, target)
-        } else {
-          const message = String(result.error || result.message || '导入未完成，请重新核对。')
-          KnowledgeBaseChapterPrep.saveBookReadingDelivery(bookKey, sectionId, { ...pending, status: 'failed', error: message })
-          throw Error(message)
+            'MN Pinner 回执中的位置或条数不符，请核对导入位置。')
+          const previous = section.delivery
+          const targetLabel = result.targetLabel ||
+            (previous && previous.targetNodeId === result.targetNodeId && !previous.targetGroupId ? previous.targetLabel : '') || ''
+          library = KnowledgeBaseChapterPrep.saveBookReadingDelivery(book.bookKey, section.sectionId, payload, previous, {
+            requestId, packageId, status: 'complete', sentAt, targetNodeId: result.targetNodeId,
+            targetLabel, imported: result.imported, verifiedExisting: result.verifiedExisting
+          })
         }
+      } finally {
+        this.bookReadingImportInFlight = false
       }
-      if (!current()) return
-      library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
     }
   } catch (cause) {
     error = String(cause.message || cause)
-    if (current()) library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
     KnowledgeBaseUtils.addErrorLog(cause, 'bookReadingPanel')
   }
   if (this.bookReadingContext !== session || this.currentHTMLType !== 'book-reading-library') return
-  const books = library.books.map(book => ({
-    bookKey: book.bookKey, bookTitle: book.bookTitle, sections: book.sections.map(sec => {
+  if (!current()) library = null
+  const books = (library ? library.books : []).map(book => ({
+    bookKey: book.bookKey, bookTitle: book.displayTitle || book.bookTitle, removed: Boolean(book.removedAt),
+    sections: book.sections.map(sec => {
       const d = sec.delivery || {}
-      return { sectionId: sec.sectionId, title: sec.title, pinCount: sec.pinCount, status: d.status || (sec.lastPushedAt ? 'legacy' : ''),
+      return { sectionId: sec.sectionId, title: sec.displayTitle || sec.title, removed: Boolean(sec.removedAt), pinCount: sec.pinCount,
+        status: d.status || (sec.lastPushedAt ? 'legacy' : sec.previousDelivery ? 'updated' : ''),
         imported: d.imported, verifiedExisting: d.verifiedExisting, targetLabel: d.targetLabel, error: d.error }
     })
   }))
-  const p = current() && session.preview
-  const preview = p && { bookKey: p.bookKey, sectionId: p.sectionId, requestId: p.requestId, targets: p.targets, existing: p.existing }
-  const model = { books, error, preview, lastTarget: library.lastTarget || null, busy: Boolean(session.committing) }
+  const model = { books, error, revision: library ? String(library.updatedAt) : '', archiveUnavailable: !library,
+    busy: Boolean(this.bookReadingImportInFlight) }
   return this.runJavaScript('window.renderBookLibrary && window.renderBookLibrary(' + JSON.stringify(model) + ')')
 }
 
@@ -1705,7 +1692,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     // 统一动作名称，兼容大小写差异
     const action = (config.host || "").trim()
     const actionLower = action.toLowerCase()
-    if (['bookreadingrefresh', 'bookreadingpreview', 'bookreadingcommit'].includes(actionLower)) {
+    if (['bookreadingrefresh', 'bookreadingpreview', 'bookreadingrename', 'bookreadingremove', 'bookreadingrestore'].includes(actionLower)) {
       await this.updateBookReadingPanel(actionLower, config.params || {})
       return
     }

@@ -1700,7 +1700,7 @@ function createHarness(options = {}) {
     checks++;
   }
 
-  // One-surface book reading: preview is read-only, copy is explicit, and only a matched final receipt is saved.
+  // Ordinary MN Pinner owns folder selection and confirmation. Only a matched completion updates the archive.
   {
     const h = createHarness();
     await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode: 'archive-only' });
@@ -1713,43 +1713,241 @@ function createHarness(options = {}) {
     const panel = new h.ctx.knowledgebaseWebController();
     panel.currentHTMLType = 'book-reading-library';
     panel.bookReadingContext = { owner: h.owner, studySetId: h.ctx.MNUtil.currentNotebookId, folder: h.ctx.MNUtil.dbFolder };
-    let model, results = [];
+    let model;
     panel.runJavaScript = script => { model = JSON.parse(script.slice(script.indexOf('window.renderBookLibrary(') + 25, -1)); };
     h.ctx.KnowledgeBaseUtils = { addErrorLog() {} };
     const args = { book: book.bookKey, section: section.sectionId };
-    await panel.updateBookReadingPanel('bookreadingpreview', args);
-    assert.match(model.error, /更新.*MNPinner/);
-    assert.equal(h.broadcasts.length, 0);
-    const old = { node: 'old', group: '', label: '/原位置' };
-    const next = { node: 'target', group: 'chosen', label: '/目标/组' };
-    let wrongReceipt = false;
+    const select = () => panel.updateBookReadingPanel('bookreadingpreview', args);
+    const delivery = () => h.api.loadBookReadingLibrary().books[0].sections[0].delivery;
+    await select();
+    assert.match(model.error, /无法连接 MN Pinner/);
+    const requests = [];
+    let finishImport;
     h.ctx.mnpinnerPublicApi = {
-      previewBookSection({ requestId, packageId }) {
-        return { ok: true, requestId, packageId, token: 'native-only', digest: 'digest',
-          targets: [old, next], existing: [{ ...old, available: true, complete: true, count: section.pinCount }] };
-      },
-      importBookSection(request) {
-        results.push(request);
-        return { ok: true, status: 'completed', ...request, targetLabel: next.label, verifiedExisting: 0,
-          imported: section.pinCount, requestId: wrongReceipt ? 'stale-request' : request.requestId };
+      call(action, params, context) {
+        assert.equal(action, 'importPinJSON');
+        assert.equal(params.confirm, true);
+        assert.equal(params.payload.packageId, section.pinExportPayload.packageId);
+        assert.equal(params.targetNodeId, undefined, 'The existing MN Pinner picker owns the destination');
+        assert.equal(context.isCurrent(), true);
+        requests.push(params);
+        return new Promise(resolve => { finishImport = resolve; });
       }
     };
-    await panel.updateBookReadingPanel('bookreadingpreview', args);
-    assert(model.preview && !JSON.stringify(model).includes('native-only'));
-    const target = { ...args, request: model.preview.requestId, node: next.node, group: next.group };
-    await panel.updateBookReadingPanel('bookreadingcommit', target);
-    assert.equal(results.length, 0);
-    assert.match(model.error, /另存/);
-    await panel.updateBookReadingPanel('bookreadingcommit', { ...target, copy: '1' });
-    assert.equal(results[0].confirmCopy, true);
-    assert.equal(h.api.loadBookReadingLibrary().books[0].sections[0].delivery.status, 'complete');
-    assert.equal(model.lastTarget.group, 'chosen');
+    function complete(values = {}) {
+      const { requestId, packageId } = requests.at(-1);
+      return { ok: true, status: 'completed', requestId, packageId, targetNodeId: 'folder-picked-in-pinner',
+        imported: section.pinCount, verifiedExisting: 0, ...values };
+    }
+    let selection = select();
+    await panel.updateBookReadingPanel();
+    assert.equal(model.busy, true);
+    await select();
+    assert.equal(requests.length, 1, 'A pending picker must not dispatch another import');
+    finishImport({ ok: false, status: 'cancelled', requestId: requests[0].requestId });
+    await selection;
+    assert.equal(model.error, '');
+    assert.equal(model.busy, false);
+    assert.equal(delivery(), undefined);
+
+    selection = select();
+    finishImport(complete());
+    await selection;
+    const saved = delivery();
+    assert.equal(saved.status, 'complete');
+    assert.equal(saved.targetNodeId, 'folder-picked-in-pinner');
+    assert.equal(model.books[0].sections[0].status, 'complete');
     assert.equal(h.broadcasts.length, 0);
-    wrongReceipt = true;
-    await panel.updateBookReadingPanel('bookreadingpreview', args);
-    await panel.updateBookReadingPanel('bookreadingcommit', { ...target, request: model.preview.requestId, copy: '1' });
-    assert.match(model.error, /未收到匹配/);
-    assert.equal(h.api.loadBookReadingLibrary().books[0].sections[0].delivery.status, 'unconfirmed');
+
+    for (const forged of [{ requestId: 'old-request' }, { packageId: 'another-package' }, { imported: 0 }]) {
+      selection = select();
+      finishImport(complete(forged));
+      await selection;
+      assert.match(model.error, /回执/);
+      assert.deepEqual(delivery(), saved, 'Unmatched replies must preserve the last verified delivery');
+    }
+    selection = select();
+    finishImport({ ok: false, status: 'cancelled', requestId: requests.at(-1).requestId });
+    await selection;
+    assert.equal(model.error, '');
+    assert.deepEqual(delivery(), saved, 'Cancellation preserves a previous successful import');
+
+    selection = select();
+    h.ctx.MNUtil.dbFolder = '/other-db';
+    finishImport(complete());
+    await selection;
+    assert.match(model.error, /数据库或窗口已切换/);
+    h.ctx.MNUtil.dbFolder = '/db';
+    assert.deepEqual(delivery(), saved);
+
+    const archivePath = h.ctx.KnowledgeBasePlanRuntime.paths().directory + '/book-reading-library.json';
+    const archive = h.files.get(archivePath);
+    const invalidArchive = { schema: archive.schema, books: [{ bookKey: book.bookKey, sections: null }] };
+    h.files.set(archivePath, invalidArchive);
+    await panel.updateBookReadingPanel('bookreadingrefresh');
+    assert.match(model.error, /顺读归档/);
+    assert.equal(model.archiveUnavailable, true);
+    const nextPlan = { ...h.plan, requestId: 'prep-next-with-unreadable-archive' };
+    const nextPreview = h.api.preview(h.owner, nextPlan);
+    const callsBefore = h.calls.length;
+    await assert.rejects(h.api.apply(h.owner, nextPlan, nextPreview, { deliveryMode: 'archive-only' }), /顺读归档/);
+    assert.equal(h.calls.length, callsBefore, 'Unusable archive must stop a new import before native changes');
+    await assert.rejects(h.api.apply(h.owner, h.plan, null, { deliveryMode: 'archive-only' }), /顺读归档/);
+    assert.equal(h.files.get(archivePath), invalidArchive, 'Neither import nor replay may overwrite an unusable archive');
+
+    const readJSON = h.ctx.KnowledgeBasePlanRuntime.readJSON;
+    h.ctx.KnowledgeBasePlanRuntime.readJSON = file => file === archivePath ? JSON.parse('{') : readJSON(file);
+    await panel.updateBookReadingPanel('bookreadingrefresh');
+    assert.match(model.error, /无法读取顺读归档/);
+    assert.equal(model.archiveUnavailable, true);
+    h.ctx.KnowledgeBasePlanRuntime.readJSON = readJSON;
+    h.files.set(archivePath, archive);
+    await panel.updateBookReadingPanel('bookreadingrefresh');
+    assert.equal(model.error, '');
+    assert.equal(model.archiveUnavailable, false);
+    assert.equal(model.books[0].sections[0].status, 'complete');
+    checks++;
+  }
+
+  // A legacy section is updated by its book and printed chapter number, even if
+  // a new export changes the package and folder IDs. Library operations never dispatch to Pinner.
+  {
+    const h = createHarness();
+    h.plan.meta = { bookId: 'fixture-book', bookTitle: '合成书目', section: '§4.1 Banach 代数' };
+    const first = await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode: 'archive-only' });
+    const scope = first.context;
+    const archivePath = '/db/org/book-reading-library.json';
+    const library = () => h.api.loadBookReadingLibrary();
+    const current = () => library().books[0].sections[0];
+    const bookKey = library().books[0].bookKey, sectionId = current().sectionId;
+    const receiptPaths = [...h.files.keys()].filter(file => file.startsWith('/db/org/chapter-prep/'));
+    const originalReceipts = receiptPaths.map(file => copy(h.files.get(file)));
+    const originalLocators = copy(h.files.get('/db/org/card-source-locators.json') || {});
+    const oldArchive = h.files.get(archivePath);
+    delete oldArchive.books[0].sourceBookId;
+    delete oldArchive.books[0].sections[0].archiveKey;
+    const delivery = { requestId: 'previous-pin-confirmation', packageId: current().pinExportPayload.packageId,
+      status: 'complete', sentAt: 51, targetNodeId: 'user-folder', imported: current().pinCount };
+    h.api.saveBookReadingDelivery(bookKey, sectionId, current().pinExportPayload, null, delivery);
+
+    const manage = (action, extra = {}) => h.api.bookReadingOperation(h.owner, scope, action,
+      {book: bookKey, revision: String(library().updatedAt), ...extra});
+    const staleRevision = String(library().updatedAt);
+    manage('rename', {title: '我的书目'});
+    manage('rename', {section: sectionId, title: '自定章名'});
+    assert.throws(() => manage('remove', {section: sectionId, revision: staleRevision}), /顺读库已更新/);
+    assert.throws(() => manage('rename', {title: '  '}), /名称须为/);
+    assert.equal(library().books[0].displayTitle, '我的书目');
+    assert.equal(current().displayTitle, '自定章名');
+    assert.match(current().title, /Banach/);
+
+    const reimport = copy(h.plan);
+    reimport.requestId = 'fresh-export-same-chapter';
+    reimport.pinPlan.packageId = 'fresh-pin-package';
+    const snapshotCalls = h.calls.length;
+    const samePreview = h.api.previewBookReadingImport(h.owner, reimport);
+    assert.match(h.api.describe(samePreview), /自定章名.*内容相同/);
+    const beforeSkip = copy(current());
+    await h.api.apply(h.owner, reimport, samePreview);
+    assert.deepEqual(copy(current()), { ...beforeSkip, archiveKey: 'section:4.1' });
+    assert.equal(library().books[0].sections.length, 1);
+
+    manage('remove', {section: sectionId});
+    const removedAt = current().removedAt;
+    const changed = copy(reimport);
+    changed.requestId = 'fresh-revision-same-chapter';
+    changed.pinPlan.packageId = 'another-pin-package';
+    changed.meta.section = '４．１ Banach 代数新稿';
+    changed.pinPlan.items.push({itemId: 'another-reading-hint', type: 'text', text: '核对补充材料'});
+    const changedPreview = h.api.previewBookReadingImport(h.owner, changed);
+    assert.match(h.api.describe(changedPreview), /自定章名.*加入 1 条.*保持移出/);
+    await h.api.apply(h.owner, changed, changedPreview);
+    assert.equal(library().books[0].sections.length, 1);
+    assert.equal(current().sectionId, sectionId);
+    assert.equal(current().displayTitle, '自定章名');
+    assert.equal(current().pinCount, beforeSkip.pinCount + 1);
+    assert.deepEqual(copy(current().previousDelivery), delivery);
+    assert.equal(current().removedAt, removedAt);
+    assert.throws(() => h.api.pushArchivedSectionToPinner(h.owner, bookKey, sectionId), /请先恢复/);
+
+    const replay = h.api.previewBookReadingImport(h.owner, reimport);
+    assert.equal(replay.replayed, true);
+    await h.api.apply(h.owner, reimport, replay);
+    assert.equal(current().pinCount, beforeSkip.pinCount + 1);
+    assert.equal(current().removedAt, removedAt);
+    manage('remove');
+    assert(library().books[0].removedAt);
+    assert.throws(() => manage('restore', {section: sectionId}), /先恢复所属书目/);
+    manage('restore');
+    assert.equal(library().books[0].removedAt, undefined);
+    assert.equal(current().removedAt, removedAt);
+    manage('restore', {section: sectionId});
+    assert.equal(current().removedAt, undefined);
+    assert.equal(h.calls.length, snapshotCalls, 'Library changes do not touch the native cards or dispatch to Pinner');
+    assert.deepEqual(receiptPaths.map(file => copy(h.files.get(file))), originalReceipts);
+    assert.deepEqual(copy(h.files.get('/db/org/card-source-locators.json') || {}), originalLocators);
+
+    const menuPlan = copy(changed);
+    menuPlan.requestId = 'managed-archive-via-import-menu';
+    menuPlan.pinPlan.packageId = 'managed-menu-package';
+    h.files.set('/managed-archive.json', menuPlan);
+    h.ctx.MNUtil.importFile = async () => '/managed-archive.json';
+    const menuStart = h.calls.length;
+    await h.entry.importPlan(h.owner);
+    for (let i = 0; i < 3; i++) await new Promise(r => setImmediate(r));
+    const menu = h.calls.slice(menuStart).find(call => call[0] === 'alert')[1];
+    assert.equal(menu[0], '更新书目顺读库');
+    assert.deepEqual(Array.from(menu[4]), ['更新顺读库', '更新并打开顺读库']);
+    menu[5](null, 1);
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+    assert.equal(h.calls.slice(menuStart).filter(call => call[0] !== 'alert').length, 0);
+    assert.equal(library().books[0].sections.length, 1);
+
+    const offered = copy(changed);
+    offered.requestId = 'confirm-stale-library';
+    offered.pinPlan.packageId = 'confirm-stale-package';
+    const stale = h.api.previewBookReadingImport(h.owner, offered);
+    manage('rename', {title: '修改书名'});
+    await assert.rejects(h.api.apply(h.owner, offered, stale), /预览后已变化/);
+
+    const two = h.files.get(archivePath);
+    two.books[0].sections.push({ ...copy(current()), sectionId: 'old-duplicate', displayTitle: '历史同节',
+      pinExportPayload: { ...copy(current().pinExportPayload), packageId: 'duplicate-package' } });
+    const ambiguous = h.api.previewBookReadingImport(h.owner, offered);
+    assert.equal(ambiguous.conflicts[0].items.length, 2);
+    const choice = { [ambiguous.conflicts[0].key]: sectionId };
+    const chosen = h.api.previewBookReadingImport(h.owner, offered, choice);
+    assert(chosen.archiveOnly);
+    await h.api.apply(h.owner, offered, chosen);
+    assert.equal(library().books[0].sections.length, 2, 'Existing duplicates are preserved until explicitly removed');
+    checks++;
+  }
+
+  // A numbered export can be matched manually to a legacy, unnumbered entry.
+  // Its earlier identity remains recognized when old imports are replayed.
+  {
+    const h = createHarness();
+    h.plan.meta = { bookId: 'legacy-edition', bookTitle: '旧书目', section: '导论旧名' };
+    const initial = await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode: 'archive-only' });
+    const get = () => h.api.loadBookReadingLibrary();
+    const entryId = get().books[0].sections[0].sectionId;
+    const next = copy(h.plan);
+    next.requestId = 'numbered-chapter';
+    next.pinPlan.packageId = 'numbered-archive';
+    next.pinPlan.folderDisplayName = '§1.1 导论';
+    next.meta.section = '§1.1 导论';
+    const offered = h.api.previewBookReadingImport(h.owner, next);
+    assert.deepEqual(Array.from(offered.conflicts[0].items, item => item.id), [entryId, '']);
+    await h.api.apply(h.owner, next,
+      h.api.previewBookReadingImport(h.owner, next, { [offered.conflicts[0].key]: entryId }));
+    h.api.bookReadingOperation(h.owner, initial.context, 'remove',
+      { book: 'legacy-edition', section: entryId, revision: String(get().updatedAt) });
+    const old = h.api.previewBookReadingImport(h.owner, h.plan);
+    assert.equal(old.replayed, true);
+    await h.api.apply(h.owner, h.plan, old);
+    assert.equal(get().books[0].sections.length, 1);
+    assert.equal(get().books[0].sections[0].title, '§1.1 导论');
+    assert(get().books[0].sections[0].removedAt);
     checks++;
   }
 
