@@ -2361,6 +2361,58 @@ var KnowledgeBaseResearchAtoms = (function () {
       return out;
     }
 
+    function extractDefinitionCommentsSnapshot(wrapped) {
+      if (!T || typeof T.getSafeComments !== 'function') return [];
+      const comments = T.getSafeComments(wrapped, false) || [];
+      const allHeaders = new Set(['相关链接', '证明', '所需知识', '相关思考', '应用', '概念背景', '验证', '构造与验证', '反例', '原理', '核心思路', '探索记录', '所属', '包含']);
+      const out = [];
+      const rawNodeObj = wrapped && wrapped.note ? wrapped.note : wrapped;
+      if (rawNodeObj && rawNodeObj.excerptPic) {
+        out.push({ index: -1, kind: 'image' });
+      }
+      const primaryText = String((rawNodeObj && rawNodeObj.excerptText) || (wrapped && wrapped.excerptText) || '').trim();
+      if (primaryText) {
+        out.push({ index: -1, kind: 'excerptText', text: primaryText.length <= 2000 ? primaryText : `${primaryText.slice(0, 1999)}…` });
+      }
+      for (let idx = 0; idx < comments.length; idx++) {
+        if (out.length >= 30) break;
+        const c = comments[idx];
+        const rawText = normalizeSpaces(c && (c.text || c.markdown || c.q_htext || ''));
+        const cType = T && typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(c) : String((c && c.type) || '');
+        if ((cType === 'HtmlNote' || cType === 'htmlComment' || allHeaders.has(rawText)) && allHeaders.has(rawText)) {
+          break;
+        }
+        const hasMedia = Boolean(c && (c.paint || c.drawing || c.q_hpic || c.image))
+          || ['drawingComment', 'imageComment', 'imageCommentWithDrawing', 'mergedImageComment', 'mergedImageCommentWithDrawing'].includes(cType);
+        let linkNoteId = '';
+        if (T && typeof T.getStandaloneNoteLinkInfoFromComment === 'function') {
+          try {
+            const info = T.getStandaloneNoteLinkInfoFromComment(c);
+            if (info && info.noteId) linkNoteId = String(info.noteId).trim();
+          } catch (_) {}
+        }
+        if (!linkNoteId && (cType === 'linkComment' || cType === 'LinkNote') && T && typeof T.extractNoteIdFromLinkUrl === 'function') {
+          try { linkNoteId = String(T.extractNoteIdFromLinkUrl(rawText) || '').trim(); } catch (_) {}
+        }
+        let kind = 'text';
+        if (hasMedia) {
+          kind = (Boolean(c && (c.paint || c.drawing)) || cType.includes('Drawing') || cType === 'drawingComment') ? 'drawing' : 'image';
+        } else if (linkNoteId && (cType === 'linkComment' || cType === 'LinkNote')) {
+          kind = 'link';
+        } else if (cType === 'markdownComment' || Boolean(c && c.markdown)) {
+          kind = /^<span\b/i.test(rawText) ? 'htmlmd' : 'markdown';
+        } else if (cType === 'mergedTextComment') {
+          kind = 'mergedExcerpt';
+        }
+        if (!hasMedia && !rawText && !linkNoteId) continue;
+        const item = { index: idx, kind };
+        if (rawText) item.text = String(c && (c.text || c.markdown || c.q_htext || '')).trim();
+        if (linkNoteId) item.linkNoteId = linkNoteId;
+        out.push(item);
+      }
+      return out;
+    }
+
     function visitNode(rawNode, parentId, depth, isRootAnchor) {
       if (!rawNode) return;
       const id = text(rawNode.noteId).trim();
@@ -2416,6 +2468,11 @@ var KnowledgeBaseResearchAtoms = (function () {
         const proofComments = extractProofCommentsSnapshot(wrapped);
         cardRecord.hasProofText = proofComments.length > 0 || detectHasProofContent(wrapped);
         if (proofComments.length > 0) cardRecord.proofComments = proofComments;
+        if (role === '定义') {
+          const definitionComments = extractDefinitionCommentsSnapshot(wrapped);
+          cardRecord.hasDefinitionContent = definitionComments.length > 0;
+          if (definitionComments.length > 0) cardRecord.definitionComments = definitionComments;
+        }
         const proofIds = Array.from(new Set([
           ...extractLinkedIdsFromField(wrapped, '证明'),
           ...extractLinkedIdsFromField(wrapped, '所需知识')

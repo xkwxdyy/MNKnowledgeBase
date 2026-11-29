@@ -744,4 +744,47 @@ test('incoming MN3 scheme auto-rewrite, multi-step duplicate citations and deriv
   }
 });
 
+test('Mac transport-ship definition card splits definition body and intuition into 相关思考 cleanly', () => {
+  // 1. Default merge routes strict definition into top 摘录 and 直觉：... into 相关思考
+  {
+    const h = harness();
+    const ship = new h.Note('DEF_SHIP', [
+      md('严格定义：满足递增嵌套与边界命中条件的区域族。'),
+      md('直觉：从包住 λ 的小气球慢慢吹大，直到边界撞上 μ 时定格。'),
+    ], { type: '定义', title: '【定义 >> 测试】; 专门穷竭' });
+    const target = new h.Note('DEF_IPAD', [
+      field('相关思考'),
+      field('相关链接'),
+    ], { type: '定义', title: '【定义 >> 测试】; 专门穷竭' });
+    const result = h.merge(target, ship);
+    assert.equal(result.success, true, result.error);
+    const thoughtField = h.Template.findFieldObjectByNormalizedName(target, '相关思考');
+    const linksField = h.Template.findFieldObjectByNormalizedName(target, '相关链接');
+    assert.ok(thoughtField.index > 0, 'strict definition placed before 相关思考 header in 摘录');
+    assert.equal(target.comments[0].text, '严格定义：满足递增嵌套与边界命中条件的区域族。');
+    assert.deepStrictEqual(
+      thoughtField.excludingFieldBlockIndexArr.map(i => target.comments[i].text),
+      ['直觉：从包住 λ 的小气球慢慢吹大，直到边界撞上 μ 时定格。']
+    );
+    assert.equal(linksField.excludingFieldBlockIndexArr.length, 0);
+  }
+  // 2. keepOnlyExcerpt keeps both comments in top 摘录 area
+  {
+    const h = harness();
+    const ship = new h.Note('DEF_SHIP2', [
+      md('严格定义正文'),
+      md('直觉：补充理解'),
+    ], { type: '定义', title: '【定义 >> 测试】; 专门穷竭' });
+    const target = new h.Note('DEF_IPAD2', [
+      field('相关思考'),
+      field('相关链接'),
+    ], { type: '定义', title: '【定义 >> 测试】; 专门穷竭' });
+    const result = h.merge(target, ship, { keepOnlyExcerpt: true });
+    assert.equal(result.success, true, result.error);
+    const thoughtField = h.Template.findFieldObjectByNormalizedName(target, '相关思考');
+    assert.equal(thoughtField.index, 2, 'both comments kept before 相关思考 when keepOnlyExcerpt=true');
+    assert.equal(thoughtField.excludingFieldBlockIndexArr.length, 0);
+  }
+});
+
 console.log(`intermediate knowledge merge regression: ${passed} scenarios passed`);

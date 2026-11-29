@@ -14,6 +14,7 @@ var KnowledgeBaseMergeTransaction = (() => {
   const managed = (Template, note) => Template.getSafeComments(note, true);
   const ownsExcerpt = comment => text(comment && comment.type) === 'LinkNote';
   const hasOwnedExcerptComments = note => raw(note).some(ownsExcerpt);
+  const TRANSPORT_THOUGHT_RE = /^(?:\*\*)?(?:直觉|思考|相关思考|理解|备注)(?:\*\*)?\s*[：:]|^【(?:思考|直觉|答疑)】/;
   const fail = message => { throw new Error(message); };
   const canonical = value => {
     if (value === undefined || value === null || String(value) === '[object NSNull]') return '';
@@ -247,6 +248,17 @@ var KnowledgeBaseMergeTransaction = (() => {
       for (const index of field.managerIndices) {
         assignments.set(rawIndices(Template, source, index), destination);
       }
+    }
+    if (stageFields.length === 0 && !options.keepOnlyExcerpt && targetNames.has('相关思考')) {
+      stageComments.forEach((comment, index) => {
+        const rawIdx = rawIndices(Template, source, index);
+        const rawCm = rawComments[rawIdx];
+        if (assignments.get(rawIdx) !== '摘录' || ownsExcerpt(rawCm)) return;
+        if (rawCm && (rawCm.paint || rawCm.drawing || rawCm.q_hpic)) return;
+        if (Template.getStandaloneNoteLinkInfoFromComment(comment)) return;
+        const cmText = text(Template.getSafeCommentText(comment) || (rawCm && rawCm.text)).trim();
+        if (TRANSPORT_THOUGHT_RE.test(cmText)) assignments.set(rawIdx, '相关思考');
+      });
     }
     const seenApplications = applicationIds(Template, target);
     stageComments.forEach((comment, index) => {

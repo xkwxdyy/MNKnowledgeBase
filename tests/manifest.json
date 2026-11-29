@@ -12,6 +12,7 @@
     "auto-move-structural-link-regression.js",
     "cascading-menu-regression.js",
     "book-source-locator-and-jump-regression.js",
+    "broadcast-make-card-regression.js",
     "chapter-prep-plan-regression.js",
     "chapter-prep-proof-trees-regression.js",
     "classification-multiple-belonging-regression.js",

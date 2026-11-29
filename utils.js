@@ -23893,6 +23893,85 @@ class KnowledgeBaseIndexer {
   }
 
   /**
+   * 提取「定义」卡片顶部定义区的结构化评论与图片/文本摘录快照（零媒体字节读取）。
+   * 仅扫描首个模板字段标题之前（或全部无模板时的顶层评论）以及 excerptPic / excerptText，
+   * 便于桌面端区分“真·空壳定义”与“已含截图/文本定义”。
+   */
+  static extractDefinitionComments(note, noteType) {
+    if (!note || noteType !== "定义") return [];
+    try {
+      const commentsObj = KnowledgeBaseTemplate.parseNoteComments(note);
+      const fields = commentsObj && Array.isArray(commentsObj.htmlCommentsObjArr)
+        ? commentsObj.htmlCommentsObjArr
+        : [];
+      const comments = KnowledgeBaseTemplate.getSafeComments(note, true);
+      const firstFieldIndex = fields.length > 0
+        ? Math.min(...fields.map(field => {
+          if (Number.isInteger(field && field.index)) return field.index;
+          const fieldText = String((field && field.text) || '').trim();
+          const matched = fieldText ? comments.findIndex(c => c && String(c.text || '').trim() === fieldText) : -1;
+          return matched >= 0 ? matched : comments.length;
+        }))
+        : comments.length;
+      const out = [];
+      if (note.excerptPic) {
+        out.push({ index: -1, kind: "image" });
+      }
+      const primaryText = String(note.excerptText || "").trim();
+      if (primaryText) {
+        out.push({
+          index: -1,
+          kind: "excerptText",
+          text: primaryText.length <= 2000 ? primaryText : `${primaryText.slice(0, 1999)}…`,
+        });
+      }
+      for (let index = 0; index < Math.min(firstFieldIndex, comments.length); index++) {
+        if (out.length >= 30) break;
+        const cm = comments[index];
+        if (!cm) continue;
+        const cType = KnowledgeBaseTemplate.getSafeCommentType(cm);
+        const hasDrawing = Boolean(cm.paint || cm.drawing)
+          || cType === "drawingComment"
+          || cType.includes("Drawing");
+        const hasImage = Boolean(cm.q_hpic || cm.image)
+          || cType === "imageComment"
+          || cType === "mergedImageComment";
+        if (hasDrawing || hasImage) {
+          out.push({ index, kind: hasDrawing ? "drawing" : "image" });
+          continue;
+        }
+        const rawText = String(KnowledgeBaseTemplate.getSafeCommentText(cm) || cm.markdown || cm.q_htext || "").trim();
+        if (cType === "linkComment" || cType === "LinkNote") {
+          const linkId = typeof KnowledgeBaseTemplate.extractNoteIdFromLinkUrl === "function"
+            ? String(KnowledgeBaseTemplate.extractNoteIdFromLinkUrl(rawText) || "").trim().toUpperCase()
+            : "";
+          if (linkId) {
+            out.push({ index, kind: "link", linkNoteId: linkId });
+          } else if (rawText) {
+            out.push({ index, kind: "text", text: rawText.slice(0, 2000) });
+          }
+          continue;
+        }
+        if (!rawText) continue;
+        let kind = "text";
+        if (cType === "markdownComment" || Boolean(cm.markdown)) {
+          kind = /^<span\b/i.test(rawText) ? "htmlmd" : "markdown";
+        } else if (cType === "mergedTextComment") {
+          kind = "mergedExcerpt";
+        }
+        out.push({
+          index,
+          kind,
+          text: rawText.length <= 2000 ? rawText : `${rawText.slice(0, 1999)}…`,
+        });
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /**
    * 提取卡片顶部摘录区的文本。
    * 这里只读取 MarginNote 已经提供的文本字段，不读取 excerptPic、paint 或 drawing，
    * 因此图片和手写不会在全量索引阶段触发 OCR，也不会把媒体数据塞进 JSON。
@@ -24368,6 +24447,12 @@ class KnowledgeBaseIndexer {
         : [];
       if (proofComments.length > 0) {
         entry.proofComments = proofComments;
+      }
+      const definitionComments = typeof this.extractDefinitionComments === "function"
+        ? this.extractDefinitionComments(note, noteType)
+        : [];
+      if (definitionComments.length > 0) {
+        entry.definitionComments = definitionComments;
       }
       entry.searchEvidence = this.buildSearchEvidence(
         entry,
@@ -25104,7 +25189,7 @@ class KnowledgeBaseIndexer {
   static saveIncrementalIndex(data) {
     try {
       const filepath = MNUtil.dbFolder + "/data/kb-incremental-index.json";
-      MNUtil.writeJSON(filepath, data);
+      if (MNUtil.writeJSON(filepath, data) === false) throw new Error('无法写入增量索引文件');
       return true;
     } catch (error) {
       MNUtil.showHUD("保存增量索引失败：" + error.message);
@@ -25347,6 +25432,7 @@ class KnowledgeBaseIndexer {
 
   static async upsertIncrementalIndexEntries(notes, mode = undefined, options = {}) {
     try {
+      const dbFolder = MNUtil.dbFolder
       if (typeof SynonymManager !== 'undefined' && SynonymManager && typeof SynonymManager.reloadLibrary === 'function') {
         SynonymManager.reloadLibrary();
       }
@@ -25359,49 +25445,22 @@ class KnowledgeBaseIndexer {
       )
       const showErrorHUD = options.showErrorHUD !== false
       const yieldEvery = Math.max(1, Number(options.yieldEvery) || 50)
-      const excludedIds = []
+      const excludedNotes = []
       const notesById = new Map()
       ;(Array.isArray(notes) ? notes : []).forEach(note => {
         const noteId = note && note.noteId ? String(note.noteId).trim() : ''
         if (!noteId) return
         if (typeof KnowledgeBaseTemplate !== "undefined" && KnowledgeBaseTemplate.isRequiredPropositionsClassification && KnowledgeBaseTemplate.isRequiredPropositionsClassification(note)) {
-          const excluded = KnowledgeBaseTemplate.excludeWorkflowClassificationFromIndex(note);
-          if (!excluded.success) throw new Error("所需命题归类索引移除失败");
-          excludedIds.push(noteId);
+          excludedNotes.push(note);
           return;
         }
         if (notesById.has(noteId)) notesById.delete(noteId)
         notesById.set(noteId, note)
       })
 
-      if (notesById.size === 0 && excludedIds.length) {
-        return { success: true, skipped: true, entries: [], failedIds: [], removedIds: excludedIds, mode: resolvedMode };
-      }
-      if (notesById.size === 0) {
+      if (notesById.size === 0 && excludedNotes.length === 0) {
         return { success: false, error: '没有可写入的卡片', entries: [], failedIds: [], mode: resolvedMode }
       }
-
-      let incrementalIndex = this.loadIncrementalIndex()
-      if (!incrementalIndex) {
-        incrementalIndex = {
-          metadata: {
-            version: 'incremental-1.0',
-            lastUpdated: new Date().toISOString(),
-            cardCount: 0,
-          },
-          cards: [],
-        }
-      }
-      if (!incrementalIndex.metadata) {
-        incrementalIndex.metadata = {
-          version: 'incremental-1.0',
-          lastUpdated: new Date().toISOString(),
-          cardCount: 0,
-        }
-      }
-      incrementalIndex.metadata.synonymRevision = typeof SynonymManager !== 'undefined' && SynonymManager
-        ? SynonymManager.getSynonymRevision()
-        : '';
 
       const persistedUsageScores = typeof this.getPersistedUsageScoreMap === 'function'
         ? this.getPersistedUsageScoreMap(resolvedMode)
@@ -25427,17 +25486,37 @@ class KnowledgeBaseIndexer {
         }
 
         if ((index + 1) % yieldEvery === 0) {
-          MNUtil.showHUD(`正在构建补充索引... ${index + 1}/${uniqueNotes.length}`)
+          if (options.showProgressHUD !== false) MNUtil.showHUD(`正在构建补充索引... ${index + 1}/${uniqueNotes.length}`)
           await MNUtil.delay(0.001)
+          if (MNUtil.dbFolder !== dbFolder) throw new Error('数据库已切换')
         }
       }
 
+      if (options.beforeSave) {
+        if (entries.length === 0) throw new Error('没有可导出的索引条目')
+        options.beforeSave(entries, failedIds)
+      }
+      if (MNUtil.dbFolder !== dbFolder) throw new Error('数据库已切换')
+      const excludedIds = excludedNotes.map(note => {
+        const excluded = KnowledgeBaseTemplate.excludeWorkflowClassificationFromIndex(note)
+        if (!excluded.success) throw new Error('所需命题归类索引移除失败')
+        return String(note.noteId).trim()
+      })
+      if (notesById.size === 0) {
+        return { success: true, skipped: true, entries: [], failedIds: [], removedIds: excludedIds, mode: resolvedMode }
+      }
       if (entries.length === 0) {
         const errorMessage = '没有成功构建的索引条目'
         if (showErrorHUD) MNUtil.showHUD(errorMessage)
         return { success: false, error: errorMessage, entries, failedIds, mode: resolvedMode }
       }
 
+      // Read after the build yields so concurrent changes to other cards survive this batch.
+      const incrementalIndex = this.loadIncrementalIndex() || { cards: [] }
+      incrementalIndex.metadata = incrementalIndex.metadata || { version: 'incremental-1.0' }
+      incrementalIndex.metadata.synonymRevision = typeof SynonymManager !== 'undefined' && SynonymManager
+        ? SynonymManager.getSynonymRevision()
+        : ''
       const successfulIds = new Set(entries.map(entry => String(entry.id)))
       const currentCards = Array.isArray(incrementalIndex.cards) ? incrementalIndex.cards : []
       const beforeCount = currentCards.length

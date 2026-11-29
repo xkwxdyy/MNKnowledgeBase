@@ -90,6 +90,11 @@ async function assertSafeSubtreeTraversal() {
   assert.strictEqual(result.skippedTypeCount, 1, 'ordinary cards must be scanned but excluded');
   assert.ok(delays.length >= 2, 'large traversals must cooperatively yield');
   assert.deepStrictEqual(logs, []);
+
+  Object.defineProperty(root, 'descendantNodes', { get() { throw new Error('native traversal failed'); } });
+  const recovered = await collect(root);
+  assert.deepStrictEqual(Array.from(recovered.notes, note => note.noteId), ['root', 'knowledge', 'nested']);
+  assert.strictEqual(recovered.childReadErrorCount, 0, 'the complete fallback recovers from a native traversal failure');
 }
 
 async function assertBatchUpsertIsAtomicPerEntryAndDeduped() {
@@ -173,6 +178,160 @@ async function assertBatchUpsertIsAtomicPerEntryAndDeduped() {
   );
   assert.deepStrictEqual(Array.from(writes[0].metadata.removedIds), ['B']);
   assert.deepStrictEqual(Array.from(writes[0].removedIds), ['B']);
+}
+
+async function assertSelectedSubtreeExportAndUpdate() {
+  const events = [];
+  const hud = [];
+  const root = { noteId: 'ROOT', kind: 'classification' };
+  root.descendantNodes = { descendant: [
+    { noteId: 'CHILD', kind: 'knowledge', parentNoteId: 'ROOT' },
+    { noteId: 'child', kind: 'knowledge' },
+    { noteId: 'ORDINARY', kind: 'ordinary' },
+    { noteId: 'EMPTY', kind: 'knowledge', fail: true },
+    { noteId: 'WORKFLOW', kind: 'classification' },
+  ] };
+  const runtime = { selection: [root], writeExport: true, writeIndex: true, switchDatabase: false };
+  const context = vm.createContext({
+    events,
+    runtime,
+    KnowledgeBaseConfig: { getSearchIndexMode: () => 'full' },
+    KnowledgeBaseTemplate: {
+      normalizeNoteIdForCompare: id => String(id || '').toUpperCase(),
+      isClassificationNote: note => note.kind === 'classification',
+      isKnowledgeNote: note => note.kind === 'knowledge',
+      isRequiredPropositionsClassification: note => note.noteId === 'WORKFLOW',
+      excludeWorkflowClassificationFromIndex(note) {
+        events.push({ action: 'exclude', id: note.noteId });
+        return { success: true };
+      },
+    },
+    KnowledgeBaseUtils: {
+      writeTextFile(file, text) {
+        events.push({ action: 'export', file, payload: JSON.parse(text) });
+        return runtime.writeExport;
+      },
+      emitRuntimeLog() {},
+      addErrorLog() {},
+    },
+    MNUtil: {
+      dbFolder: '/db',
+      tempPath: '/temp',
+      showHUD(message) { hud.push(message); },
+      async delay() {
+        runtime.latestCards = [{ id: 'CONCURRENT' }];
+        if (runtime.switchDatabase) this.dbFolder = '/other-db';
+      },
+      saveFile(file, types) { events.push({ action: 'share', file, types: Array.from(types) }); },
+      writeJSON(file, index) {
+        events.push({ action: 'save', file, index: JSON.parse(JSON.stringify(index)) });
+        return runtime.writeIndex;
+      },
+    },
+    MNLog: { error() {} },
+    IntermediateKnowledgeIndexer: {
+      removeManyFromIncrementalIndex(ids) {
+        events.push({ action: 'cleanup', ids: Array.from(ids) });
+        return { success: true };
+      },
+    },
+  });
+  vm.runInContext(`
+    class KnowledgeBaseIndexer {
+      static buildIndexEntry(note, mode) {
+        events.push({ action: 'build', id: note.noteId });
+        return note.fail ? null : { id: note.noteId, parentId: note.parentNoteId || null, searchText: note.noteId, mode };
+      }
+      static loadIncrementalIndex() { return { cards: [{ id: 'KEEP' }].concat(runtime.latestCards || []) }; }
+      static getRemovedIdsFromIncrementalIndex() { return []; }
+      static logIncrementalIndexFailure() {}
+      ${extractStaticMethod('saveIncrementalIndex(data)')}
+      ${extractStaticMethod('upsertIncrementalIndexEntries(notes, mode = undefined, options = {})')}
+    }
+    this.indexer = KnowledgeBaseIndexer;
+    this.run = ${extractPrototypeFunction('supplementSelectedSubtreeIndexInternal', 'saveSelectedSubtreeSearchIndex')};
+    this.exportFile = ${extractPrototypeFunction('saveSelectedSubtreeSearchIndex', 'getIntermediateIndexDebugConfig')};
+    this.collect = ${extractPrototypeFunction('collectSupplementarySubtreeIndexNotes', 'publishSupplementarySubtreeIndexPatch')};
+  `, context);
+  const upsert = context.indexer.upsertIncrementalIndexEntries;
+  context.indexer.upsertIncrementalIndexEntries = function(notes, mode, options) {
+    return upsert.call(this, notes, mode, { ...options, yieldEvery: 2 });
+  };
+  const instance = {
+    getSelectedNotes: () => runtime.selection,
+    checkPopover() {},
+    collectSupplementarySubtreeIndexNotes: context.collect,
+    saveSelectedSubtreeSearchIndex: context.exportFile,
+    async publishSupplementarySubtreeIndexPatch(result) {
+      events.push({ action: 'publish', ids: Array.from(result.entries, entry => entry.id) });
+      if (runtime.failPublish) throw new Error('search panel unavailable');
+      return { success: true };
+    },
+  };
+
+  let result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, true);
+  assert.deepEqual(hud, []);
+  assert.deepEqual(events.map(event => event.action), ['build', 'build', 'build', 'export', 'share', 'exclude', 'save', 'cleanup', 'publish']);
+  const [, , , exported, share, , saved, cleanup, publish] = events;
+  assert.equal(result.exportPath, exported.file);
+  assert.equal(share.file, exported.file);
+  assert.deepEqual(share.types, ['public.json']);
+  assert.equal(exported.payload.metadata.exportSchema, 'mnkb.selected-subtree-search-index.v1');
+  assert.equal(exported.payload.metadata.rootId, 'ROOT');
+  assert.equal(exported.payload.metadata.mode, 'full');
+  assert.equal(exported.payload.metadata.totalCards, 2);
+  assert.equal(exported.payload.metadata.visitedCount, 5);
+  assert.equal(exported.payload.metadata.skippedTypeCount, 1);
+  assert.deepEqual(exported.payload.metadata.failedIds, ['EMPTY']);
+  assert.deepEqual(saved.index.cards.map(entry => entry.id), ['KEEP', 'CONCURRENT', 'ROOT', 'CHILD']);
+  assert.deepEqual(exported.payload.searchData, saved.index.cards.slice(-2).map(entry => ({ ...entry, indexSource: 'main' })));
+  assert.equal(exported.payload.searchData[1].parentId, 'ROOT');
+  assert.deepEqual(cleanup.ids, ['ROOT', 'CHILD']);
+  assert.deepEqual(publish.ids, ['ROOT', 'CHILD']);
+
+  runtime.failPublish = true;
+  result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, true);
+  assert.equal(result.publishResult.success, false);
+  runtime.failPublish = false;
+
+  events.length = 0;
+  runtime.writeIndex = false;
+  result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, true, 'the export remains available if updating the index fails');
+  assert.equal(result.indexResult.success, false);
+  assert.ok(result.exportPath);
+  assert.deepEqual(events.map(event => event.action).slice(3), ['export', 'share', 'exclude', 'save']);
+
+  events.length = 0;
+  runtime.writeExport = false;
+  result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, false);
+  assert.deepEqual(events.map(event => event.action).slice(3), ['export'], 'a failed export leaves all indexes untouched');
+
+  for (const selection of [[], [root, root], [{ noteId: 'BROKEN', kind: 'knowledge', get childNotes() { throw new Error('read error'); } }]]) {
+    events.length = 0;
+    runtime.selection = selection;
+    result = await context.run.call(instance, { exportJSON: true });
+    assert.equal(result.success, false);
+    assert.deepEqual(events, []);
+  }
+
+  runtime.selection = [{ noteId: 'WORKFLOW', kind: 'classification' }];
+  result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, false);
+  assert.match(result.error, /没有可导出的索引条目/);
+  assert.deepEqual(events, [], 'an excluded-only selection generates no export or index updates');
+
+  events.length = 0;
+  runtime.selection = [root];
+  runtime.writeExport = true;
+  runtime.switchDatabase = true;
+  result = await context.run.call(instance, { exportJSON: true });
+  assert.equal(result.success, false);
+  assert.match(result.error, /数据库已切换/);
+  assert.deepEqual(events.map(event => event.action), ['build', 'build']);
 }
 
 function assertIntermediateBatchRemovalWritesOnce() {
@@ -294,6 +453,14 @@ async function assertBatchPatchUsesOnePushAndFallback() {
 function assertMenuAndBatchPatchContracts() {
   assert.match(
     mainSource,
+    /导出选中子脑图索引 JSON[^\n]+exportSelectedSubtreeSearchIndex:/,
+  );
+  assert.match(
+    mainSource,
+    /exportSelectedSubtreeSearchIndex: async function\(\)[\s\S]*?supplementSelectedSubtreeIndexInternal\.call\(self, \{ exportJSON: true \}\)/,
+  );
+  assert.match(
+    mainSource,
     /补充索引选中子脑图[^\n]+supplementSelectedSubtreeIndex:/,
     'the quick-access menu must expose the selected-subtree action',
   );
@@ -317,6 +484,7 @@ function assertMenuAndBatchPatchContracts() {
 Promise.resolve()
   .then(assertSafeSubtreeTraversal)
   .then(assertBatchUpsertIsAtomicPerEntryAndDeduped)
+  .then(assertSelectedSubtreeExportAndUpdate)
   .then(assertIntermediateBatchRemovalWritesOnce)
   .then(assertBatchPatchUsesOnePushAndFallback)
   .then(assertMenuAndBatchPatchContracts)

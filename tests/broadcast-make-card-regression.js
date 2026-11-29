@@ -1,0 +1,194 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const kbRoot = path.resolve(__dirname, '..');
+const mainSource = fs.readFileSync(path.join(kbRoot, 'main.js'), 'utf8');
+
+function between(source, first, last) {
+  const start = source.indexOf(first);
+  const end = source.indexOf(last, start);
+  assert.ok(start >= 0 && end > start, `Missing marker: ${first}`);
+  return source.slice(start, end);
+}
+
+const handler = between(mainSource, '    onAddonBroadcast: async function (sender) {', '\n  }, \n  \n  /*=== 类成员');
+
+const windowObj = {};
+const owner = { window: windowObj };
+const hudMessages = [];
+const errors = [];
+const makeCalls = [];
+const classificationCalls = [];
+const undoCalls = [];
+const focusCalls = [];
+
+const notes = {
+  'NOTE-1': {
+    noteId: 'NOTE-1',
+    noteTitle: '【定义 >> 测试】; 局部逆',
+    focusInMindMap(duration) {
+      focusCalls.push({ noteId: 'NOTE-1', duration });
+    },
+  },
+  'FOCUS-1': {
+    noteId: 'FOCUS-1',
+    noteTitle: '【命题 >> 焦点测试】结论成立',
+    focusInMindMap(duration) {
+      focusCalls.push({ noteId: 'FOCUS-1', duration });
+    },
+  },
+  'CLS-1': {
+    noteId: 'CLS-1',
+    noteTitle: '“局部道路连通拓扑空间 X”相关命题',
+    colorIndex: 0,
+    focusInMindMap(duration) {
+      focusCalls.push({ noteId: 'CLS-1', duration });
+    },
+  },
+};
+
+let currentFocus = notes['FOCUS-1'];
+
+const context = vm.createContext({
+  self: owner,
+  MNNote: {
+    new(id) {
+      return notes[id] || null;
+    },
+    getFocusNote() {
+      return currentFocus;
+    },
+  },
+  MNUtil: {
+    currentWindow: windowObj,
+    parseURL(urlString) {
+      const url = new URL(urlString);
+      const params = {};
+      for (const [k, v] of url.searchParams.entries()) {
+        params[k] = v;
+      }
+      const pathComponents = url.pathname.split('/').filter(Boolean);
+      return { scheme: url.protocol.slice(0, -1), pathComponents, params };
+    },
+    showHUD(msg) {
+      hudMessages.push(msg);
+    },
+  },
+  KnowledgeBaseTemplate: {
+    types: { 归类: { colorIndex: 0 } },
+    runUndoGroupingWithoutGlobalDBRefresh(fn, opts) {
+      undoCalls.push(opts);
+      fn();
+    },
+    convertNoteToClassificationNote(targetNote, directly, linkParentNote, preprocessNote, opts) {
+      classificationCalls.push({ noteId: targetNote.noteId, directly, linkParentNote, preprocessNote, opts });
+      return targetNote;
+    },
+    makeCard(targetNote, addToReview, reviewEverytime, opts) {
+      makeCalls.push({ noteId: targetNote.noteId, addToReview, reviewEverytime, opts });
+      return targetNote;
+    },
+  },
+  KnowledgeBaseUtils: {
+    addErrorLog(error, source) {
+      errors.push({ source, message: error && error.message ? error.message : String(error) });
+    },
+  },
+  MNKnowledgeBaseClass: { prototype: {} },
+  KnowledgeBaseTitleRename: {},
+  KBToolbarUsage: {},
+  KnowledgeBasePlanEntry: {},
+});
+
+vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
+
+(async () => {
+  // 1. Explicit addToReview=false keeps card out of review and does not focus by default.
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&noteId=NOTE-1&addToReview=false' },
+  });
+  assert.equal(makeCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(makeCalls[0])), {
+    noteId: 'NOTE-1',
+    addToReview: false,
+    reviewEverytime: false,
+    opts: { noteType: null, silent: true, throwOnFailure: true },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(undoCalls[0])), {
+    feature: 'mnknowledgebase.broadcast.makeCard',
+    finalRefreshAfterDBChanged: true,
+  });
+  assert.equal(focusCalls.length, 0);
+
+  // 2. Explicit addToReview=true, reviewEverytime=true, focus=true, and noteType.
+  await context.receiver.onAddonBroadcast({
+    userInfo: {
+      message: 'mnknowledgebase?action=makeCard&noteId=NOTE-1&addToReview=true&reviewEverytime=true&focus=true&noteType=%E5%AE%9A%E4%B9%89',
+    },
+  });
+  assert.equal(makeCalls.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(makeCalls[1])), {
+    noteId: 'NOTE-1',
+    addToReview: true,
+    reviewEverytime: true,
+    opts: { noteType: '定义', silent: true, throwOnFailure: true },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(focusCalls)), [{ noteId: 'NOTE-1', duration: 0.3 }]);
+
+  // 3. Omitting addToReview defaults to true.
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&noteId=NOTE-1' },
+  });
+  assert.equal(makeCalls.length, 3);
+  assert.equal(makeCalls[2].addToReview, true);
+  assert.equal(makeCalls[2].reviewEverytime, false);
+
+  // 4. Omitting noteId falls back to MNNote.getFocusNote().
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&addToReview=false' },
+  });
+  assert.equal(makeCalls.length, 4);
+  assert.equal(makeCalls[3].noteId, 'FOCUS-1');
+  assert.equal(makeCalls[3].addToReview, false);
+
+  // 5. Missing target note shows HUD and does not call makeCard.
+  currentFocus = null;
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&noteId=MISSING&addToReview=false' },
+  });
+  assert.equal(makeCalls.length, 4);
+  assert.equal(hudMessages.at(-1), '未找到目标卡片');
+
+  // 6. Classification card with linkParentNote=false merges template in-place without linkParentNote.
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&noteId=CLS-1&addToReview=false&linkParentNote=false' },
+  });
+  assert.equal(makeCalls.length, 4);
+  assert.equal(classificationCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(classificationCalls[0])), {
+    noteId: 'CLS-1',
+    directly: true,
+    linkParentNote: false,
+    preprocessNote: true,
+    opts: { undoGrouping: false, silent: true, throwOnFailure: true },
+  });
+
+  // 7. Classification card omitting linkParentNote still routes through makeCard.
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&noteId=CLS-1&addToReview=false' },
+  });
+  assert.equal(classificationCalls.length, 1);
+  assert.equal(makeCalls.length, 5);
+  assert.equal(makeCalls[4].noteId, 'CLS-1');
+  assert.equal(makeCalls[4].addToReview, false);
+
+  assert.deepEqual(errors, []);
+
+  console.log('broadcast-make-card-regression passed: 7/7 cases verified');
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

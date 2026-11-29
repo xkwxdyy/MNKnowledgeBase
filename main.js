@@ -1308,6 +1308,15 @@ JSB.newAddon = function(mainPath){
         MNUtil.showHUD('补充索引失败：' + (error?.message || String(error)), 2)
       }
     },
+
+    exportSelectedSubtreeSearchIndex: async function() {
+      try {
+        await MNKnowledgeBaseClass.prototype.supplementSelectedSubtreeIndexInternal.call(self, { exportJSON: true })
+      } catch (error) {
+        KnowledgeBaseUtils.addErrorLog(error, 'exportSelectedSubtreeSearchIndex')
+        MNUtil.showHUD('导出子树索引失败：' + (error?.message || String(error)), 2)
+      }
+    },
     
     /**
      * 搜索知识库（通用搜索，支持自定义类型）
@@ -1881,6 +1890,8 @@ JSB.newAddon = function(mainPath){
      * 使用示例:
      * marginnote4app://addon/mnknowledgebase?action=openSearchWebView
      * marginnote4app://addon/mnknowledgebase?action=openSearchWebViewWithText&text=keyword
+     * marginnote4app://addon/mnknowledgebase?action=makeCard&noteId=NOTE_ID&addToReview=false
+     * marginnote4app://addon/mnknowledgebase?action=makeCard&noteId=CLS_ID&addToReview=false&linkParentNote=false
      */
     onAddonBroadcast: async function (sender) {
       const commentManagerInstance = self
@@ -2000,6 +2011,59 @@ JSB.newAddon = function(mainPath){
                 () => KnowledgeBasePlanEntry.exportResearchProjectIndex(self, { projectId, anchorNoteId })
               )
               break;
+            }
+            case 'makeCard': {
+              const noteId = String(config.params.noteId || config.params.id || '').trim()
+              const targetNote = noteId ? MNNote.new(noteId, false) : MNNote.getFocusNote()
+              if (!targetNote || !targetNote.noteId) {
+                MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              const parseBool = (raw, fallback) => {
+                if (raw === undefined || raw === null || raw === '') return fallback
+                if (raw === true || raw === 1 || raw === '1' || raw === 'true') return true
+                if (raw === false || raw === 0 || raw === '0' || raw === 'false') return false
+                return fallback
+              }
+              const addToReview = parseBool(config.params.addToReview, true)
+              const reviewEverytime = parseBool(config.params.reviewEverytime, false)
+              const shouldFocus = parseBool(config.params.focus, false)
+              const linkParentNote = parseBool(config.params.linkParentNote, true)
+              const noteType = typeof config.params.noteType === 'string' && config.params.noteType.trim()
+                ? config.params.noteType.trim()
+                : null
+              let processedNote = targetNote
+              KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                const classificationColorIndex = Number(
+                  KnowledgeBaseTemplate.types &&
+                  KnowledgeBaseTemplate.types['归类'] &&
+                  KnowledgeBaseTemplate.types['归类'].colorIndex
+                )
+                const isClassification = Number.isFinite(classificationColorIndex) &&
+                  Number(targetNote.colorIndex) === classificationColorIndex
+                if (isClassification && !linkParentNote) {
+                  processedNote = KnowledgeBaseTemplate.convertNoteToClassificationNote(
+                    targetNote,
+                    true,
+                    false,
+                    true,
+                    { undoGrouping: false, silent: true, throwOnFailure: true }
+                  ) || targetNote
+                } else {
+                  processedNote = KnowledgeBaseTemplate.makeCard(targetNote, addToReview, reviewEverytime, {
+                    noteType,
+                    silent: true,
+                    throwOnFailure: true,
+                  }) || targetNote
+                }
+              }, {
+                feature: 'mnknowledgebase.broadcast.makeCard',
+                finalRefreshAfterDBChanged: true,
+              })
+              if (shouldFocus && processedNote && typeof processedNote.focusInMindMap === 'function') {
+                processedNote.focusInMindMap(0.3)
+              }
+              break
             }
             default:
               MNUtil.showHUD('不支持的操作：' + action)
@@ -3346,6 +3410,7 @@ JSB.newAddon = function(mainPath){
       this.indentedTableItem('📋 从剪贴板导入原子卡 / 预备 JSON', 'importPlanFromClipboard:'),
       this.indentedTableItem('📖 书目顺读库（按节推送 Pinner）', 'openBookReadingLibrary:'),
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
+      this.indentedTableItem('📤 导出选中子脑图索引 JSON', 'exportSelectedSubtreeSearchIndex:'),
       this.menuSeparator(),
       this.indentedTableItem('🔄 索引知识库', 'updateSearchIndex:'),
       this.indentedTableItem('📝 索引课题与过程知识库', 'updateIntermediateKnowledgeIndex:'),
@@ -3547,10 +3612,8 @@ JSB.newAddon = function(mainPath){
       try {
         descendantResult = rootNote.descendantNodes
       } catch (error) {
-        const errorMsg = error?.message || String(error)
-        childReadErrorCount += 1
         KnowledgeBaseUtils.addErrorLog(
-          new Error('descendantNodes 获取失败: ' + errorMsg),
+          error,
           'collectSupplementarySubtreeIndexNotes.descendantNodes',
         )
       }
@@ -3571,9 +3634,12 @@ JSB.newAddon = function(mainPath){
       const queue = []
       if (rootNote) {
         try {
-          const rootChildren = Array.isArray(rootNote.childNotes) ? rootNote.childNotes : []
-          rootChildren.forEach(child => { if (child) queue.push(child) })
-        } catch (_) {}
+          const rootChildren = rootNote.childNotes
+          if (Array.isArray(rootChildren)) rootChildren.forEach(child => { if (child) queue.push(child) })
+        } catch (error) {
+          childReadErrorCount += 1
+          KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.rootChildren')
+        }
       }
       let cursorFallback = 0
       while (cursorFallback < queue.length) {
@@ -3588,10 +3654,8 @@ JSB.newAddon = function(mainPath){
           skippedTypeCount += 1
         }
         try {
-          const childNotes = note && Array.isArray(note.childNotes) ? note.childNotes : []
-          childNotes.forEach(childNote => {
-            if (childNote) queue.push(childNote)
-          })
+          const childNotes = note.childNotes
+          if (Array.isArray(childNotes)) childNotes.forEach(child => { if (child) queue.push(child) })
         } catch (error) {
           childReadErrorCount += 1
           KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.childNotes')
@@ -3657,6 +3721,9 @@ JSB.newAddon = function(mainPath){
       },
     }
     const publish = async () => {
+      if (options.dbFolder !== undefined && MNUtil.dbFolder !== options.dbFolder) {
+        return { success: false, error: '数据库已切换' }
+      }
       this.recordPersistedSearchIndexPatch(patchData)
       const controller = KnowledgeBaseUtils.webViewController
       const canPushPatch = !!(
@@ -3688,7 +3755,7 @@ JSB.newAddon = function(mainPath){
     return this.enqueueSearchDataOperation('publishSupplementarySubtreeIndexPatch', publish)
   }
 
-  MNKnowledgeBaseClass.prototype.supplementSelectedSubtreeIndexInternal = async function() {
+  MNKnowledgeBaseClass.prototype.supplementSelectedSubtreeIndexInternal = async function({ exportJSON = false } = {}) {
     const selectedNotes = this.getSelectedNotes()
     this.checkPopover()
     if (selectedNotes.length === 0) {
@@ -3696,17 +3763,29 @@ JSB.newAddon = function(mainPath){
       return { success: false, error: '未选中卡片' }
     }
     if (selectedNotes.length !== 1) {
-      MNUtil.showHUD('补充索引一次只支持一棵子脑图，请只选中一张卡片', 2)
+      MNUtil.showHUD('一次只支持一棵子脑图，请只选中一张根卡片', 2)
       return { success: false, error: '选中了多张卡片' }
     }
 
     const rootNote = selectedNotes[0]
-    const rootNoteId = String(rootNote.noteId || '')
+    const rootNoteId = String(rootNote.noteId || '').trim()
+    if (!rootNoteId) {
+      MNUtil.showHUD('无法读取选中根卡片的标识', 2)
+      return { success: false, error: '根卡片缺少标识' }
+    }
+    const dbFolder = MNUtil.dbFolder
     const startedAt = Date.now()
-    MNUtil.showHUD('开始扫描选中子脑图，请稍候...')
-    await MNUtil.delay(0.1)
+    if (!exportJSON) {
+      MNUtil.showHUD('开始扫描选中子脑图，请稍候...')
+      await MNUtil.delay(0.1)
+    }
 
-    const scanResult = await this.collectSupplementarySubtreeIndexNotes(rootNote)
+    const scanResult = await this.collectSupplementarySubtreeIndexNotes(rootNote, { showProgressHUD: !exportJSON })
+    if (MNUtil.dbFolder !== dbFolder || (exportJSON && scanResult.childReadErrorCount > 0)) {
+      const error = MNUtil.dbFolder !== dbFolder ? '数据库已切换' : '未能完整读取选中子脑图'
+      MNUtil.showHUD(error, 2)
+      return { success: false, error }
+    }
     if (scanResult.notes.length === 0) {
       MNUtil.showHUD(`扫描完成：${scanResult.visitedCount} 张卡片中没有归类或知识点卡片`, 2)
       return {
@@ -3717,17 +3796,27 @@ JSB.newAddon = function(mainPath){
     }
 
     const mode = KnowledgeBaseConfig.getSearchIndexMode()
+    let exportPath = ''
     const indexResult = await KnowledgeBaseIndexer.upsertIncrementalIndexEntries(
       scanResult.notes,
       mode,
-      { showErrorHUD: false },
+      {
+        showErrorHUD: false,
+        showProgressHUD: !exportJSON,
+        beforeSave: exportJSON ? (entries, failedIds) => {
+          exportPath = this.saveSelectedSubtreeSearchIndex(rootNoteId, mode, scanResult, entries, failedIds)
+        } : undefined,
+      },
     )
-    if (!indexResult || indexResult.success !== true) {
-      const errorMessage = indexResult?.error || '批量写入主知识库增量索引失败'
-      MNUtil.showHUD('补充索引失败：' + errorMessage, 2)
+    const databaseChanged = MNUtil.dbFolder !== dbFolder
+    if (!indexResult || indexResult.success !== true || databaseChanged) {
+      const error = databaseChanged ? '数据库已切换' : indexResult?.error || '批量写入主知识库增量索引失败'
+      const label = exportPath ? '索引 JSON 已生成，知识库更新未完成' : exportJSON ? '导出子树索引失败' : '补充索引失败'
+      MNUtil.showHUD(`${label}：${error}`, 2)
       return {
-        ...(indexResult || { success: false, error: errorMessage }),
         ...scanResult,
+        ...(exportJSON ? { success: !!exportPath, exportPath, indexResult } : { ...indexResult, success: false }),
+        error,
       }
     }
 
@@ -3746,28 +3835,62 @@ JSB.newAddon = function(mainPath){
       }
     }
 
-    const publishResult = await this.publishSupplementarySubtreeIndexPatch(indexResult, {
-      mode,
-      rootNoteId,
-    })
+    let publishResult
+    try {
+      publishResult = await this.publishSupplementarySubtreeIndexPatch(indexResult, { mode, rootNoteId, dbFolder })
+    } catch (error) {
+      KnowledgeBaseUtils.addErrorLog(error, 'supplementSelectedSubtreeIndexInternal.publish')
+      publishResult = { success: false, error: error?.message || String(error) }
+    }
     const failedCount = Array.isArray(indexResult.failedIds) ? indexResult.failedIds.length : 0
     const durationSeconds = ((Date.now() - startedAt) / 1000).toFixed(1)
     const failureText = failedCount > 0 ? `，失败 ${failedCount} 张` : ''
     const refreshText = publishResult && publishResult.success === false ? '；搜索面板刷新失败，请重新打开' : ''
-    MNUtil.showHUD(
-      `补充索引完成：扫描 ${scanResult.visitedCount} 张，写入 ${indexResult.entries.length} 张${failureText}，耗时 ${durationSeconds} 秒${refreshText}`,
-      3,
-    )
+    if (!exportJSON) {
+      MNUtil.showHUD(
+        `补充索引完成：扫描 ${scanResult.visitedCount} 张，写入 ${indexResult.entries.length} 张${failureText}，耗时 ${durationSeconds} 秒${refreshText}`,
+        3,
+      )
+    } else if (intermediateCleanup?.success === false || publishResult?.success === false) {
+      MNUtil.showHUD('索引 JSON 已生成，主索引已保存，搜索同步未完成', 3)
+    }
 
     return {
       success: true,
       rootNoteId,
       ...scanResult,
       ...indexResult,
+      ...(exportJSON ? { exportPath } : {}),
       intermediateCleanup,
       publishResult,
       durationMs: Date.now() - startedAt,
     }
+  }
+
+  MNKnowledgeBaseClass.prototype.saveSelectedSubtreeSearchIndex = function(rootId, mode, scan, entries, failedIds) {
+    const directory = MNUtil.tempPath || MNUtil.tempFolder || (MNUtil.dbFolder && `${MNUtil.dbFolder}/data`)
+    if (!directory) throw new Error('无法获取导出目录')
+    const generatedAt = new Date().toISOString()
+    const timestamp = generatedAt.replace(/[:.]/g, '-').replace(/Z$/, '')
+    const path = `${directory}/kb-search-index-subtree-${timestamp}.json`
+    const payload = {
+      metadata: {
+        exportSchema: 'mnkb.selected-subtree-search-index.v1',
+        generatedAt,
+        rootId,
+        mode,
+        totalCards: entries.length,
+        visitedCount: scan.visitedCount,
+        skippedTypeCount: scan.skippedTypeCount,
+        failedIds,
+      },
+      searchData: entries.map(entry => ({ ...entry, indexSource: 'main' })),
+    }
+    if (!KnowledgeBaseUtils.writeTextFile(path, JSON.stringify(payload, null, 2))) {
+      throw new Error('无法写入索引 JSON 文件')
+    }
+    MNUtil.saveFile(path, ['public.json'])
+    return path
   }
 
   MNKnowledgeBaseClass.prototype.getIntermediateIndexDebugConfig = function() {
