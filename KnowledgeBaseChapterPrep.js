@@ -1103,9 +1103,6 @@ var KnowledgeBaseChapterPrep = (function () {
             checkText(p, 8000);
             const pt = p.trim();
             need(pt.length > 0, 'chapter-prep-empty-proof-paragraph');
-            if (trimmedTitle.length === 0) {
-              need(!/[\r\n]/.test(pt), 'chapter-prep-untitled-step-newline-forbidden:' + pt.slice(0, 60));
-            }
             need(!/^(?:[-*+]\s|\d+[.)]\s)/.test(pt), 'chapter-prep-proof-paragraph-list-prefix-forbidden:' + pt.slice(0, 60));
             for (const ref of extractInlineNoteRefs(p)) {
               checkRef(ref);

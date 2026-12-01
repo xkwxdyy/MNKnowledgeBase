@@ -391,6 +391,28 @@ function createHarness() {
       }]
     }));
 
+    assert.doesNotThrow(() => Prep.validate({
+      ...basePlan(),
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        steps: [
+          {
+            title: '',
+            paragraphs: [
+              '要证等式成立，先作差：\n\n$$\na - b = c.\n$$\n\n两边同乘逆元即得。'
+            ]
+          },
+          {
+            title: '',
+            paragraphs: [
+              '只需核验两项：\n\n- 公共开邻域非空。\n- 运算封闭且含单位元。'
+            ]
+          }
+        ]
+      }]
+    }));
+
     // Verify unified single-file capacity limits (> 80 cleanups & > 150 proofTrees allowed up to 300)
     const unifiedScaleCleanups = Array.from({ length: 120 }, (_, i) => ({
       op: 'rename',

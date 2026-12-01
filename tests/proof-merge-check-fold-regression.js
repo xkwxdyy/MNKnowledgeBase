@@ -754,6 +754,28 @@ test('untitled sibling cards with Check marker or >2 comments break concatenatio
   assert.equal(nonShells[6].testTag, 'u6-b');
 });
 
+test('untitled leaf card with multiline breathable Markdown exits single-line concatenation and stays intact on upward merge', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  const multiMd = '要证等式成立，先作差：\n\n$$\na - b = c.\n$$\n\n两边同乘逆元即得。';
+  root.addChild(new h.Note('U1', [comment('u1', '第一条单行推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U2-MULTI', [comment('u2-multi', multiMd, { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U3', [comment('u3', '第三条单行推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U4', [comment('u4', '第四条单行推断。', { markdown: true })], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root));
+  });
+
+  const nonShells = root.comments.filter(c => c.type !== 'LinkNote');
+  assert.equal(nonShells.length, 3);
+  assert.equal(nonShells[0].text, '第一条单行推断。');
+  assert.equal(nonShells[1].text, multiMd);
+  assert.equal(nonShells[1].collapsed, false);
+  assert.equal(nonShells[2].text, '第三条单行推断。 第四条单行推断。');
+  assert.deepEqual(foldedTags(root), []);
+});
+
 test('progressive level styles extend past level5 for deep asymmetric proof trees without flattening', () => {
   const h = harness({ freshWrappers: true });
   assert.equal(h.api.isLevelType('level6'), true);
