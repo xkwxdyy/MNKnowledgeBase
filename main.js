@@ -85,6 +85,7 @@ JSB.newAddon = function(mainPath){
   KnowledgeBaseResearchCore.trace('addon.loaded')
   JSB.require('toolbarUsageExport');
   JSB.require('KnowledgeBaseCommentMove');
+  JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 
   const ROOT_NOTE_IDS = {
@@ -253,8 +254,28 @@ JSB.newAddon = function(mainPath){
    * MarginNote 支持多窗口，每个窗口都有独立的插件实例
    */
   {
-    queryCardCommandsForNote: function(noteid) { return KnowledgeBasePlanEntry.commands(self, noteid); },
+    queryCardCommandsForNote: function(noteid) {
+      const planCommands = KnowledgeBasePlanEntry.commands(self, noteid) || [];
+      let bridgeCommands = [];
+      try {
+        if (typeof KnowledgeBaseBridgeCardCommands !== 'undefined') {
+          bridgeCommands = KnowledgeBaseBridgeCardCommands.queryCardCommandsForNote(self, noteid) || [];
+        }
+      } catch (error) {
+        KnowledgeBaseUtils.addErrorLog(error, 'queryCardCommandsForNote.bridge');
+      }
+      return planCommands.concat(bridgeCommands);
+    },
     runCardCommandForNote: function(commandID, noteid) {
+      if (typeof KnowledgeBaseBridgeCardCommands !== 'undefined' &&
+          KnowledgeBaseBridgeCardCommands.handlesCommand(commandID)) {
+        try {
+          return KnowledgeBaseBridgeCardCommands.runCardCommandForNote(self, commandID, noteid);
+        } catch (error) {
+          KnowledgeBaseUtils.addErrorLog(error, 'runCardCommandForNote.bridge');
+          return false;
+        }
+      }
       return commandID === 'mnkbOrganizationIdentity'
         ? KnowledgeBasePlanEntry.runIdentity(self, noteid)
         : KnowledgeBasePlanEntry.run(self, commandID, noteid);
@@ -2071,37 +2092,9 @@ JSB.newAddon = function(mainPath){
               const noteType = typeof config.params.noteType === 'string' && config.params.noteType.trim()
                 ? config.params.noteType.trim()
                 : null
-              let processedNote = targetNote
-              KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(() => {
-                const classificationColorIndex = Number(
-                  KnowledgeBaseTemplate.types &&
-                  KnowledgeBaseTemplate.types['归类'] &&
-                  KnowledgeBaseTemplate.types['归类'].colorIndex
-                )
-                const isClassification = Number.isFinite(classificationColorIndex) &&
-                  Number(targetNote.colorIndex) === classificationColorIndex
-                if (isClassification && !linkParentNote) {
-                  processedNote = KnowledgeBaseTemplate.convertNoteToClassificationNote(
-                    targetNote,
-                    true,
-                    false,
-                    true,
-                    { undoGrouping: false, silent: true, throwOnFailure: true }
-                  ) || targetNote
-                } else {
-                  processedNote = KnowledgeBaseTemplate.makeCard(targetNote, addToReview, reviewEverytime, {
-                    noteType,
-                    silent: true,
-                    throwOnFailure: true,
-                  }) || targetNote
-                }
-              }, {
-                feature: 'mnknowledgebase.broadcast.makeCard',
-                finalRefreshAfterDBChanged: true,
+              KnowledgeBaseBridgeCardCommands.makeCardFromBroadcast(targetNote, {
+                addToReview, reviewEverytime, linkParentNote, noteType, focus: shouldFocus,
               })
-              if (shouldFocus && processedNote && typeof processedNote.focusInMindMap === 'function') {
-                processedNote.focusInMindMap(0.3)
-              }
               break
             }
             case 'appendImageComment': {

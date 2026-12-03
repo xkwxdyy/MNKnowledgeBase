@@ -3297,7 +3297,9 @@ class KnowledgeBaseTemplate {
     if (typeof KnowledgeBaseDefinitionConcept === 'undefined') return;
     const runtime = KnowledgeBaseDefinitionConcept.getRuntime();
     if (typeof runtime.isPending !== 'function' || runtime.isPending(note)) {
-      throw new Error("卡片仍在后台识别，未执行移动或制卡；请等待识别完成后重新操作");
+      const error = new Error("卡片仍在后台识别，未执行移动或制卡；请等待识别完成后重新操作");
+      error.code = "KB_MAKE_CARD_NOT_READY";
+      throw error;
     }
   }
 
@@ -3384,6 +3386,10 @@ class KnowledgeBaseTemplate {
         const convertedNote = this.convertNoteToClassificationNote(note, true, true, true, {
           ...options,
         })
+        if (!convertedNote && options.requireSuccessfulWrite === true) {
+          this._finishMakeCardPerf(perf, { status: "skipped", mode: "classificationNotConverted" });
+          return null;
+        }
         this._finishMakeCardPerf(perf, {
           status: "success",
           mode: "colorZeroClassification",
@@ -3394,13 +3400,13 @@ class KnowledgeBaseTemplate {
 
       const quickReadingPolicy = this.getQuickReadingMakeCardPolicy(note)
       if (quickReadingPolicy.mode === "unsupported") {
-        this.showQuickReadingUnsupportedColorHUD(quickReadingPolicy)
+        if (options.requireSuccessfulWrite !== true) this.showQuickReadingUnsupportedColorHUD(quickReadingPolicy)
         this._finishMakeCardPerf(perf, {
           status: "skipped",
           mode: "quickReadingUnsupportedColor",
           colorIndex: quickReadingPolicy.colorIndex,
         });
-        return note
+        return options.requireSuccessfulWrite === true ? null : note
       }
       if (quickReadingPolicy.mode === "rough") {
         const roughNote = this.makeQuickReadingRoughCard(note, quickReadingPolicy.noteType, {
@@ -16355,13 +16361,17 @@ class KnowledgeBaseTemplate {
   static _maintainClassificationNote(note, linkParentNote = true, options = {}, staleIds = []) {
     if (!note) return undefined
     if (this._hasClassificationTemplate(note)) {
+      if (!linkParentNote && options.requireSuccessfulWrite === true) return null
       if (linkParentNote) {
-        const maintainParentLink = () => this.linkParentNote(note)
+        let result;
+        const maintainParentLink = () => { result = this.linkParentNote(note); };
         if (options.undoGrouping === false || (MNUtil._undoGroupingDepth || 0) > 0) {
           maintainParentLink()
         } else {
           MNUtil.undoGrouping(maintainParentLink)
         }
+        if (options.requireSuccessfulWrite === true &&
+            (!result || result.reason || (result.synchronized === 0 && !result.removed))) return null
       }
       return note
     }

@@ -12,6 +12,7 @@
     "auto-move-structural-link-regression.js",
     "cascading-menu-regression.js",
     "book-source-locator-and-jump-regression.js",
+    "bridge-card-commands-regression.js",
     "broadcast-append-image-comment-regression.js",
     "broadcast-make-card-regression.js",
     "batch-descendant-result-regression.js",

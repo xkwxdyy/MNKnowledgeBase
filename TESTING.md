@@ -39,3 +39,11 @@ npm run test:integration
 `definition-merge.browser.mjs` 通过 `DEFINITION_MERGE_PLAYWRIGHT` 指定 Playwright 模块，检查桌面与窄屏配对、预演、执行期间的操作限制、失败后刷新、回执匹配和交换限制。
 
 Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观察结果。本次迁移没有自动安装或启动宿主应用。
+
+## Bridge 制卡回执
+
+`node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
+
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库制卡目标。支持普通与不链接父卡的归类制卡。跨插件消息和其他知识库动作不会出现在该入口。
+
+回执保存在宿主本机数据库目录的 `data/mnkb-organization/bridge-rpc/` 下，按 `rpcId` 对账。只有回执进入 `completed` 并包含已核对的 `resultNoteId` 才能按完成处理。`skipped` 表示此次未执行制卡，`deferred` 表示后台识别尚未完成且本次未排队。识别完成后用新编号提交。`running` 或 `error` 时先检查现场，再决定是否重试。已记录的编号不会再次执行。HTTP 请求成功或命令从菜单消失均不足以确认写入。
