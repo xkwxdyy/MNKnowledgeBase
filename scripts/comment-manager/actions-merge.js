@@ -37,12 +37,53 @@
         .filter((item) => !isInlineMergeSupportedComment(item.comment));
     }
 
+    function splitMarkdownLinkTextByInlineMath(text) {
+      const source = String(text || '');
+      const segments = [];
+      let plainStart = 0;
+      let index = 0;
+      while (index < source.length) {
+        const ch = source.charAt(index);
+        if (ch === '\\') {
+          index += index + 1 < source.length ? 2 : 1;
+          continue;
+        }
+        if (ch === '$') {
+          if (source.charAt(index + 1) === '$') {
+            index += 2;
+            continue;
+          }
+          let scan = index + 1;
+          while (scan < source.length && source.charAt(scan) !== '\n') {
+            const inner = source.charAt(scan);
+            if (inner === '\\' && scan + 1 < source.length && (source.charAt(scan + 1) === '\\' || source.charAt(scan + 1) === '$')) {
+              scan += 2;
+              continue;
+            }
+            if (inner === '$') break;
+            scan += 1;
+          }
+          if (scan < source.length && source.charAt(scan) === '$' && scan > index + 1) {
+            if (index > plainStart) segments.push({ isMath: false, text: source.slice(plainStart, index) });
+            segments.push({ isMath: true, text: source.slice(index, scan + 1) });
+            index = scan + 1;
+            plainStart = index;
+            continue;
+          }
+        }
+        index += 1;
+      }
+      if (plainStart < source.length) segments.push({ isMath: false, text: source.slice(plainStart) });
+      return segments;
+    }
+
     function escapeMarkdownLinkText(text) {
-      return String(text || '')
-        .replace(/\\/g, '\\\\')
-        .replace(/\*/g, '&#42;')
-        .replace(/\[/g, '&#91;')
-        .replace(/\]/g, '&#93;');
+      return splitMarkdownLinkTextByInlineMath(text)
+        .map((segment) => (segment.isMath ? segment.text : segment.text.replace(/\\/g, '\\\\'))
+          .replace(/\*/g, '&#42;')
+          .replace(/\[/g, '&#91;')
+          .replace(/\]/g, '&#93;'))
+        .join('');
     }
 
     function escapeMarkdownLinkUrl(url) {

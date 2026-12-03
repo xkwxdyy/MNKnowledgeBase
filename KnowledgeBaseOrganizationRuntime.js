@@ -67,10 +67,10 @@
     const titles = [], seen = new Set();
     for (let current = n; current; current = current.parentNote) {
       const id = string(current.noteId);
-      if (seen.has(id) || seen.size > 100) throw new Error('卡片父级路径存在循环或过深');
-      seen.add(id); titles.unshift(string(current.noteTitle || current.title) || '无标题');
+      if (seen.has(id)) throw new Error('卡片父级路径存在循环');
+      seen.add(id); titles.push(string(current.noteTitle || current.title) || '无标题');
     }
-    return titles.join(' / ');
+    return titles.reverse().join(' / ');
   }
   function describe(n, path) {
     const parsed = KnowledgeBaseTemplate.parseNoteComments(n);
@@ -89,8 +89,10 @@
   }
   function tree(rootNote, excludedId) {
     const result = [], seen = new Set();
-    const visit = (n, path) => {
-      if (string(n.noteId) === excludedId) return;
+    const pending = [{ n: rootNote, path: rootNote.parentNote ? knowledgePath(rootNote.parentNote) : '' }];
+    while (pending.length) {
+      const { n, path } = pending.pop();
+      if (string(n.noteId) === excludedId) continue;
       assertSameNotebook(rootNote, n);
       if (seen.has(string(n.noteId))) throw new Error('子树存在循环或重复归属，未执行整理');
       if (seen.size >= 5000) throw new Error('子树过大，请先选择较小的整理范围');
@@ -99,9 +101,14 @@
       const entry = describe(n, fullPath);
       if (excludedId) entry.children = entry.children.filter(id => id !== excludedId);
       result.push(entry);
-      children(n).forEach(child => visit(child, fullPath));
-    };
-    visit(rootNote, rootNote.parentNote ? knowledgePath(rootNote.parentNote) : ''); return result;
+      const childNotes = children(n);
+      for (let i = childNotes.length - 1; i >= 0; i--) pending.push({ n: childNotes[i], path: fullPath });
+    }
+    return result;
+  }
+  function libraryKey() { return JSON.stringify([string(MNUtil.dbFolder), identity(MNUtil.currentNotebookId)]); }
+  function assertContext(library, window) {
+    if (libraryKey() !== library || MNUtil.currentWindow !== window) throw new Error('数据库、学习集或窗口已切换，请返回原处重新读取整理来源');
   }
   function context(controller) {
     if (controller._searchMutationInFlight) throw new Error('已有卡片修改正在执行，不能变更整理来源');
@@ -112,10 +119,13 @@
     controller.searchFocusNoteId = result.id;
     session(controller).generation++;
     session(controller).source = result;
+    session(controller).sourceLibrary = libraryKey();
+    session(controller).sourceWindow = MNUtil.currentWindow;
     return result;
   }
   function verifySource(controller, payload) {
-    const saved = session(controller).source;
+    const state = session(controller), saved = state.source;
+    if (saved) assertContext(state.sourceLibrary, state.sourceWindow);
     if (!saved || payload.sourceId !== saved.id || payload.sourceRevision !== saved.revision) throw new Error('整理来源已变化，请重新读取脑图选卡');
     const current = note(saved.id);
     assertSameNotebook(current, current);
@@ -285,15 +295,17 @@
     const api = KnowledgeBaseMergeTransaction;
     const sourceId = string(source.noteId), targetId = string(target.noteId), retainedTree = [];
     const seen = new Set();
-    const visit = current => {
+    const pending = [target];
+    while (pending.length) {
+      const current = pending.pop();
       const id = string(current.noteId);
-      if (id === sourceId) return;
+      if (id === sourceId) continue;
       if (seen.has(id) || seen.size >= 5000) throw new Error('目标子树无法完整核验，未执行合并');
       seen.add(id);
       const kept = children(current).filter(child => string(child.noteId) !== sourceId);
-      retainedTree.push({ id, children: kept.map(child => string(child.noteId)) }); kept.forEach(visit);
-    };
-    visit(target);
+      retainedTree.push({ id, children: kept.map(child => string(child.noteId)) });
+      for (let i = kept.length - 1; i >= 0; i--) pending.push(kept[i]);
+    }
     const owned = captureOwnedExcerpts(source, target);
     return { sourceId, targetId, retainedTree, owned,
       sourceExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(sourceId, false)),
@@ -431,7 +443,20 @@
     return new Map(plan.merges.map(pair => {
       const migration = pinAPI.prepareCardPinsNoteIdMigration(pair.sourceId, pair.targetId);
       if (!migration || ['apply', 'verify', 'rollback', 'commit'].some(name => typeof migration[name] !== 'function')) throw new Error('Pin 迁移接口不完整');
+      const beforeSource = revision(note(pair.sourceId)), beforeTarget = revision(note(pair.targetId));
+      let afterTarget;
       return [pair.sourceId, { sourceNoteId: pair.sourceId, targetNoteId: pair.targetId, pinMigration: migration,
+        recordTarget() { if (MNUtil.getNoteById(pair.targetId, false)) afterTarget = revision(note(pair.targetId)); },
+        getMergeState(requireRedoEvidence = true) {
+          const source = MNUtil.getNoteById(pair.sourceId, false);
+          if (source) {
+            if (nativeRetired(source, pair.targetId)) return 'merged';
+            return this.isSourceActive(source) && revision(note(pair.sourceId)) === beforeSource ? 'restored' : 'unknown';
+          }
+          if (!afterTarget || afterTarget === beforeTarget) return 'unknown';
+          if (!requireRedoEvidence) return 'merged';
+          return MNUtil.getNoteById(pair.targetId, false) && revision(note(pair.targetId)) === afterTarget ? 'merged' : 'check-successor';
+        },
         isSourceActive(nativeSource) {
           if (!nativeSource) return false;
           const value = string(nativeSource.groupNoteId);
@@ -448,7 +473,8 @@
   async function execute(controller, payload) {
     const state = session(controller), receiptId = string(payload.executionId);
     if (!/^[\w.:-]{1,160}$/.test(receiptId)) throw new Error('缺少有效执行编号');
-    if (state.receipts.has(receiptId)) return state.receipts.get(receiptId);
+    const library = libraryKey(), window = MNUtil.currentWindow, receiptKey = JSON.stringify([library, receiptId]);
+    if (state.receipts.has(receiptKey)) return state.receipts.get(receiptKey);
     if (state.busy) throw new Error('已有整理操作正在执行');
     if (controller._searchMutationInFlight) throw new Error('已有卡片修改操作正在执行，请等待完成');
     const saved = state.preview;
@@ -488,6 +514,7 @@
     try {
       if (plan.merges.length) {
         await KnowledgeBaseTemplate.prepareCardMigrationSelection([note(plan.sourceId)], note(plan.targetId));
+        assertContext(library, window);
         const sourceNodes = tree(note(plan.sourceId)), targetNodes = tree(note(plan.targetId), plan.sourceId);
         if (hash([sourceNodes.map(n => [n.id, n.revision]), targetNodes.map(n => [n.id, n.revision])]) !== current.revision) throw new Error('卡片内容或结构已变化，请重新审阅');
       }
@@ -496,8 +523,9 @@
         MNUtil.undoGrouping(() => {
           if (!acceptingCallback || callbackStarted) return;
           callbackStarted = true;
-          writesStarted = true;
           try {
+            assertContext(library, window);
+            writesStarted = true;
             if (plan.intent === 'move') {
               const source = note(plan.sourceId); move(source, note(plan.targetId), changed); changed.add(source.noteId);
             } else {
@@ -509,7 +537,6 @@
                 if (pinReceipt) {
                   appliedPins.push(pinReceipt);
                   checkedPin(pinReceipt, 'apply'); checkedPin(pinReceipt, 'verify');
-                  KnowledgeBaseMergeTransaction.registerExternalUndoReceipt(pinReceipt);
                 }
                 if (source.parentNote) {
                   changed.add(string(source.parentNote.noteId));
@@ -532,7 +559,10 @@
                 children(source).forEach(child => { move(child, target, changed); changed.add(string(child.noteId)); });
                 checkedPin(pinReceipt, 'verify');
                 const beforeRetire = () => {
-                  if (pinReceipt) pinReceipt.nativeRetirementRequested = true;
+                  if (pinReceipt) {
+                    KnowledgeBaseMergeTransaction.registerExternalUndoReceipt(pinReceipt);
+                    pinReceipt.nativeRetirementRequested = true;
+                  }
                 };
                 if (preserveNativeExcerpt) nativeMerges.push(mergeNativeContents(source, target, plan.intent, intermediate, structure, beforeRetire));
                 else nativeMerges.push(mergeContents(source, target, plan.intent, changed, intermediate, beforeRetire, structure));
@@ -554,11 +584,13 @@
       for (const receipt of nativeMerges) {
         let verified = false;
         for (let attempt = 0; attempt < 10 && !verified; attempt++) {
+          assertContext(library, window);
           verified = verifyNativeMerge(receipt);
           if (!verified && attempt < 9) await MNUtil.delay(0.05);
         }
         if (!verified) throw new Error('原生合并归属尚未确认，请执行原生撤销并核验摘录');
       }
+      for (const receipt of appliedPins) receipt.recordTarget();
       result = { success: true, targetId: plan.intent === 'move' ? plan.sourceId : plan.targetId,
         changedIds: [...changed], deletedIds: [...deleted] };
     } catch (error) {
@@ -567,7 +599,7 @@
         try {
           // Native retirement may be buffered until commit. Never reverse Pins
           // merely because the source is still visible after the request was sent.
-          if (receipt.nativeRetirementRequested) return;
+          if (receipt.nativeRetirementRequested || libraryKey() !== library || MNUtil.currentWindow !== window) return;
           const nativeSource = MNUtil.getNoteById(receipt.sourceNoteId, false);
           if (receipt.isSourceActive(nativeSource)) {
             checkedPin(receipt, 'rollback');
@@ -578,17 +610,19 @@
       result = { success: false, requiresUndo: writesStarted, error: string(error.message || error)
         + (pinErrors.length ? '；Pin 恢复需检查：' + pinErrors.join('；') : '') + (writesStarted ? '；操作可能已部分执行，请撤销一次后刷新。' : '；尚未开始卡片迁移。') };
     }
-    state.receipts.set(receiptId, result);
+    state.receipts.set(receiptKey, result);
     state.preview = null;
     // Do not auto-retry mutations after refresh/index failures.
     try {
       const instance = root.MNKnowledgeBaseInstance;
-      if (instance && typeof instance.refreshSearchCardIndex === 'function') {
+      if (writesStarted && instance && typeof instance.refreshSearchCardIndex === 'function') {
         for (const id of changed) {
+          assertContext(library, window);
           const refreshed = await instance.refreshSearchCardIndex(id, { showErrorHUD: false, showSuccessHUD: false, reason: 'organization', allowCardMutation: false });
           if (refreshed && refreshed.success === false) result.indexWarning = '卡片已处理，部分搜索索引需要刷新';
         }
         for (const id of deleted) {
+          assertContext(library, window);
           if (typeof instance.removeSearchCardIndex !== 'function') { result.indexWarning = '卡片已处理，来源搜索索引需要移除'; continue; }
           const removed = await instance.removeSearchCardIndex(id, { showHUD: false, reason: 'organization' });
           if (removed && removed.success === false) result.indexWarning = '卡片已处理，来源搜索索引需要移除';

@@ -8,6 +8,7 @@ var KnowledgeBaseHandwritingOCR = (function () {
   var RASTER_CACHE_LIMIT = 6
   var RASTER_TIMEOUT_MS = 15000
   var rasterQueue = Promise.resolve()
+  var pendingRasters = new Map()
   var rasterCache = Object.create(null)
   var rasterCacheOrder = []
 
@@ -251,11 +252,12 @@ var KnowledgeBaseHandwritingOCR = (function () {
         hostView.addSubview(webView)
         webView.loadHTMLStringBaseURL(rasterHTML(), NSURL.URLWithString("about:blank"))
         timer = NSTimer.scheduledTimerWithTimeInterval(0.1, true, function () {
-          if (settled || evaluating) return
+          if (settled) return
           if (Date.now() - startedAt > RASTER_TIMEOUT_MS) {
             finish(createError("raster-timeout", "手写转图片超时"))
             return
           }
+          if (evaluating) return
           evaluating = true
           var statusScript = 'JSON.stringify({status:window.__MNKBInkStatus||"",error:window.__MNKBInkError||"",result:window.__MNKBInkResult||"",width:window.__MNKBInkWidth||0,height:window.__MNKBInkHeight||0})'
           try {
@@ -326,35 +328,34 @@ var KnowledgeBaseHandwritingOCR = (function () {
     }
 
     var cached = getCachedRaster(selected.mediaId)
-    if (cached) {
-      logPerformance({
-        mediaId: selected.mediaId,
-        cacheHit: true,
-        parseMs: 0,
-        rasterMs: 0,
-        totalMs: Date.now() - totalStartedAt,
-        imageBytes: cached.byteLength || 0,
-        width: cached.width || 0,
-        height: cached.height || 0,
-      })
-      return {
-        data: cached.data,
-        source: selected.source,
-        mediaId: selected.mediaId,
-        isHandwriting: true,
-        mimeType: "image/jpeg",
-        approximate: cached.approximate === true,
-        previewOnly: false,
-        diagnostics: cached.diagnostics || [],
-        cacheHit: true,
-        imageBytes: cached.byteLength || 0,
-        width: cached.width || 0,
-        height: cached.height || 0,
+    var raster = cached
+    if (!raster) {
+      var pending = pendingRasters.get(selected.mediaId)
+      if (!pending) {
+        pending = createRaster(selected.mediaId)
+        pendingRasters.set(selected.mediaId, pending)
       }
+      try {
+        raster = await pending
+      } finally {
+        if (pendingRasters.get(selected.mediaId) === pending) pendingRasters.delete(selected.mediaId)
+      }
+    } else {
+      logPerformance({ mediaId: selected.mediaId, cacheHit: true, parseMs: 0, rasterMs: 0,
+        totalMs: Date.now() - totalStartedAt, imageBytes: raster.byteLength, width: raster.width, height: raster.height })
     }
+    return {
+      data: raster.data, source: selected.source, mediaId: selected.mediaId, isHandwriting: true,
+      mimeType: "image/jpeg", approximate: raster.approximate === true, previewOnly: false,
+      diagnostics: raster.diagnostics, cacheHit: Boolean(cached), imageBytes: raster.byteLength || 0,
+      width: raster.width || 0, height: raster.height || 0,
+      strokeCount: raster.strokeCount, pointCount: raster.pointCount, bounds: raster.bounds,
+    }
+  }
 
+  async function createRaster(mediaId) {
     var parseStartedAt = Date.now()
-    var rendered = renderDrawingDataURI(getMediaBase64(selected.mediaId), { purpose: "ocr" })
+    var rendered = renderDrawingDataURI(getMediaBase64(mediaId), { purpose: "ocr" })
     var parseMs = Date.now() - parseStartedAt
     var rasterStartedAt = Date.now()
     var rasterized = await enqueueRasterization(rendered.dataURI)
@@ -362,36 +363,23 @@ var KnowledgeBaseHandwritingOCR = (function () {
     rasterized.approximate = rendered.approximate
     rasterized.previewOnly = rendered.previewOnly
     rasterized.diagnostics = rendered.diagnostics
-    setCachedRaster(selected.mediaId, rasterized)
+    rasterized.strokeCount = rendered.strokeCount
+    rasterized.pointCount = rendered.pointCount
+    rasterized.bounds = rendered.bounds
+    setCachedRaster(mediaId, rasterized)
     logPerformance({
-      mediaId: selected.mediaId,
+      mediaId: mediaId,
       cacheHit: false,
       parseMs: parseMs,
       rasterMs: rasterMs,
-      totalMs: Date.now() - totalStartedAt,
+      totalMs: Date.now() - parseStartedAt,
       imageBytes: rasterized.byteLength || 0,
       width: rasterized.width || 0,
       height: rasterized.height || 0,
       strokeCount: rendered.strokeCount,
       pointCount: rendered.pointCount,
     })
-    return {
-      data: rasterized.data,
-      source: selected.source,
-      mediaId: selected.mediaId,
-      isHandwriting: true,
-      mimeType: "image/jpeg",
-      approximate: rendered.approximate === true,
-      previewOnly: false,
-      diagnostics: rendered.diagnostics,
-      cacheHit: false,
-      imageBytes: rasterized.byteLength || 0,
-      width: rasterized.width || 0,
-      height: rasterized.height || 0,
-      strokeCount: rendered.strokeCount,
-      pointCount: rendered.pointCount,
-      bounds: rendered.bounds,
-    }
+    return rasterized
   }
 
   return {

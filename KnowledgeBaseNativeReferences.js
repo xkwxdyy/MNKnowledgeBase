@@ -127,10 +127,14 @@ var KnowledgeBaseNativeReferences = (function () {
       if (info.originChain.length) info.originHasReferenceBit8 = info.originChain[0].hasReferenceBit8;
       return info;
     }
-    function capture(inventory) {
+    function inventoryIds(inventory) {
       scope.assertActive(); need(Array.isArray(inventory), 'native-reference-inventory-required');
       const ids = [...new Set(inventory.map(value => id(typeof value === 'string' ? value : String(value && (value.id || value.noteId) || ''))))];
       need(ids.length <= 20000, 'native-reference-inventory-too-large');
+      return ids;
+    }
+    function capture(inventory) {
+      const ids = inventoryIds(inventory);
       loadRows(scope.stores.get(scope.studySetId), ids); return ids.map(getInfo);
     }
     scope.api = { studySetId: scope.studySetId, databaseFolder: scope.databaseFolder, assertActive: scope.assertActive, getInfo, capture,
@@ -139,7 +143,7 @@ var KnowledgeBaseNativeReferences = (function () {
       scope.assertActive(); scope.nativeDB.savedb(); exportTopic(scope.studySetId);
       const notebook = MNUtil.currentNotebook;
       need(notebook && Array.isArray(notebook.notes), 'native-reference-inventory-unavailable');
-      capture(notebook.notes);
+      loadRows(scope.stores.get(scope.studySetId), inventoryIds(notebook.notes));
     };
     return scope;
   }

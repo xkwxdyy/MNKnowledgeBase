@@ -114,18 +114,18 @@ var KnowledgeBaseResearchCore = (function () {
     function persist() { deps.save(clone(stored)) }
     function session(instance) {
       var found = sessions.find(function (item) { return item.window === instance.window })
-      if (!found) { found = { window: instance.window, notebookId: '', activeId: '', lifecycle: 0, projectRevision: 0, queue: Promise.resolve(), seen: new Set(), closed: false }; sessions.push(found) }
+      if (!found) { found = { window: instance.window, notebookId: '', activeId: '', lifecycle: 0, projectRevision: 0, queue: Promise.resolve(), seen: new Set(), retryTypes: new Map(), closed: false }; sessions.push(found) }
       return found
     }
     function context(instance) {
       var s = session(instance), notebookId = text(deps.notebookId(instance)), mode = collectionMode(instance)
       if (s.mode !== mode) {
-        if (s.mode !== undefined) { receiverActive = false; receiverRevision += 1; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear() }
+        if (s.mode !== undefined) { receiverActive = false; receiverRevision += 1; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear() }
         s.mode = mode
       }
       if (s.notebookId !== notebookId) {
         if (s.notebookId && stored.receiver && stored.receiver.notebookId === s.notebookId) { receiverActive = false; receiverRevision += 1 }
-        s.notebookId = notebookId; s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear()
+        s.notebookId = notebookId; s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear()
       }
       return s
     }
@@ -191,16 +191,17 @@ var KnowledgeBaseResearchCore = (function () {
       var linked = classifications(typeof deps.relatedClassifications === 'function' ? deps.relatedClassifications(anchor) : [])
       if (linked.length) return { anchor: anchor, roots: linked }
       // Legacy cards without relation links use the nearest classification layer.
-      var layer = [anchor], visited = new Set()
-      for (var depth = 0; depth < 64 && layer.length; depth++) {
-        var next = [], roots = []
+      var layer = [anchor], visited = new Set([text(anchor.noteId)])
+      while (layer.length) {
+        var next = []
         layer.forEach(function (parent) {
-          var id = text(parent.noteId)
-          if (visited.has(id)) return
-          visited.add(id)
-          var children = Array.from(parent.childNotes || []).filter(function (child) { return child && text(deps.noteNotebookId(child)) === notebookId })
-          roots = roots.concat(classifications(children)); next = next.concat(children)
+          Array.from(parent.childNotes || []).forEach(function (child) {
+            if (!child || text(deps.noteNotebookId(child)) !== notebookId) return
+            var id = text(child.noteId)
+            if (id && !visited.has(id)) { visited.add(id); next.push(child) }
+          })
         })
+        var roots = classifications(next)
         if (roots.length) return { anchor: anchor, roots: roots }
         layer = next
       }
@@ -359,7 +360,8 @@ var KnowledgeBaseResearchCore = (function () {
       if (s.mode === 'intensive' && !(receiver && receiver.active && receiver.kind === 'classification')) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'no-active-receiver' })
       // Type resolution consumes recognized tag comments. Read exactly once at event time.
       var skipReceiverOCR = !!(receiver && receiver.active && s.mode === 'research' && receiver.kind !== 'classification' && receiver.ocrMode === 0)
-      var type = skipReceiverOCR ? '' : deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
+      var type = skipReceiverOCR ? '' : s.retryTypes.has(sourceId) ? s.retryTypes.get(sourceId) : deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
+      s.retryTypes.delete(sourceId)
       var manual = !!(receiver && receiver.active && (receiver.kind !== 'classification' || (type && receiver.type === type)))
       if (s.mode === 'intensive' && !manual) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'receiver-type-mismatch' })
       var fullCard = manual && receiver.kind === 'classification'
@@ -369,6 +371,12 @@ var KnowledgeBaseResearchCore = (function () {
       var queuedAt = Date.now(), traceId = 'excerpt-' + (++excerptSequence), route = manual ? 'receiver' : job.anchorId ? (job.mode === 'broad' ? 'inbox' : 'project') : 'in-place'
       function log(stage, details) { return pipeline(stage, Object.assign({ traceId: traceId, route: route }, details || {})) }
       log('excerpt.queued')
+      function retryOCR() {
+        if (!guard(instance, job.notebookId, job.lifecycle)) return
+        s.seen.delete(sourceId)
+        s.retryTypes.set(sourceId, job.type)
+        if (s.retryTypes.size > 500) s.retryTypes.delete(s.retryTypes.keys().next().value)
+      }
       function valid() {
         if (!guard(instance, job.notebookId, job.lifecycle)) return false
         if (!job.manual) return s.projectRevision === job.projectRevision
@@ -405,6 +413,7 @@ var KnowledgeBaseResearchCore = (function () {
           // A failed recognition must keep the source excerpt intact for manual retry.
           if (!skipOCR && !definitionJob && ocrResult === false) {
             log('excerpt.finished', { ok: false, phase: 'ocr', reason: 'ocr-failed', durationMs: Date.now() - startedAt })
+            retryOCR()
             completed = true
             return { handled: true, ok: false, noteId: sourceId, reason: 'ocr-failed', route: route }
           }
@@ -428,6 +437,7 @@ var KnowledgeBaseResearchCore = (function () {
           log('excerpt.finished', { ok: presented !== false, pending: !!definitionJob || !!(made && made.pending), durationMs: Date.now() - startedAt }); completed = true
           return { handled: true, noteId: text(processed.noteId), noteType: job.type, route: route, targetNoteId: target ? text(target.noteId) : '', madeCard: !!made && !made.pending, cardPending: !!(made && made.pending), addedToReview: false }
         } catch (error) {
+          if (phase === 'ocr' && !definitionJob) retryOCR()
           log('excerpt.failed', { ok: false, phase: phase, reason: errorCode(error), durationMs: Date.now() - phaseStartedAt })
           throw error
         } finally {
@@ -442,7 +452,7 @@ var KnowledgeBaseResearchCore = (function () {
     function close(instance, notebookId) {
       var s = session(instance), closedNotebook = text(notebookId || s.notebookId)
       if (stored.receiver && stored.receiver.notebookId === closedNotebook) { receiverActive = false; receiverRevision += 1 }
-      s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.closed = true
+      s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear(); s.closed = true
     }
     function disconnect(instance) { close(instance); session(instance).closed = true }
     return { indexProjectIds: function () { return Object.keys(stored.notebooks).reduce(function (ids, key) { return ids.concat(((stored.notebooks[key] || {}).projects || []).map(function (project) { return text(project.anchorNoteId || project.id) }).filter(Boolean)) }, []) }, dispatch: dispatch, state: state, processExcerpt: processExcerpt, isSceneActive: isSceneActive, close: close, disconnect: disconnect, connect: function (instance) { session(instance).closed = false } }

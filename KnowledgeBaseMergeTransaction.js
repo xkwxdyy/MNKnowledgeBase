@@ -1,7 +1,27 @@
 /* Duplicate knowledge merge: plan in JavaScript, retain the source as native excerpt backing. */
 var KnowledgeBaseMergeTransaction = (() => {
-  const receipts = [];
+  const receiptsByContext = new Map();
+  const receiptContexts = new WeakMap();
+  function currentMergeContext() {
+    return JSON.stringify([text(MNUtil.dbFolder), text(MNUtil.currentNotebookId)]);
+  }
+  function rememberReceipt(receipt, context) {
+    if (receiptContexts.has(receipt)) return;
+    if (!receiptsByContext.has(context)) receiptsByContext.set(context, new Map());
+    const group = receiptsByContext.get(context), source = normId(receipt.sourceNoteId);
+    const previous = group.get(source);
+    if (previous) { receiptContexts.delete(previous); group.delete(source); }
+    group.set(source, receipt);
+    receiptContexts.set(receipt, context);
+  }
+  function forgetUndoReceipt(receipt) {
+    const context = receiptContexts.get(receipt), group = receiptsByContext.get(context);
+    if (!group) return;
+    group.delete(normId(receipt.sourceNoteId)); receiptContexts.delete(receipt);
+    if (!group.size) receiptsByContext.delete(context);
+  }
   const pendingRemovals = new WeakMap();
+  const consumedTargets = new WeakMap();
   const preparedMerges = new WeakMap();
   const text = value => value === undefined || value === null || String(value) === '[object NSNull]' ? '' : String(value);
   const canonicalLinks = value => text(value).replace(
@@ -146,25 +166,23 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!result || result.success !== true) fail(`MNPinner ${method} 未确认成功`);
   }
   function snapshotTree(noteId) {
-    const seen = new Set(), rootId = normId(noteId);
-    const visit = currentId => {
-      const normalizedId = normId(currentId);
-      if (seen.has(normalizedId)) fail('卡片子树存在循环或重复关系，合并未执行');
-      seen.add(normalizedId);
-      const note = checkedNativeNote(currentId);
-      const children = Array.from(note.childNotes || []);
-      for (const child of children) {
-        if (normId(id(checkedNativeNote(id(child)).parentNote)) !== normalizedId) fail('卡片子树父关系无法核验');
-      }
-      // Snapshot descendant structure here; affected incoming comments are checked separately.
-      const content = normalizedId === rootId ? { title: text(note.noteTitle),
+    const seen = new Set(), rows = [], pending = [{ noteId, parentId: null }];
+    while (pending.length) {
+      const entry = pending.pop(), currentId = normId(entry.noteId);
+      if (seen.has(currentId)) fail('卡片子树存在循环或重复关系，合并未执行');
+      seen.add(currentId);
+      const note = checkedNativeNote(entry.noteId), parentId = id(note.parentNote);
+      if (entry.parentId !== null && normId(parentId) !== entry.parentId) fail('卡片子树父关系无法核验');
+      // Preorder plus parent identity preserves both tree structure and sibling order.
+      const content = entry.parentId === null ? { title: text(note.noteTitle),
         comments: raw(note).map(comment => key(comment)), tags: Array.from(note.tags || []).map(text),
         excerptText: text(note.excerptText), excerptPic: excerptPictureSnapshot(note.excerptPic), primaryExcerpt: primaryExcerptSnapshot(note) } : {};
-      return { noteId: id(note), parentNoteId: id(note.parentNote), ...content,
-        groupNoteId: text(note.groupNoteId), originNoteId: text(note.originNoteId),
-        children: children.map(child => visit(id(child))) };
-    };
-    return JSON.stringify(visit(noteId));
+      rows.push({ noteId: id(note), parentNoteId: parentId, ...content,
+        groupNoteId: text(note.groupNoteId), originNoteId: text(note.originNoteId) });
+      const children = Array.from(note.childNotes || []);
+      for (let i = children.length - 1; i >= 0; i--) pending.push({ noteId: id(children[i]), parentId: currentId });
+    }
+    return JSON.stringify(rows);
   }
   function prepareBeforeUndoGroup(Template, target, source, options = {}) {
     guardRelation(target, source, Template);
@@ -176,7 +194,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const targetSnapshot = snapshotTree(id(target));
     const plan = planSource(Template, target, source, options, intermediate);
     const prepared = { sourceNoteId: id(source), targetNoteId: id(target), nativeMutationFree: true };
-    preparedMerges.set(prepared, { Template, sourceSnapshot, targetSnapshot, plan, optionsKey: planningOptionsKey(options) });
+    preparedMerges.set(prepared, { context: currentMergeContext(), Template, sourceSnapshot, targetSnapshot, plan, optionsKey: planningOptionsKey(options) });
     return prepared;
   }
   function consumePrepared(Template, target, source, prepared) {
@@ -184,6 +202,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!record || record.Template !== Template ||
         normId(prepared.sourceNoteId) !== normId(id(source)) || normId(prepared.targetNoteId) !== normId(id(target))) fail('合并准备记录无效、已使用或对应其他卡片');
     preparedMerges.delete(prepared);
+    if (record.context !== currentMergeContext()) fail('数据库或学习集已切换，请重新准备合并');
     if (snapshotTree(id(source)) !== record.sourceSnapshot || snapshotTree(id(target)) !== record.targetSnapshot) fail('合并准备已经过期：卡片内容或子树发生变化，请重新准备');
     return record;
   }
@@ -516,9 +535,8 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!result || result.success !== true) fail(`卡片索引保存失败：${result && result.error || id(note)}`);
     return result;
   }
-  function sourceIsRetired(sourceId, targetId, topicId, sourceExcerpt = null) {
+  function sourceIsRetired(sourceId, targetId, topicId, sourceExcerpt = null, source = nativeNote(sourceId)) {
     assertPrimaryExcerpt(sourceId, sourceExcerpt);
-    const source = nativeNote(sourceId);
     if (!source) return true; // Native merge consumes plain notes without a main excerpt.
     if (normId(id(source)) !== normId(sourceId)) fail('来源卡片原生身份无法核验');
     if (normId(source.groupNoteId) === normId(targetId)) return true;
@@ -530,12 +548,22 @@ var KnowledgeBaseMergeTransaction = (() => {
   function makeReceipt(Template, sourceId, targetId, migration, topicId, changedIncomingIds, sourceSnapshot, targetSnapshot, sourceExcerpt) {
     return {
       sourceNoteId: sourceId, targetNoteId: targetId, pinMigration: migration,
-      isSourceActive() {
-        if (sourceIsRetired(sourceId, targetId, topicId)) return false;
-        return snapshotTree(sourceId) === sourceSnapshot && snapshotTree(targetId) === targetSnapshot;
+      getMergeState(requireRedoEvidence = true) {
+        const source = nativeNote(sourceId);
+        if (!source) {
+          // A manual deletion after undo also makes the source disappear. Only
+          // accept it when the target still proves the previously verified merge.
+          const expected = consumedTargets.get(this);
+          if (!expected || expected === targetSnapshot) return 'unknown';
+          if (!requireRedoEvidence) return 'merged';
+          return nativeNote(targetId) && snapshotTree(targetId) === expected ? 'merged' : 'check-successor';
+        }
+        if (sourceIsRetired(sourceId, targetId, topicId, null, source)) return 'merged';
+        return snapshotTree(sourceId) === sourceSnapshot && snapshotTree(targetId) === targetSnapshot ? 'restored' : 'unknown';
       },
-      onStateReconciled(direction) {
-        const target = MNNote.new(checkedNativeNote(targetId), false);
+      isSourceActive() { return this.getMergeState() === 'restored'; },
+      onStateReconciled(direction, currentTargetId = targetId) {
+        const target = MNNote.new(checkedNativeNote(currentTargetId), false);
         if (!target) fail('撤销后的目标卡片无法读取');
         if (direction === 'restored') {
           const source = MNNote.new(checkedNativeNote(sourceId), false);
@@ -553,6 +581,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     };
   }
   function run(Template, target, source, options = {}, legacyCallback) {
+    const context = currentMergeContext();
     guardRelation(target, source, Template);
     const intermediate = !!(Template.isIntermediateKnowledge && Template.isIntermediateKnowledge(source));
     const pinnerPresent = !!resolvePinMigrationAPI();
@@ -668,8 +697,8 @@ var KnowledgeBaseMergeTransaction = (() => {
       pendingVerification: true, sourceRemovalUnverified: true, sourceRetirementUnverified: true,
       postcommitStructureUnverified: true, sourceNoteId: id(source), targetNoteId: id(target), changedIncomingIds, warnings, _undoReceipt: receipt,
       error: failure ? `原生合并后处理失败，请执行原生撤销并核验卡片及 Pin：${failure.message || failure}` : '原生合并已提交，需在撤销分组结束后核验来源摘录归属' };
-    pendingRemovals.set(result, { receipt, topicId, targetChildren: mergedChildren, sourceExcerpt: state.sourceExcerpt, failure });
-    if ((migration || typeof receipt.onStateReconciled === 'function') && !receipts.includes(receipt)) receipts.push(receipt);
+    pendingRemovals.set(result, { receipt, context, topicId, targetChildren: mergedChildren, sourceExcerpt: state.sourceExcerpt, failure });
+    rememberReceipt(receipt, context);
     return result;
   }
   // Compatibility name: verify retirement into B, never physical deletion of A.
@@ -678,6 +707,10 @@ var KnowledgeBaseMergeTransaction = (() => {
     if (!result || !result.pendingVerification) return result;
     const pending = pendingRemovals.get(result);
     if (!pending) fail('合并归属核验记录不可用，请检查原生卡片状态');
+    if (pending.context !== currentMergeContext()) {
+      if (!result.requiresUndo) result.error = '数据库或学习集已切换，请返回原处核验合并结果';
+      return result;
+    }
     try {
       if (!sourceIsRetired(result.sourceNoteId, result.targetNoteId, pending.topicId, pending.sourceExcerpt)) {
         result.sourceRemovalUnverified = result.sourceRetirementUnverified = true;
@@ -691,9 +724,6 @@ var KnowledgeBaseMergeTransaction = (() => {
         throw error;
       }
       result.sourceRemovalUnverified = result.sourceRetirementUnverified = false;
-      // Failed post-merge work still needs native undo; registering this receipt only
-      // after native retirement is observed prevents layout refresh from resembling undo.
-      if ((pending.receipt.pinMigration || typeof pending.receipt.onStateReconciled === 'function') && !receipts.includes(pending.receipt)) receipts.push(pending.receipt);
       result._undoReceipt = pending.receipt;
       if (pending.failure) {
         result.pendingVerification = false;
@@ -703,6 +733,7 @@ var KnowledgeBaseMergeTransaction = (() => {
       assertNativeChildren(result.targetNoteId, pending.targetChildren);
       result.postcommitStructureUnverified = false;
       checkedPin(pending.receipt.pinMigration, 'verify');
+      if (!retiredSource) consumedTargets.set(pending.receipt, snapshotTree(result.targetNoteId));
     } catch (error) {
       if (error.mergeRequiresUndo) {
         result.success = false;
@@ -724,11 +755,12 @@ var KnowledgeBaseMergeTransaction = (() => {
   function registerExternalUndoReceipt(receipt) {
     if (!receipt || !receipt.sourceNoteId || !receipt.targetNoteId || receipt.sourceNoteId === receipt.targetNoteId ||
         !receipt.pinMigration || typeof receipt.isSourceActive !== 'function') throw new Error('外部合并撤销记录无效');
-    if (!receipts.includes(receipt)) receipts.push(receipt);
+    rememberReceipt(receipt, currentMergeContext());
     return receipt;
   }
   return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt,
     captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt,
-    getUndoReceipts: () => receipts.slice(), forgetUndoReceipt: receipt => { const index = receipts.indexOf(receipt); if (index >= 0) receipts.splice(index, 1); } };
+    hasUndoReceipts: () => receiptsByContext.has(currentMergeContext()),
+    getUndoReceipts: () => Array.from(receiptsByContext.get(currentMergeContext())?.values() || []), forgetUndoReceipt };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseMergeTransaction;

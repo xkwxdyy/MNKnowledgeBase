@@ -50,11 +50,18 @@ var KnowledgeBaseTitleRename = (function () {
     if (/%\[|#\[|\{\{/.test(replacement)) throw Error('当前入口支持正则替换，尚未启用编号或模板变量')
     return { regexp: regexp, replacement: replacement }
   }
-  function readTargets(owner, ids) {
+  function readTarget(id, notebookId) {
+    var note = Database.sharedInstance().getNoteById(id)
+    if (!note || String(value(note, 'notebookId') || '') !== notebookId) throw Error('目标卡片已失效或不属于当前学习集')
+    var title = note.noteTitle
+    if (typeof title === 'function') title = title.call(note)
+    if (title === undefined && typeof note.objectForKey === 'function') title = note.objectForKey('noteTitle')
+    return { id: id, note: note, title: title == null ? '' : String(title) }
+  }
+  function readTargets(notebookId, ids) {
     return ids.map(function (id) {
-      var note = Database.sharedInstance().getNoteById(id)
-      if (!note || String(value(note, 'notebookId') || '') !== book(owner)) throw Error('目标卡片已失效或不属于当前学习集')
-      return { id: id, title: String(value(note, 'noteTitle') || '') }
+      var row = readTarget(id, notebookId)
+      return { id: id, title: row.title }
     })
   }
   function connect(owner) {
@@ -73,36 +80,49 @@ var KnowledgeBaseTitleRename = (function () {
   function apply(owner, pending, input) {
     var state = owner.kbTitleRename
     if (!state || state.epoch !== pending.epoch || pending.mode !== mode() || pending.book !== book(owner) || !active(owner)) throw Error('学习集、场景或窗口已切换，请重新操作')
-    var rule = parse(input), before = readTargets(owner, pending.targets.map(function (row) { return row.id })), changes = []
-    before.forEach(function (row, index) {
-      if (row.title !== pending.targets[index].title) throw Error('目标标题已变化，请重新操作')
+    var rule = parse(input), changes = []
+    var batch = pending.targets.map(function (target) {
+      var row = readTarget(target.id, pending.book)
+      if (row.title !== target.title) throw Error('目标标题已变化，请重新操作')
       rule.regexp.lastIndex = 0
-      var title = row.title.replace(rule.regexp, rule.replacement)
-      if (title !== row.title) changes.push({ note: Database.sharedInstance().getNoteById(row.id), before: row.title, after: title })
+      row.after = row.title.replace(rule.regexp, rule.replacement)
+      if (row.after !== row.title) changes.push(row)
+      return row
     })
     if (!changes.length) return
     // All parsing and stale checks finish before the native synchronous undo block.
-    UndoManager.sharedInstance().undoGrouping('正则重命名标题', pending.book, function () {
+    var accepting = true, invoked = false, writeError
+    function writeTitles() {
+      if (!accepting || invoked) return
+      invoked = true
       var attempted = []
       try {
         changes.forEach(function (row) { attempted.push(row); row.note.noteTitle = row.after })
+        if (!batch.every(function (row) { return readTarget(row.id, pending.book).title === row.after })) throw Error('标题写入未生效')
       } catch (error) {
-        var rollbackFailed = false
-        attempted.reverse().forEach(function (row) { try { row.note.noteTitle = row.before } catch (_) { rollbackFailed = true } })
-        throw Error(rollbackFailed ? '标题写入失败且未能完整恢复，请撤销本次操作' : '标题写入失败，原标题已恢复')
+        attempted.reverse().forEach(function (row) { try { row.note.noteTitle = row.title } catch (_) {} })
+        var restored = false
+        try { restored = batch.every(function (row) { return readTarget(row.id, pending.book).title === row.title }) } catch (_) {}
+        writeError = Error(restored ? '标题写入失败，原标题已恢复' : '标题写入失败且未能完整恢复，请撤销本次操作')
+        throw writeError
       }
-    })
+    }
+    try { UndoManager.sharedInstance().undoGrouping('正则重命名标题', pending.book, writeTitles) }
+    finally { accepting = false }
+    if (writeError) throw writeError
+    if (!invoked) throw Error('撤销分组未执行，标题未修改')
     app().refreshAfterDBChanged(pending.book)
   }
   function request(owner, sender, ids) {
     if (!senderMatches(owner, sender) || !active(owner)) return
     var state = owner.kbTitleRename
     if (!state || state.pending) return
-    if (!book(owner)) throw Error('请先打开学习集')
+    var notebookId = book(owner)
+    if (!notebookId) throw Error('请先打开学习集')
     if (!Array.isArray(ids) || ids.some(function (id) { return typeof id !== 'string' || !id.trim() })) throw Error('卡片选区无效，请重新选择')
-    ids = ids.filter(function (id, index) { return ids.indexOf(id) === index })
+    ids = Array.from(new Set(ids))
     if (ids.length < 2) throw Error('请先选中多张卡片')
-    var pending = { epoch: state.epoch, mode: mode(), book: book(owner), targets: readTargets(owner, ids) }
+    var pending = { epoch: state.epoch, mode: mode(), book: notebookId, targets: readTargets(notebookId, ids) }
     state.pending = pending
     try {
       pending.alert = UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(

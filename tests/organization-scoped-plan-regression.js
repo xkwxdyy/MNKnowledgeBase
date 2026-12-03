@@ -13,6 +13,9 @@ function fixture(options={}) {
   KnowledgeBasePlanRuntime:{captureLocalCard:capture,paths:()=>({directory:'/db/org'}),readJSON:p=>copy(files.get(p)||null),writeJSON(p,v){if(options.failStorage)throw Error('write-failed');files.set(p,copy(v));},sourceMembership:()=>new Map([['C',['intermediate']]]),snapshot(){throw Error('full-inventory-forbidden');}},
   MNUtil:{currentWindow:window,currentNotebookId:'STUDY',dbFolder:'/db',getNoteById:id=>nodes.get(id),undoGrouping(fn){calls.push(['group']);fn();},delay:async()=>{await new Promise(r=>setImmediate(r));}},MNNote:{new:n=>n},Application:{sharedInstance:()=>({refreshAfterDBChanged(){if(options.refreshFailure)throw Error('refresh-failed');}})}});
  owner.refreshSearchCardIndex=async(id,opts)=>{calls.push(['index',id,opts]);if(options.indexFailure)return {success:false};return {success:true};};
+ const localRuntime=c.KnowledgeBasePlanRuntime;
+ vm.runInContext(fs.readFileSync('KnowledgeBasePlanRuntime.js','utf8'),c);
+ Object.assign(c.KnowledgeBasePlanRuntime,localRuntime);
  vm.runInContext(source,c);const api=c.KnowledgeBaseScopedPlan;
  const plan={schema:'mnkb.scoped-plan.v1',requestId:'scope-1',relationMode:'preserve-fields',indexSources:['intermediate'],operations:[{op:'move',noteId:'C',expectedTitle:'C',targetParentId:'B',expectedTargetTitle:'B'},{op:'rename',noteId:'C',expectedTitle:'C',title:'Measure space'}]};
  return {c,api,owner,nodes,files,calls,plan,capture};
@@ -29,8 +32,29 @@ function fixture(options={}) {
  for(const change of [h=>h.nodes.get('C').comments.push({text:'changed'}),h=>h.nodes.get('C').excerptPic='changed',h=>h.nodes.get('B').comments.push({type:'LinkNote',noteid:'GONE'})]){
   const h=fixture(),p=h.api.preview(h.owner,h.plan);change(h);const result=await h.api.apply(h.owner,h.plan,p);assert.equal(result.status,'complete');assert.equal(h.nodes.get('C').parentNote.noteId,'B');checks++;
  }
+ {
+  const h=fixture({refreshFailure:true}),p=h.api.preview(h.owner,h.plan);
+  const r=await h.api.apply(h.owner,h.plan,p);
+  assert.equal(r.status,'complete');assert.equal(r.requiresUndo,false);assert.match(r.refreshError,/refresh-failed/);
+  assert.equal(r.index.status,'complete');assert.equal(h.nodes.get('C').noteTitle,'Measure space');
+  const count=h.calls.length;const replay=await h.api.apply(h.owner,h.plan,p);
+  assert.equal(replay.replayed,true);assert.equal(replay.refreshError,r.refreshError);assert.equal(h.calls.length,count);checks++;
+ }
  for(const options of [{indexFailure:true}]){
   const h=fixture(options),p=h.api.preview(h.owner,h.plan),r=await h.api.apply(h.owner,h.plan,p);assert.equal(r.status,'complete');assert.equal(r.index.status,'failed');const count=h.calls.length;await h.api.apply(h.owner,h.plan,p);assert.equal(h.calls.length,count);assert.equal(h.owner._searchMutationInFlight,false);checks++;
+ }
+ {
+  const h=fixture(),p=h.api.preview(h.owner,h.plan);let late;
+  h.c.MNUtil.undoGrouping=fn=>{late=fn;};
+  await assert.rejects(()=>h.api.apply(h.owner,h.plan,p),/not-synchronous/);
+  late();assert.equal(h.nodes.get('C').noteTitle,'C');assert.equal(h.nodes.get('C').parentNote.noteId,'A');
+  assert.equal(h.files.get('/db/org/scoped/scope-1.json').nativeAttempted,false);checks++;
+ }
+ {
+  const h=fixture(),p=h.api.preview(h.owner,h.plan);
+  h.c.MNUtil.undoGrouping=fn=>{fn();fn();};
+  const r=await h.api.apply(h.owner,h.plan,p);assert.equal(r.status,'complete');assert.equal(r.completed.length,2);
+  assert.equal(h.calls.filter(row=>row[0]==='move').length,1);checks++;
  }
  {
   const h=fixture({failMove:true}),p=h.api.preview(h.owner,h.plan);await assert.rejects(()=>h.api.apply(h.owner,h.plan,p),/result-mismatch/);assert.equal(h.files.get('/db/org/scoped/scope-1.json').requiresUndo,true);await assert.rejects(()=>h.api.apply(h.owner,h.plan,p),/requires-inspection/);assert.equal(h.owner._searchMutationInFlight,false);checks++;

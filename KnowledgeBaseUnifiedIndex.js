@@ -58,7 +58,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
   async function collect(rootNotes, source, deps) {
     var queue = [], visited = new Set(), entries = new Map()
     rootNotes.forEach(function (root) {
-      queue.push({ note: root, root: root, depth: 0, mode: source === 'main' ? 'main' : source === 'intermediate' ? 'research' : 'library', type: '' })
+      queue.push({ note: root, root: root, depth: 0, mode: source === 'main' ? 'main' : source === 'intermediate' ? 'research' : 'library', type: '', underProofCard: false })
     })
     function add(note, plan, rank) {
       var previous = entries.get(id(note))
@@ -81,16 +81,24 @@ var KnowledgeBaseUnifiedIndex = (function () {
       var mode = item.mode, type = item.type, template = deps.template
       var plan = { includeAllText: true }, rank = 1
       if (deps.checkpoint) deps.checkpoint(source, key, 'collect.beforeChildNotes', { processedCount: i, queuedCount: queue.length })
-      var children = Array.from(note.childNotes || [])
-      if (source !== 'main' && deps.skipChildIds && deps.skipChildIds.has(key)) children = []
+      var skipChildren = source !== 'main' && deps.skipChildIds && deps.skipChildIds.has(key)
+      var children = skipChildren ? [] : Array.from(note.childNotes || [])
+      var childUnderProofCard = !!item.underProofCard
       if (mode === 'main') {
-        if (deps.shouldIndexMain(note, { rootNote: item.root, isRoot: item.depth === 0 }) && targetTypes.indexOf(template.getNoteType(note)) >= 0) add(note, {}, 3)
+        var resolvedMainType = template.getNoteType(note)
+        var ownMainType = template.getNoteType(note, true, false)
+        var isPinkStep = template.isUnmergedProofStepPinkCard && template.isUnmergedProofStepPinkCard(note, { underProofCard: item.underProofCard })
+        if (!isPinkStep && ['命题', '例子', '反例', '思想方法'].indexOf(ownMainType || resolvedMainType) >= 0 && !template.isClassificationNote(note)) {
+          childUnderProofCard = true
+        }
+        if (!isPinkStep && deps.shouldIndexMain(note, { rootNote: item.root, isRoot: item.depth === 0, underProofCard: item.underProofCard }) && targetTypes.indexOf(resolvedMainType) >= 0) add(note, {}, 3)
       } else if (mode === 'research') {
+        var isProject = deps.isProject(note, item)
         if (!template.isRequiredPropositionsClassification(note)) {
-          if (deps.isProject(note, item)) plan.containerType = '课题'
+          if (isProject) plan.containerType = '课题'
           add(note, plan, 3)
         }
-        if (deps.isProject(note, item)) {
+        if (!skipChildren && isProject) {
           deps.relatedClassifications(note).forEach(function (linked) {
             if (String(linked.notebookId || '') !== String(note.notebookId || '')) throw new Error('课题关联归类不属于当前学习集')
             children.push(linked)
@@ -116,11 +124,11 @@ var KnowledgeBaseUnifiedIndex = (function () {
         }
       }
       children.forEach(function (child) {
-        queue.push({ note: child, root: item.root, depth: item.depth + 1, mode: mode, type: type })
+        queue.push({ note: child, root: item.root, depth: item.depth + 1, mode: mode, type: type, underProofCard: childUnderProofCard })
       })
       // Preserve the legacy merged-child-map branches without recursive native traversal.
-      ;(source !== 'main' && deps.skipChildIds && deps.skipChildIds.has(key) ? [] : deps.mergedNotes(note, source)).forEach(function (merged) {
-        queue.push({ note: merged, root: item.root, depth: item.depth + 1, mode: mode, type: type })
+      ;(skipChildren ? [] : deps.mergedNotes(note, source)).forEach(function (merged) {
+        queue.push({ note: merged, root: item.root, depth: item.depth + 1, mode: mode, type: type, underProofCard: childUnderProofCard })
       })
     }
     return Array.from(entries.values()).filter(function (item) { return source === 'main' || !deps.skipIds || !deps.skipIds.has(id(item.note)) })
@@ -138,7 +146,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     append(note.text); append(deps.main.extractExcerptAreaText(note))
     note.MNComments.forEach(function (comment) {
       var type = template.getSafeCommentType(comment)
-      if (['textComment', 'markdownComment', 'mergedTextComment', 'HtmlComment'].indexOf(type) >= 0) append(template.getSafeCommentText(comment), type === 'HtmlComment' || type === 'markdownComment')
+      if (['textComment', 'markdownComment', 'mergedTextComment', 'mergedMarkdownComment', 'HtmlComment'].indexOf(type) >= 0) append(template.getSafeCommentText(comment), type === 'HtmlComment' || type === 'markdownComment' || type === 'mergedMarkdownComment')
     })
     return parts.join(' ')
   }

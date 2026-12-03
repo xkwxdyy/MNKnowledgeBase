@@ -11,6 +11,10 @@
 JSB.newAddon = function(mainPath){
   const knowledgeBaseRuntimeOwners = new Set()
   function disconnectKnowledgeBaseScene(owner) {
+    if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.dismissBookReadingLibrary?.(owner, null, true)
+    const proofPanel = typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils.commentWebViewController
+    if (proofPanel && proofPanel.proofStructureOwner === owner) proofPanel.proofStructureOwner = null
+    owner.currentProofStructureContext = null
     if (typeof MNKnowledgeBaseCascadingMenu !== 'undefined') MNKnowledgeBaseCascadingMenu.dismiss(owner)
     if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(owner)
     if (owner._mnkbPinnerDeliveries) owner._mnkbPinnerDeliveries.clear()
@@ -56,6 +60,11 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseOCRPostprocess');
   JSB.require('KnowledgeBaseMergeTransaction');
   JSB.require('KnowledgeBaseMergeHistory');
+  JSB.require('KnowledgeBaseProofOrder');
+  JSB.require('scripts/proof-structure-workbench/core');
+  JSB.require('KnowledgeBaseProofMergeRecord');
+  JSB.require('KnowledgeBaseProofRestore');
+  JSB.require('KnowledgeBaseSynonymPhrase');
   JSB.require('utils');
   JSB.require('KnowledgeBaseCascadingMenu');
   JSB.require('KnowledgeBaseOrganization');
@@ -444,6 +453,7 @@ JSB.newAddon = function(mainPath){
      * @param {String} notebookid 笔记本的唯一标识符
      */
     notebookWillClose: function(notebookid) {
+      if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.dismissBookReadingLibrary?.(self, notebookid)
       if (typeof KnowledgeBasePlanEntry !== 'undefined') KnowledgeBasePlanEntry.cancelPending(self)
       KnowledgeBaseTitleRename.clear(self)
       try {
@@ -1905,6 +1915,34 @@ JSB.newAddon = function(mainPath){
 
         if (addon === "mnknowledgebase") {
           let action = config.params.action
+          const parseBool = (raw, fallback) => {
+            if (raw === undefined || raw === null || raw === '') return fallback
+            if (raw === true || raw === 1 || raw === '1' || raw === 'true') return true
+            if (raw === false || raw === 0 || raw === '0' || raw === 'false') return false
+            return fallback
+          }
+          const parseCommentPosition = value => {
+            const text = String(value ?? '').trim()
+            const index = /^\d+$/.test(text) ? Number(text) : NaN
+            return Number.isSafeInteger(index) && index > 0 ? index : NaN
+          }
+          // MNUtils converts booleans and JSON containers. A search phrase or title is literal text.
+          const searchTextParam = (...keys) => {
+            for (const key of keys) {
+              const value = config.params[key]
+              if (value == null || value === '') continue
+              if (typeof value === 'string') return value
+              const pairs = String(config.query || '').split('&')
+              for (let i = pairs.length - 1; i >= 0; i--) {
+                const separator = pairs[i].indexOf('=')
+                if (separator >= 0 && decodeURIComponent(pairs[i].slice(0, separator)) === key) {
+                  return decodeURIComponent(pairs[i].slice(separator + 1))
+                }
+              }
+              return String(value)
+            }
+            return ''
+          }
           switch (action) {
             case 'batchRegexRenameTitles': {
               const rawIds = config.params.noteIds
@@ -1919,7 +1957,7 @@ JSB.newAddon = function(mainPath){
               await self.openSearchWebView()
               break;
             case "openSearchWebViewWithText": {
-              const text = config.params.text || config.params.query || config.params.q || ""
+              const text = searchTextParam('text', 'query', 'q')
               const didSearch = await self.openSearchWebViewWithText(text, { focus: true })
               if (!didSearch) {
                 MNUtil.showHUD("未提供搜索文本")
@@ -1934,14 +1972,15 @@ JSB.newAddon = function(mainPath){
               }
               break;
             }
-            case "openSearchWebViewWithSelectionText":
-              await self.openSearchWebViewWithSelectionText(
-                config.params.selectionText || config.params.text || config.params.query || ""
-              )
+            case "openSearchWebViewWithSelectionText": {
+              const keys = ['selectionText', 'text', 'query']
+              const hasSnapshot = keys.some(key => Object.prototype.hasOwnProperty.call(config.params, key))
+              await self.openSearchWebViewWithSelectionText(hasSnapshot ? searchTextParam(...keys) : undefined)
               break;
+            }
             case "openSearchWebViewWithLocalRoot": {
               const rootId = config.params.rootId || config.params.id || ""
-              const rootTitle = config.params.rootTitle || config.params.title || ""
+              const rootTitle = searchTextParam('rootTitle', 'title')
               const didActivate = await self.openSearchWebViewWithLocalRoot(rootId, rootTitle)
               if (!didActivate) {
                 MNUtil.showHUD("局部搜索启动失败")
@@ -1972,6 +2011,12 @@ JSB.newAddon = function(mainPath){
                 await self.openTitleRefactorWorkbench(targetNote || undefined)
               }
               break;
+            case "previewProofTreeRestore": {
+              const selection = config.params.noteIds
+              const ids = typeof selection === 'string' ? JSON.parse(selection || '[]') : selection
+              if (Array.isArray(ids)) await commentManagerInstance.openProofRestoreQueue(ids)
+              break
+            }
             case "openDefinitionMergeWorkbench": {
               const sourceNoteId = config.params.sourceNoteId || config.params.source || ""
               const targetNoteId = config.params.targetNoteId || config.params.target || ""
@@ -2019,12 +2064,6 @@ JSB.newAddon = function(mainPath){
                 MNUtil.showHUD('未找到目标卡片')
                 break
               }
-              const parseBool = (raw, fallback) => {
-                if (raw === undefined || raw === null || raw === '') return fallback
-                if (raw === true || raw === 1 || raw === '1' || raw === 'true') return true
-                if (raw === false || raw === 0 || raw === '0' || raw === 'false') return false
-                return fallback
-              }
               const addToReview = parseBool(config.params.addToReview, true)
               const reviewEverytime = parseBool(config.params.reviewEverytime, false)
               const shouldFocus = parseBool(config.params.focus, false)
@@ -2063,6 +2102,132 @@ JSB.newAddon = function(mainPath){
               if (shouldFocus && processedNote && typeof processedNote.focusInMindMap === 'function') {
                 processedNote.focusInMindMap(0.3)
               }
+              break
+            }
+            case 'appendImageComment': {
+              const noteId = String(config.params.noteId || config.params.id || '').trim()
+              const targetNote = noteId ? MNNote.new(noteId, false) : MNNote.getFocusNote()
+              if (!targetNote || !targetNote.noteId) {
+                MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              const shouldFocus = parseBool(config.params.focus, false)
+              const filePath = String(config.params.path || config.params.file || '').trim()
+              const source = String(config.params.source || (filePath ? 'file' : 'clipboard')).trim().toLowerCase()
+              if (source === 'file') {
+                if (!filePath) {
+                  MNUtil.showHUD('未提供图片路径')
+                  break
+                }
+                const imageData = (typeof MNUtil.getFile === 'function' ? MNUtil.getFile(filePath) : null) ||
+                  (typeof NSData !== 'undefined' && typeof NSData.dataWithContentsOfFile === 'function'
+                    ? NSData.dataWithContentsOfFile(filePath)
+                    : null)
+                if (!imageData) {
+                  MNUtil.showHUD('未读取到图片文件')
+                  break
+                }
+                const utiType = /\.(jpe?g)$/i.test(filePath) ? 'public.jpeg' : 'public.png'
+                MNUtil.copyImage(imageData, utiType)
+              } else {
+                const hasClipboardImage = !!(
+                  MNUtil.clipboardImage ||
+                  MNUtil.clipboardImageData ||
+                  (typeof UIPasteboard !== 'undefined' && UIPasteboard.generalPasteboard && UIPasteboard.generalPasteboard().image)
+                )
+                if (!hasClipboardImage) {
+                  MNUtil.showHUD('剪贴板中无图片')
+                  break
+                }
+              }
+              KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                if (typeof targetNote.paste === 'function') {
+                  targetNote.paste()
+                } else if (targetNote.note && typeof targetNote.note.paste === 'function') {
+                  targetNote.note.paste()
+                } else {
+                  throw new Error('目标卡片不支持 paste()')
+                }
+              }, {
+                feature: 'mnknowledgebase.broadcast.appendImageComment',
+                finalRefreshAfterDBChanged: true,
+              })
+              if (shouldFocus && typeof targetNote.focusInMindMap === 'function') {
+                targetNote.focusInMindMap(0.3)
+              }
+              break
+            }
+            case 'removeHtmlImageComment': {
+              const noteId = String(config.params.noteId || config.params.id || '').trim()
+              const rawIndex = parseCommentPosition(config.params.index)
+              if (!noteId || !Number.isInteger(rawIndex) || rawIndex < 1) {
+                MNUtil.showHUD('缺少有效的 noteId 或评论序号')
+                break
+              }
+              const targetNote = MNNote.new(noteId, false)
+              if (!targetNote || !targetNote.noteId) {
+                MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              const comments = targetNote.comments || (targetNote.note && targetNote.note.comments) || []
+              const idx0 = rawIndex - 1
+              const targetComment = comments[idx0]
+              if (!targetComment) {
+                MNUtil.showHUD('未找到目标评论')
+                break
+              }
+              const rawMarkup = [targetComment.html, targetComment.text, targetComment.htmlText]
+                .filter((v) => typeof v === 'string' && v)
+                .join('\n')
+              const isHtmlImage = targetComment.type === 'HtmlNote' &&
+                (/data:image\//i.test(rawMarkup) || /<img\b/i.test(rawMarkup))
+              if (!isHtmlImage) {
+                MNUtil.showHUD('目标评论不是内嵌图片 HtmlNote，已拒绝删除')
+                break
+              }
+              KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                if (typeof targetNote.removeCommentByIndex === 'function') {
+                  targetNote.removeCommentByIndex(idx0)
+                } else if (targetNote.note && typeof targetNote.note.removeCommentByIndex === 'function') {
+                  targetNote.note.removeCommentByIndex(idx0)
+                } else {
+                  throw new Error('目标卡片不支持 removeCommentByIndex()')
+                }
+              }, {
+                feature: 'mnknowledgebase.broadcast.removeHtmlImageComment',
+                finalRefreshAfterDBChanged: true,
+              })
+              break
+            }
+            case 'moveCommentToField': {
+              const noteId = String(config.params.noteId || config.params.id || '').trim()
+              const fieldName = String(config.params.field || '').trim()
+              if (!noteId || !fieldName) {
+                MNUtil.showHUD('缺少有效的 noteId 或字段名')
+                break
+              }
+              const targetNote = MNNote.new(noteId, false)
+              if (!targetNote || !targetNote.noteId) {
+                MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              const rawIndexParam = config.params.index === undefined ? 'Z' : String(config.params.index).trim()
+              let idxArg = 'Z'
+              if (rawIndexParam.toUpperCase() !== 'Z') {
+                const rawIndex = parseCommentPosition(rawIndexParam)
+                const comments = targetNote.comments || (targetNote.note && targetNote.note.comments) || []
+                if (!Number.isInteger(rawIndex) || rawIndex < 1 || rawIndex > comments.length) {
+                  MNUtil.showHUD('缺少有效的评论序号')
+                  break
+                }
+                idxArg = [rawIndex - 1]
+              }
+              KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(() => {
+                KnowledgeBaseTemplate.moveCommentsArrToField(targetNote, idxArg, fieldName, true)
+              }, {
+                feature: 'mnknowledgebase.broadcast.moveCommentToField',
+                finalRefreshAfterDBChanged: true,
+              })
               break
             }
             default:
@@ -4005,7 +4170,9 @@ JSB.newAddon = function(mainPath){
         assertCurrent()
         // Native JSON dictionaries reorder keys; verified writes need the same
         // plain JSON representation that writeJSON serializes to disk.
-        return MNUtil.isfileExists(path) ? JSON.parse(MNUtil.readText(path)) : undefined
+        if (!MNUtil.isfileExists(path)) return undefined
+        const data = JSON.parse(MNUtil.readText(path))
+        return path.endsWith('-incremental-index.json') ? KnowledgeBaseIndexer.validateIncrementalData(data) : data
       },
       write: (path, data) => { assertCurrent(); return MNUtil.writeJSON(path, data) },
       yield: async () => { await MNUtil.delay(0.001); assertCurrent() },
@@ -4227,6 +4394,9 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.shouldIndexMainKnowledgeBaseNote = function(note, context = {}) {
+    if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(note, context)) {
+      return false
+    }
     const rootNote = context && context.rootNote
     const rootId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(rootNote && rootNote.noteId)
     const supplementaryRootId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(
@@ -5424,7 +5594,7 @@ JSB.newAddon = function(mainPath){
    * @param {Array<Object>} extraCards
    * @returns {Array<Object>}
    */
-  MNKnowledgeBaseClass.prototype.mergeCardsById = function(baseCards = [], extraCards = [], removedIds = []) {
+  MNKnowledgeBaseClass.prototype.mergeCardsById = function(baseCards = [], extraCards = [], removedIds = [], { replaceFields = false } = {}) {
     const removedSet = new Set((removedIds || [])
       .map(id => id === undefined || id === null ? "" : String(id).trim())
       .filter(Boolean))
@@ -5437,7 +5607,7 @@ JSB.newAddon = function(mainPath){
     const pushCard = (card) => {
       const id = card?.id
       if (!id) return
-      const key = String(id)
+      const key = String(id).trim()
       if (removedSet.has(key)) {
         cardMap.delete(key)
         return
@@ -5452,7 +5622,7 @@ JSB.newAddon = function(mainPath){
         ...(card.indexSources || [card.indexSource]),
       ].filter(Boolean)))
       cardMap.set(key, {
-        ...previous,
+        ...(replaceFields ? {} : previous),
         ...card,
         ...(indexSources.length > 1 ? { indexSources } : {}),
         usageScore: Math.max(
@@ -7960,7 +8130,7 @@ JSB.newAddon = function(mainPath){
     const parts = Array.isArray(manifest?.parts) ? manifest.parts : []
     const firstPart = parts.length > 0 ? (parts[0]?.filename || '') : ''
     const lastPart = parts.length > 0 ? (parts[parts.length - 1]?.filename || '') : ''
-    const updateTag = metadata.updateTime || metadata.lastUpdated || 0
+    const updateTag = metadata.generation || metadata.lastUpdated || metadata.updateTime || 0
     const modeTag = metadata.mode || metadata.type || 'unknown'
     const countTag = parts.length
     return `${namespace}:${modeTag}:${updateTag}:${countTag}:${firstPart}:${lastPart}`
@@ -7972,6 +8142,10 @@ JSB.newAddon = function(mainPath){
       return cards
     }
 
+    if (this._manifestPartsDatabase !== MNUtil.dbFolder) {
+      this._manifestPartsDatabase = MNUtil.dbFolder
+      this._manifestPartsCache = {}
+    }
     this._manifestPartsCache = this._manifestPartsCache || {}
     const cacheKey = this.getManifestPartsCacheKey(manifest, namespace)
     const cached = this._manifestPartsCache[cacheKey]
@@ -7982,9 +8156,8 @@ JSB.newAddon = function(mainPath){
     for (const partInfo of manifest.parts) {
       let partPath = MNUtil.dbFolder + "/data/" + partInfo.filename
       let partData = MNUtil.readJSON(partPath)
-      if (partData && Array.isArray(partData.data)) {
-        cards = cards.concat(partData.data)
-      }
+      KnowledgeBaseIndexer.checkSearchPart(partData, partInfo)
+      for (const card of partData.data) cards.push(card)
     }
 
     this._manifestPartsCache[cacheKey] = {
@@ -8133,6 +8306,9 @@ JSB.newAddon = function(mainPath){
         literatureClassificationManifest,
         'literature-classification-sharded'
       )
+    } else {
+      const legacy = this.readJSONIfExists(MNUtil.dbFolder + '/data/literature-classification-kb-index.json')
+      literatureClassificationBaseSignature = this.buildLegacyIndexSignature(legacy, 'literature-classification-legacy')
     }
 
     const literatureClassificationIncrementalIndex = this.readJSONIfExists(literatureClassificationIncrementalPath)
@@ -8145,6 +8321,9 @@ JSB.newAddon = function(mainPath){
     let historyCardBaseSignature = 'history-card:missing'
     if (historyCardManifest && Array.isArray(historyCardManifest.parts)) {
       historyCardBaseSignature = this.getManifestPartsCacheKey(historyCardManifest, 'history-card-sharded')
+    } else {
+      const legacy = this.readJSONIfExists(MNUtil.dbFolder + '/data/history-card-kb-index.json')
+      historyCardBaseSignature = this.buildLegacyIndexSignature(legacy, 'history-card-legacy')
     }
 
     const historyCardIncrementalIndex = this.readJSONIfExists(historyCardIncrementalPath)
@@ -8158,6 +8337,7 @@ JSB.newAddon = function(mainPath){
       : 'source-locators:empty'
 
     return [
+      'search-data-v2',
       `preferredMode:${preferredMode}`,
       `selectedMainMode:${selectedMainMode || 'none'}`,
       mainBaseSignature,
@@ -8243,35 +8423,24 @@ JSB.newAddon = function(mainPath){
     } else {
       // 1.4 尝试加载旧版单文件索引
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "[3/3] 分片索引不存在，尝试加载旧版单文件索引")
-      let indexPath = MNUtil.dbFolder + "/data/kb-search-index.json"
-      let indexData = MNUtil.readJSON(indexPath)
-
-      if (!indexData || !indexData.cards) {
-        MNUtil.showHUD("❌ 未找到任何索引文件\n请先执行「🔄 索引知识库」")
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', "错误：未找到任何可用的索引文件（full/light/旧版）")
-        return null
+      const indexData = this.readJSONIfExists(MNUtil.dbFolder + "/data/kb-search-index.json")
+      const legacyCards = KnowledgeBaseSearcher.legacyCards(indexData)
+      if (legacyCards) {
+        actualMode = "legacy"
+        allCards = legacyCards
+        metadata = indexData.metadata || {}
+      } else {
+        actualMode = "incremental"
       }
-
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', "✅ 找到旧版单文件索引")
-      actualMode = "legacy"
-      allCards = indexData.cards
-      metadata = indexData.metadata || {}
     }
 
-    KnowledgeBaseUtils.emitRuntimeLog('INFO', `主知识库加载完成：${allCards.length} 张卡片`)
-
-    // 1.2 加载主知识库增量索引（如果存在）
-    let incrementalPath = MNUtil.dbFolder + "/data/kb-incremental-index.json"
-    if (MNUtil.isfileExists(incrementalPath)) {
-      let incrementalData = MNUtil.readJSON(incrementalPath)
-      if (incrementalData && incrementalData.cards) {
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载主知识库增量索引：${incrementalData.cards.length} 张卡片`)
-        allCards = this.mergeCardsById(
-          allCards,
-          incrementalData.cards,
-          KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData)
-        )
-      }
+    const incrementalData = KnowledgeBaseIndexer.loadIncrementalIndex()
+    if (incrementalData) {
+      allCards = this.mergeCardsById(allCards, incrementalData.cards,
+        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData), { replaceFields: true })
+    }
+    if (actualMode === "incremental" && !allCards.length) {
+      return null
     }
 
     return {
@@ -8386,25 +8555,19 @@ JSB.newAddon = function(mainPath){
       let intermediateIndexPath = MNUtil.dbFolder + "/data/intermediate-kb-index.json"
       let intermediateIndexData = MNUtil.readJSON(intermediateIndexPath)
 
-      if (intermediateIndexData && intermediateIndexData.cards) {
-        intermediateCards = intermediateIndexData.cards
+      const legacyCards = KnowledgeBaseSearcher.legacyCards(intermediateIndexData)
+      if (legacyCards) {
+        intermediateCards = legacyCards
       } else {
         KnowledgeBaseUtils.emitRuntimeLog('INFO', "过程知识库索引未找到（跳过）")
       }
     }
 
     // 2.2 加载过程知识库的增量索引（如果存在）
-    let intermediateIncrementalPath = MNUtil.dbFolder + "/data/intermediate-kb-incremental-index.json"
-    if (MNUtil.isfileExists(intermediateIncrementalPath)) {
-      let intermediateIncrementalData = MNUtil.readJSON(intermediateIncrementalPath)
-      if (intermediateIncrementalData && intermediateIncrementalData.cards) {
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载过程知识库增量索引：${intermediateIncrementalData.cards.length} 张卡片`)
-        intermediateCards = this.mergeCardsById(
-          intermediateCards,
-          intermediateIncrementalData.cards,
-          KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(intermediateIncrementalData)
-        )
-      }
+    const incrementalData = IntermediateKnowledgeIndexer.loadIncrementalIndex()
+    if (incrementalData) {
+      intermediateCards = this.mergeCardsById(intermediateCards, incrementalData.cards,
+        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData), { replaceFields: true })
     }
 
     return this.tagSearchCardsWithIndexSource(intermediateCards, 'intermediate')
@@ -8421,7 +8584,7 @@ JSB.newAddon = function(mainPath){
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "加载文献归类知识库分片索引数据")
       cards = this.loadCardsFromManifestParts(manifest, 'literature-classification')
     } else {
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', "文献归类知识库索引未找到（跳过）")
+      cards = KnowledgeBaseSearcher.legacyCards(this.readJSONIfExists(MNUtil.dbFolder + '/data/' + indexPrefix + '.json')) || []
     }
 
     const incrementalData = IntermediateKnowledgeIndexer.loadIncrementalIndex(indexPrefix)
@@ -8430,7 +8593,8 @@ JSB.newAddon = function(mainPath){
       cards = this.mergeCardsById(
         cards,
         incrementalData.cards,
-        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData)
+        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData),
+        { replaceFields: true }
       )
     }
 
@@ -8448,7 +8612,7 @@ JSB.newAddon = function(mainPath){
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "加载历史卡片分片索引数据")
       cards = this.loadCardsFromManifestParts(manifest, 'history-card')
     } else {
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', "历史卡片索引未找到（跳过）")
+      cards = KnowledgeBaseSearcher.legacyCards(this.readJSONIfExists(MNUtil.dbFolder + '/data/' + indexPrefix + '.json')) || []
     }
 
     const incrementalData = IntermediateKnowledgeIndexer.loadIncrementalIndex(indexPrefix)
@@ -8457,7 +8621,8 @@ JSB.newAddon = function(mainPath){
       cards = this.mergeCardsById(
         cards,
         incrementalData.cards,
-        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData)
+        KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalData),
+        { replaceFields: true }
       )
     }
 
@@ -8546,12 +8711,8 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.buildActualSearchIndexExportData = function() {
     const mainData = this.loadMainKnowledgeBaseCards()
-    if (!mainData || !Array.isArray(mainData.cards)) {
-      throw new Error('未找到主知识库索引，请先执行“索引知识库”')
-    }
-
     const sources = [
-      { name: 'main', cards: mainData.cards },
+      { name: 'main', cards: mainData?.cards || [] },
       { name: 'intermediate', cards: this.loadIntermediateKnowledgeBaseCards() },
       { name: 'literature-classification', cards: this.loadLiteratureClassificationKnowledgeBaseCards() },
       { name: 'history-card', cards: this.loadHistoryCardKnowledgeBaseCards() },
@@ -8588,6 +8749,7 @@ JSB.newAddon = function(mainPath){
       }
     })
 
+    if (!mainData && !allCards.length) throw new Error('未找到可用索引，请先更新搜索索引')
     const knownRemovedIds = this.getWebViewKnownRemovedSearchIds(allCards)
     const filtered = this.filterKnownRemovedSearchCards(allCards, knownRemovedIds)
     allCards = typeof this.attachCardSourceOccurrences === 'function'
@@ -8614,11 +8776,11 @@ JSB.newAddon = function(mainPath){
         exportSchema: 'mnkb.actual-search-index.v1',
         generatedAt: new Date().toISOString(),
         totalCards: allCards.length,
-        mode: mainData.actualMode || mainData.metadata?.mode || '',
+        mode: mainData?.actualMode || mainData?.metadata?.mode || 'secondary',
         mergeOrder: sources.map(source => source.name),
         sourceSignature: this.buildWebViewSearchDataCacheKey(),
         sourceStats,
-        sourceRevisions: this.getActualSearchIndexSourceRevisions(mainData),
+        sourceRevisions: this.getActualSearchIndexSourceRevisions(mainData || {}),
         filteredKnownRemovedCount: filtered.removedIds.length,
         filteredKnownRemovedIds: filtered.removedIds.slice(0, 100),
       },
@@ -9235,6 +9397,14 @@ JSB.newAddon = function(mainPath){
         showErrorHUD,
         pruneUnavailableCards,
       })
+      const database = MNUtil.dbFolder
+      const assertDatabase = () => {
+        if (MNUtil.dbFolder !== database) throw new Error('数据库已切换，请重新加载搜索')
+      }
+      if (this._webViewSearchDatabase !== database) {
+        this._webViewSearchDatabase = database
+        this._webViewSearchDataCache = null
+      }
       const cacheKey = this.buildWebViewSearchDataCacheKey()
       logStartupPerf('cacheKey built', {
         length: cacheKey ? cacheKey.length : 0,
@@ -9261,6 +9431,7 @@ JSB.newAddon = function(mainPath){
         const cachedInput = await this.pushSearchIndexToWebView(cachedIndexData, {
           refreshRequestId,
         })
+        assertDatabase()
         logStartupPerf('memory cache pushed', cachedInput)
 
         const cachedSucceeded = this.isWebViewPushResultSuccess(cachedInput)
@@ -9304,6 +9475,7 @@ JSB.newAddon = function(mainPath){
         const persistentInput = await this.pushSearchIndexToWebView(persistentIndexData, {
           refreshRequestId,
         })
+        assertDatabase()
         logStartupPerf('persistent cache pushed', persistentInput)
 
         if (this.isWebViewPushResultSuccess(persistentInput)) {
@@ -9335,16 +9507,9 @@ JSB.newAddon = function(mainPath){
         totalCards: mainData?.cards?.length || 0,
         mode: mainData?.actualMode || '',
       })
-      if (!mainData) {
-        return {
-          success: false,
-          error: '未找到可用索引，请先更新搜索索引',
-        }
-      }
-
-      let allCards = mainData.cards
-      let metadata = mainData.metadata
-      let actualMode = mainData.actualMode
+      let allCards = mainData?.cards || []
+      const metadata = mainData?.metadata || {}
+      const actualMode = mainData?.actualMode || 'secondary'
 
       const intermediateCards = this.loadIntermediateKnowledgeBaseCards()
       logStartupPerf('intermediate cards loaded', {
@@ -9398,6 +9563,11 @@ JSB.newAddon = function(mainPath){
         KnowledgeBaseUtils.emitRuntimeLog('INFO', "历史卡片索引为空，跳过合并")
       }
 
+      if (!mainData && !allCards.length) {
+        if (showErrorHUD) MNUtil.showHUD('未找到可用索引，请先更新搜索索引')
+        return { success: false, error: '未找到可用索引，请先更新搜索索引' }
+      }
+
       const knownRemovedIds = this.getWebViewKnownRemovedSearchIds(allCards)
       logStartupPerf('known removed ids loaded', {
         totalIds: knownRemovedIds.length,
@@ -9421,15 +9591,22 @@ JSB.newAddon = function(mainPath){
       const fullIndexData = {
         cards: allCards,
         metadata: {
+          ...metadata,
           totalCards: allCards.length,
           updateTime: metadata.updateTime || Date.now(),
           mode: actualMode,  // 🆕 记录实际加载的索引模式（full/light/legacy）
           prunedMissingCardCount: pruned.removedIds.length,
           prunedMissingCardIds: pruned.removedIds.slice(0, 20),
-          ...metadata
         }
       }
 
+      const persistAfterPush = () => {
+        MNUtil.delay(0.1).then(() => {
+          if (MNUtil.dbFolder === database && this._webViewSearchDataCache?.fullIndexData === fullIndexData) {
+            this.writePersistentWebViewSearchDataCache(cacheKey, fullIndexData)
+          }
+        })
+      }
       const previousFullIndexData = this._webViewSearchDataCache?.fullIndexData
       if (previousFullIndexData) {
         const patchData = this.buildSearchIndexPatch(previousFullIndexData, fullIndexData)
@@ -9448,6 +9625,7 @@ JSB.newAddon = function(mainPath){
           const patchInput = await this.pushSearchIndexPatchToWebView(patchData, {
             refreshRequestId,
           })
+          assertDatabase()
           logStartupPerf('patch pushed', patchInput)
 
           const patchSucceeded = this.isWebViewPushResultSuccess(patchInput)
@@ -9457,9 +9635,7 @@ JSB.newAddon = function(mainPath){
               fullIndexData,
               timestamp: Date.now(),
             }
-            MNUtil.delay(0.1).then(() => {
-              this.writePersistentWebViewSearchDataCache(cacheKey, fullIndexData)
-            })
+            persistAfterPush()
             if (showSuccessHUD) {
               MNUtil.showHUD(`加载成功：${allCards.length} 张卡片`)
             }
@@ -9491,12 +9667,11 @@ JSB.newAddon = function(mainPath){
       const input = await this.pushSearchIndexToWebView(fullIndexData, {
         refreshRequestId,
       })
+      assertDatabase()
       logStartupPerf('full data pushed', input)
 
       if (this.isWebViewPushResultSuccess(input)) {
-        MNUtil.delay(0.1).then(() => {
-          this.writePersistentWebViewSearchDataCache(cacheKey, fullIndexData)
-        })
+        persistAfterPush()
         if (showSuccessHUD) {
           MNUtil.showHUD(`加载成功：${allCards.length} 张卡片`)
         }
@@ -9598,7 +9773,7 @@ JSB.newAddon = function(mainPath){
    */
   MNKnowledgeBaseClass.prototype.openSearchWebViewWithText = async function(text, options = {}) {
     try {
-      const normalized = String(text || "").replace(/\s+/g, " ").trim()
+      const normalized = String(text || "").trim()
       if (!normalized) {
         return false
       }
@@ -9745,54 +9920,13 @@ JSB.newAddon = function(mainPath){
   /**
    * 有选中文本时自动搜索，否则仅打开搜索界面
    */
-  MNKnowledgeBaseClass.prototype.getSearchSelectionText = function(fallbackText = '') {
-    let selection = null
-    try {
-      if (typeof MNUtil.getCurrentSelection === 'function') {
-        selection = MNUtil.getCurrentSelection()
-      }
-    } catch (_) {
-      selection = null
-    }
-    if (!selection) {
-      try {
-        selection = MNUtil.currentSelection
-      } catch (_) {
-        selection = null
-      }
-    }
-
-    const normalizedFallback = String(
-      fallbackText || (typeof MNUtil.selectionText === 'string' ? MNUtil.selectionText : '')
-    ).trim()
-    if (!selection) {
-      return normalizedFallback
-    }
-
-    const source = String(selection.source || '').trim().toLowerCase()
-    const rawText = typeof selection.text === 'string' ? selection.text : ''
-    const normalizedText = rawText.trim()
-    const hasImageSelection = !!selection.image
-    const looksLikeTextSelection = source === 'textview' || selection.isText === true || selection.onSelection === true
-
-    if (source === 'textview') {
-      return normalizedText
-    }
-    if (normalizedText && !hasImageSelection && selection.isText !== false) {
-      return normalizedText
-    }
-    if (looksLikeTextSelection && !hasImageSelection) {
-      return normalizedText || normalizedFallback
-    }
-    if (!hasImageSelection && !selection.onSelection && normalizedText) {
-      return normalizedText
-    }
-    return normalizedFallback
+  MNKnowledgeBaseClass.prototype.getSearchSelectionText = function(fallbackText) {
+    return KnowledgeBaseUtils.getSearchSelectionText(MNUtil, fallbackText)
   }
 
-  MNKnowledgeBaseClass.prototype.openSearchWebViewWithSelectionText = async function(fallbackText = '') {
+  MNKnowledgeBaseClass.prototype.openSearchWebViewWithSelectionText = async function(selectionText) {
     try {
-      const text = this.getSearchSelectionText(fallbackText)
+      const text = selectionText === undefined ? this.getSearchSelectionText() : selectionText
 
       const didSearch = await this.openSearchWebViewWithText(text, { focus: true })
       if (!didSearch) {
@@ -9975,26 +10109,36 @@ JSB.newAddon = function(mainPath){
   }
 
   const SUBTREE_EXPORT_SCHEMA = 'mnknowledgebase.subtree-export.v1'
+  let subtreeExportFileSequence = 0
   const SUBTREE_EXPORT_MAX_MEDIA_CHARS = 4 * 1024 * 1024
   const SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS = 32 * 1024 * 1024
 
-  function subtreeExportToArray(value) {
+  function subtreeExportToArray(value, onError) {
     if (!value) return []
-    if (Array.isArray(value)) return value.slice()
-    try {
-      if (typeof value.length === 'number') return Array.from(value)
-    } catch (_) {}
-    try {
-      const count = typeof value.count === 'function' ? Number(value.count()) : Number(value.count)
-      if (Number.isFinite(count) && count > 0) {
-        const result = []
-        for (let index = 0; index < count; index += 1) {
-          result.push(typeof value.objectAtIndex === 'function' ? value.objectAtIndex(index) : value[index])
-        }
-        return result
+    if (Array.isArray(value)) return value
+    const count = typeof value.count === 'function' ? value.count() : value.count
+    const length = Number(count == null ? value.length : count)
+    if (!Number.isSafeInteger(length) || length < 0) throw new Error('无法读取列表长度')
+    const rows = new Array(length)
+    for (let index = 0; index < length; index += 1) {
+      try {
+        rows[index] = typeof value.objectAtIndex === 'function' ? value.objectAtIndex(index) : value[index]
+      } catch (error) {
+        onError(error, index)
       }
-    } catch (_) {}
-    return []
+    }
+    return rows
+  }
+
+  function subtreeExportNote(value) {
+    if (!value || typeof value.getMDContent === 'function') return value
+    if (typeof MNNote.new === 'function') {
+      try {
+        const wrapped = MNNote.new(value, false)
+        if (wrapped && wrapped.noteId) return wrapped
+      } catch (_) {}
+    }
+    return value
   }
 
   function subtreeExportString(value, fallback = '') {
@@ -10021,38 +10165,33 @@ JSB.newAddon = function(mainPath){
     return ''
   }
 
-  function subtreeExportPushMedia(media, seen, kind, hash, source, index) {
-    const normalizedHash = subtreeExportString(hash).trim()
-    if (!normalizedHash) return
-    const key = `${kind}:${normalizedHash}`
-    if (seen.has(key)) return
-    seen.add(key)
-    media.push({
-      kind,
-      hash: normalizedHash,
-      source: source || 'comment',
-      commentIndex: Number.isInteger(index) ? index : undefined,
-      mimeType: kind === 'handwriting' ? 'image/svg+xml' : 'image/jpeg',
-    })
-  }
-
   function subtreeExportExtractMedia(note, rawComments) {
-    const media = []
-    const seen = new Set()
-    rawComments.forEach((rawComment, index) => {
-      if (!rawComment) return
-      subtreeExportPushMedia(media, seen, 'image', rawComment.paint, 'comment', index)
-      subtreeExportPushMedia(media, seen, 'handwriting', rawComment.drawing, 'comment', index)
-      const merged = rawComment.q_hpic || {}
-      subtreeExportPushMedia(media, seen, 'image', merged.paint, 'merged-comment', index)
-      subtreeExportPushMedia(media, seen, 'handwriting', merged.drawing, 'merged-comment', index)
+    const media = new Map()
+    const commentMedia = rawComments.map(() => [])
+    function add(kind, value, source, commentIndex) {
+      const hash = subtreeExportString(value).trim()
+      if (!hash) return
+      const key = `${kind}:${hash}`
+      if (!media.has(key)) media.set(key, { kind, hash, source, commentIndex, references: [] })
+      const reference = { source, commentIndex }
+      media.get(key).references.push(reference)
+      if (commentIndex !== undefined) commentMedia[commentIndex].push({ kind, hash, source })
+    }
+    rawComments.forEach((row, index) => {
+      if (!row) return
+      add('image', row.paint, 'comment', index)
+      add('handwriting', row.drawing, 'comment', index)
+      const merged = row.q_hpic || {}
+      add('image', merged.paint, 'merged-comment', index)
+      add('handwriting', merged.drawing, 'merged-comment', index)
     })
 
-    const excerptPic = note && (note.excerptPic || (note.note && note.note.excerptPic))
-    subtreeExportPushMedia(media, seen, 'image', excerptPic && excerptPic.paint, 'excerpt')
-    const excerpt = note && note.excerpt
-    subtreeExportPushMedia(media, seen, 'image', excerpt && excerpt.imageHash, 'excerpt')
-    return media
+    const excerptPic = note.excerptPic || (note.note && note.note.excerptPic) || {}
+    add('image', excerptPic.paint, 'excerpt')
+    add('handwriting', excerptPic.drawing, 'excerpt')
+    const excerpt = note.excerpt
+    if (excerpt && excerpt.imageHash !== excerptPic.paint) add('image', excerpt.imageHash, 'excerpt')
+    return { media: Array.from(media.values()), commentMedia }
   }
 
   function subtreeExportFallbackMarkdown(note, comments) {
@@ -10069,25 +10208,37 @@ JSB.newAddon = function(mainPath){
     return lines.join('\n\n')
   }
 
-  function subtreeExportApplyMediaBudget(markdown, budget, warnings) {
-    const source = subtreeExportString(markdown)
-    if (!source) return ''
-    // MNNote.getMDContent(true) currently emits bare Base64 inside Markdown links;
-    // normalize both that form and data URIs so one media budget covers both.
-    return source.replace(/(\]\()((?:data:image\/[^;]+;base64,)?[A-Za-z0-9+/=]{128,})(\))/gi, (match, prefix, encoded) => {
-      const dataUri = /^data:image\//i.test(encoded) ? encoded : `data:image/jpeg;base64,${encoded}`
-      const chars = dataUri.length
-      if (chars > SUBTREE_EXPORT_MAX_MEDIA_CHARS) {
-        warnings.push('图片内嵌内容超过单媒体预算，已省略')
-        return `${prefix}<!-- 图片已省略：超过单媒体预算 -->)`
+  function subtreeExportImageMime(base64) {
+    if (base64.startsWith('iVBORw0KGgo')) return 'image/png'
+    if (base64.startsWith('R0lGOD')) return 'image/gif'
+    if (/^UklGR.{6}XRUJQ/.test(base64)) return 'image/webp'
+    return 'image/jpeg'
+  }
+
+  function subtreeExportReserveMedia(chars, budget) {
+    if (chars > SUBTREE_EXPORT_MAX_MEDIA_CHARS) return '超过单媒体预算'
+    if (budget.usedMediaChars + chars > SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS) return '超过整棵树媒体预算'
+    budget.usedMediaChars += chars
+    budget.includedMediaCount += 1
+    return ''
+  }
+
+  function subtreeExportApplyMediaBudget(markdown, budget, warnings, embedded, keepSource = false) {
+    // SDK links contain bare Base64. HTML comments and excerpts may contain a data URI directly.
+    const images = /(!?\[([^\[\]\n]*)\]\()((?:data:image\/[\w.+-]+;base64,)?[A-Za-z0-9+/]+={0,2})\)|(data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2})/gi
+    return subtreeExportString(markdown).replace(images, (match, opening, label, encoded, standalone) => {
+      const value = encoded || standalone
+      const bare = !/^data:/i.test(value)
+      if (bare && (label !== 'image' || (value.length < 128 && !/^(?:iVBORw0KGgo|R0lGOD|UklGR|\/9j\/)/.test(value)))) return match
+      const uri = bare ? `data:${subtreeExportImageMime(value)};base64,${value}` : value
+      const limit = subtreeExportReserveMedia(uri.length, budget)
+      if (limit) {
+        warnings.push(`图片内嵌内容${limit}，已省略`)
+        return `（图片已省略：${limit}）`
       }
-      if (budget.usedMediaChars + chars > SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS) {
-        warnings.push('图片内嵌内容超过整棵树预算，已省略')
-        return `${prefix}<!-- 图片已省略：超过整棵树媒体预算 -->)`
-      }
-      budget.usedMediaChars += chars
-      budget.includedMediaCount += 1
-      return `${prefix}${dataUri})`
+      if (embedded) embedded.add(uri.slice(uri.indexOf(',') + 1))
+      if (keepSource || !opening) return match
+      return `${label === 'image' && opening[0] !== '!' ? '!' : ''}${opening}${uri})`
     })
   }
 
@@ -10118,35 +10269,42 @@ JSB.newAddon = function(mainPath){
       warnings: [],
     }
 
-    while (queue.length > 0) {
-      const current = queue.shift()
-      const note = current && current.note
+    for (let head = 0; head < queue.length; head += 1) {
+      const current = queue[head]
+      queue[head] = null
+      const note = current.note
       const noteId = subtreeExportString(note && note.noteId).trim()
       if (!note || !noteId || visited.has(noteId)) continue
       visited.add(noteId)
       stats.visitedCount += 1
 
-      const rawComments = subtreeExportToArray(note.comments || (note.note && note.note.comments))
-      const mnComments = subtreeExportToArray(note.MNComments)
-      const media = subtreeExportExtractMedia(note, rawComments)
+      const warnings = []
+      function readFailure(label, error, index) {
+        stats.failedCount += 1
+        const slot = index == null ? '' : `（第 ${index + 1} 项）`
+        warnings.push(`读取${label}失败${slot}：${error && error.message || error}`)
+      }
+      let rawComments = []
+      let mnComments = []
+      try {
+        rawComments = subtreeExportToArray(note.comments || (note.note && note.note.comments), (e, i) => readFailure('评论', e, i))
+      } catch (error) { readFailure('评论', error) }
+      try {
+        mnComments = subtreeExportToArray(note.MNComments, (e, i) => readFailure('评论属性', e, i))
+      } catch (error) { readFailure('评论属性', error) }
+      const { media, commentMedia } = subtreeExportExtractMedia(note, rawComments)
       const comments = rawComments.map((rawComment, index) => {
         const mnComment = mnComments[index] || null
-        const commentMedia = media.filter(item => item.commentIndex === index)
         return {
           index,
           type: subtreeExportString(mnComment && mnComment.type || rawComment && rawComment.type, 'unknown'),
           text: subtreeExportCommentText(rawComment, mnComment),
           markdown: !!(rawComment && rawComment.markdown || mnComment && mnComment.markdown),
           html: subtreeExportString(rawComment && rawComment.html),
-          media: commentMedia.map(item => ({
-            kind: item.kind,
-            hash: item.hash,
-            source: item.source,
-          })),
+          media: commentMedia[index],
         }
       })
 
-      const warnings = []
       let contentMarkdown = ''
       try {
         if (typeof note.getMDContent === 'function') {
@@ -10158,7 +10316,8 @@ JSB.newAddon = function(mainPath){
         warnings.push(`读取完整 Markdown 失败：${error && error.message ? error.message : String(error)}`)
       }
       if (!contentMarkdown) contentMarkdown = subtreeExportFallbackMarkdown(note, comments)
-      contentMarkdown = subtreeExportApplyMediaBudget(contentMarkdown, budget, warnings)
+      const embedded = new Set()
+      contentMarkdown = subtreeExportApplyMediaBudget(contentMarkdown, budget, warnings, embedded)
 
       const mediaRecords = []
       for (const item of media) {
@@ -10167,7 +10326,8 @@ JSB.newAddon = function(mainPath){
           hash: item.hash,
           source: item.source,
           commentIndex: item.commentIndex,
-          mimeType: item.mimeType,
+          references: item.references,
+          mimeType: item.kind === 'handwriting' ? 'image/svg+xml' : 'image/jpeg',
           included: false,
           embeddedInContent: false,
           dataURI: '',
@@ -10181,48 +10341,48 @@ JSB.newAddon = function(mainPath){
             if (!record.dataURI && preview && preview.error) record.omittedReason = preview.error
           } else {
             const base64 = this.getCommentManagerMediaBase64(item.hash)
-            if (base64) record.dataURI = `data:${item.mimeType};base64,${base64}`
+            if (base64) {
+              record.mimeType = subtreeExportImageMime(base64)
+              record.dataURI = `data:${record.mimeType};base64,${base64}`
+            }
           }
         } catch (error) {
           record.omittedReason = error && error.message ? String(error.message) : String(error)
         }
 
-        const embeddedBase64 = record.dataURI.includes(',') ? record.dataURI.split(',').slice(1).join(',') : ''
-        if (record.dataURI && (
-          contentMarkdown.indexOf(record.dataURI.slice(0, 64)) >= 0 ||
-          (embeddedBase64 && contentMarkdown.indexOf(embeddedBase64.slice(0, 64)) >= 0)
-        )) {
+        if (record.dataURI && embedded.has(record.dataURI.slice(record.dataURI.indexOf(',') + 1))) {
           record.included = true
           record.embeddedInContent = true
           record.dataURI = ''
         } else if (record.dataURI) {
-          const chars = record.dataURI.length
-          if (chars > SUBTREE_EXPORT_MAX_MEDIA_CHARS) {
-            record.omittedReason = '超过单媒体预算'
-          } else if (budget.usedMediaChars + chars > SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS) {
-            record.omittedReason = '超过整棵树媒体预算'
-          } else {
-            budget.usedMediaChars += chars
-            budget.includedMediaCount += 1
-            record.included = true
-          }
+          record.omittedReason = subtreeExportReserveMedia(record.dataURI.length, budget)
+          record.included = !record.omittedReason
         }
         if (!record.included && !record.omittedReason && !record.dataURI) {
           record.omittedReason = '无法读取媒体数据'
         }
-        if (!record.included) stats.omittedMediaCount += 1
         if (record.included) stats.includedMediaCount += 1
+        else {
+          record.dataURI = ''
+          stats.omittedMediaCount += 1
+        }
         mediaRecords.push(record)
       }
 
+      // JSON also serializes these original fields, and Markdown repeats the ordered comments.
+      const budgetSource = text => subtreeExportApplyMediaBudget(text, budget, warnings, null, true)
+      comments.forEach(comment => {
+        comment.text = budgetSource(comment.text)
+        comment.html = budgetSource(comment.html)
+      })
       const entry = {
         id: noteId,
         parentId: current.parentId || '',
         depth: current.depth,
         order: current.order,
-        path: current.path.slice(),
+        path: current.path,
         title: subtreeExportNoteTitle(note),
-        excerptText: subtreeExportString(note.excerptText || (note.note && note.note.excerptText)),
+        excerptText: budgetSource(note.excerptText || (note.note && note.note.excerptText)),
         contentMarkdown,
         comments,
         media: mediaRecords,
@@ -10231,33 +10391,32 @@ JSB.newAddon = function(mainPath){
       entries.push(entry)
       stats.exportedCount += 1
       stats.mediaCount += mediaRecords.length
-      stats.warnings.push(...warnings.map(message => ({ noteId, message })))
-
       let children = []
-      try { children = subtreeExportToArray(note.childNotes || (note.note && note.note.childNotes)) } catch (error) {
-        stats.failedCount += 1
-        stats.warnings.push({ noteId, message: `读取子卡片失败：${error && error.message ? error.message : String(error)}` })
-      }
+      try {
+        // The SDK wrapper maps the raw collection; older JS bridges only expose objectAtIndex.
+        const nativeChildren = note.note && note.note.childNotes
+        children = subtreeExportToArray(nativeChildren == null ? note.childNotes : nativeChildren, (e, i) => readFailure('子卡片', e, i))
+      } catch (error) { readFailure('子卡片', error) }
       children.forEach((child, childIndex) => {
-        const childNote = child && child.noteId ? child : (typeof MNNote !== 'undefined' && MNNote && typeof MNNote.new === 'function'
-          ? MNNote.new(child, false)
-          : null)
-        if (!childNote || !childNote.noteId) return
-        queue.push({
-          note: childNote,
-          parentId: noteId,
-          depth: current.depth + 1,
-          order: childIndex,
-          path: current.path.concat(childIndex),
-        })
+        try {
+          const childNote = subtreeExportNote(child)
+          if (!childNote || !childNote.noteId) throw new Error('缺少卡片 ID')
+          queue.push({
+            note: childNote,
+            parentId: noteId,
+            depth: current.depth + 1,
+            order: childIndex,
+            path: current.path.concat(childIndex),
+          })
+        } catch (error) { readFailure('子卡片', error, childIndex) }
       })
+      warnings.forEach(message => stats.warnings.push({ noteId, message }))
 
       if (stats.visitedCount % 12 === 0 && typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.delay === 'function') {
         await MNUtil.delay(0)
       }
     }
 
-    stats.includedMediaCount = Math.min(stats.includedMediaCount, stats.mediaCount)
     return {
       schema: SUBTREE_EXPORT_SCHEMA,
       exportedAt: new Date().toISOString(),
@@ -10325,10 +10484,7 @@ JSB.newAddon = function(mainPath){
   MNKnowledgeBaseClass.prototype.exportSubtreeContext = async function(format = 'markdown') {
     const normalizedFormat = String(format || '').toLowerCase() === 'json' ? 'json' : 'markdown'
     try {
-      const focusNote = MNNote.getFocusNote()
-      const rootNote = focusNote && focusNote.noteId
-        ? focusNote
-        : (focusNote && typeof MNNote.new === 'function' ? MNNote.new(focusNote, false) : null)
+      const rootNote = subtreeExportNote(MNNote.getFocusNote())
       if (!rootNote || !rootNote.noteId) {
         MNUtil.showHUD('请先选中一张卡片')
         return { success: false, reason: 'missing-focus-note' }
@@ -10344,46 +10500,62 @@ JSB.newAddon = function(mainPath){
       const content = normalizedFormat === 'json'
         ? JSON.stringify(payload, null, 2)
         : subtreeExportMarkdown(payload)
-      MNUtil.copy(content)
+      let copied = false
+      try {
+        MNUtil.copy(content)
+        copied = true
+      } catch (_) {}
 
       let exportPath = ''
+      let saveRequested = false
       let exportBasePath = ''
       try { exportBasePath = MNUtil.tempPath || MNUtil.tempFolder || '' } catch (_) {}
       if (!exportBasePath) {
         try { exportBasePath = MNUtil.dbFolder ? `${MNUtil.dbFolder}/data` : '' } catch (_) {}
       }
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
-      const safeTitle = subtreeExportNoteTitle(rootNote)
-        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-        .slice(0, 80) || 'root'
       if (exportBasePath && typeof KnowledgeBaseUtils.writeTextFile === 'function') {
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
+        // 48 Unicode code points leave room for the prefix, timestamp and extension within 255 bytes.
+        const title = subtreeExportNoteTitle(rootNote).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+        const safeTitle = Array.from(title).slice(0, 48).join('') || 'root'
         const extension = normalizedFormat === 'json' ? 'json' : 'md'
-        exportPath = `${exportBasePath}/mnkb-subtree-${safeTitle}-${timestamp}.${extension}`
-        if (!KnowledgeBaseUtils.writeTextFile(exportPath, content)) exportPath = ''
+        exportPath = `${exportBasePath}/mnkb-subtree-${safeTitle}-${timestamp}-${++subtreeExportFileSequence}.${extension}`
+        try {
+          if (!KnowledgeBaseUtils.writeTextFile(exportPath, content)) exportPath = ''
+        } catch (_) { exportPath = '' }
         if (exportPath) {
           const uti = normalizedFormat === 'json' ? 'public.json' : 'public.plain-text'
           try {
             MNUtil.saveFile(exportPath, uti)
-          } catch (_) {
-            try { MNUtil.saveFile(exportPath, [uti]) } catch (__) {}
-          }
+            saveRequested = true
+          } catch (_) {}
         }
       }
 
-      const omitted = payload.stats.omittedMediaCount
-      const pathMessage = exportPath ? `，文件：${exportPath}` : '，未能写入文件（内容已复制）'
-      const omissionMessage = omitted > 0 ? `，省略媒体 ${omitted} 项` : ''
-      MNUtil.showHUD(`已导出 ${payload.stats.exportedCount} 张卡片${omissionMessage}${pathMessage}`, 3)
+      if (!exportPath && !copied) {
+        MNUtil.showHUD('子树导出失败：剪贴板和临时文件均未写入', 3)
+        return { success: false, reason: 'no-output', copied, path: exportPath, saveRequested }
+      }
+      const messages = [`已导出 ${payload.stats.exportedCount} 张卡片`]
+      if (payload.stats.failedCount) messages.push(`读取异常 ${payload.stats.failedCount} 项`)
+      if (payload.stats.omittedMediaCount) messages.push(`省略媒体 ${payload.stats.omittedMediaCount} 项`)
+      if (payload.stats.warnings.length) messages.push('详见卡片导出提示')
+      messages.push(copied ? '已复制' : '未能复制')
+      messages.push(exportPath ? `临时文件：${exportPath}` : '未能写入临时文件')
+      if (exportPath && !saveRequested) messages.push('未能打开保存面板')
+      MNUtil.showHUD(messages.join('，'), 3)
       KnowledgeBaseUtils.log('子树内容导出完成', 'exportSubtreeContext', {
         format: normalizedFormat,
         rootId: payload.rootId,
         nodeCount: payload.stats.exportedCount,
         mediaCount: payload.stats.mediaCount,
-        omittedMediaCount: omitted,
+        omittedMediaCount: payload.stats.omittedMediaCount,
         outputLength: content.length,
+        copied,
+        saveRequested,
         exportPath,
       })
-      return { success: true, format: normalizedFormat, path: exportPath, payload, content }
+      return { success: true, format: normalizedFormat, path: exportPath, copied, saveRequested, payload, content }
     } catch (error) {
       KnowledgeBaseUtils.addErrorLog(error, 'exportSubtreeContext')
       MNUtil.showHUD(`导出子树内容失败：${error && error.message ? error.message : String(error)}`, 3)
@@ -10432,6 +10604,7 @@ JSB.newAddon = function(mainPath){
     feed(note.noteId || "")
     feed(note.noteTitle || note.title || "")
     feed(comments.length)
+    feed(note.commentsRevision || "")
 
     comments.forEach((comment, index) => {
       const rawComment = comment || {}
@@ -10439,11 +10612,16 @@ JSB.newAddon = function(mainPath){
       feed(rawComment.type || "")
       feed(rawComment.markdown ? 1 : 0)
       feed(rawComment.text || rawComment.html || rawComment.q_htext || "")
-      feed(rawComment.paint || rawComment.drawing || "")
+      feed(rawComment.paint || "")
+      feed(rawComment.drawing || "")
+      feed(rawComment.audio || "")
+      feed(rawComment.noteid || rawComment.noteId || "")
+      feed(rawComment.commentId || "")
       feed(rawComment.note || "")
 
       const mergedImage = rawComment.q_hpic || {}
-      feed(mergedImage.paint || mergedImage.drawing || "")
+      feed(mergedImage.paint || "")
+      feed(mergedImage.drawing || "")
     })
 
     return `${note.noteId || ""}:${comments.length}:${(hash >>> 0).toString(16)}`
@@ -10551,10 +10729,24 @@ JSB.newAddon = function(mainPath){
           detailedType: detailedType,
         };
 
+        // Keep native indices intact while omitting internal recovery records from the manager.
+        const rawText = typeof rawComment.text === 'string' ? rawComment.text : ''
+        if (rawComment.type === 'TextNote' && rawComment.markdown &&
+          (rawText.startsWith('<!--mnkb-proof-tree:') || rawText.startsWith('<!--mnkb-proof-restore:'))) {
+          commentData.proofMetadata = true
+          commentData.proofRestoreMarker = rawText.startsWith('<!--mnkb-proof-restore:')
+          commentsData.push(commentData)
+          return
+        }
+
         // 根据类型添加必要字段（参考 mnsnipaste webviewController.js:1913-1959）
         try {
           switch (rawComment.type) {
             case "TextNote":
+              if (options.htmlmdStudio) {
+                const commentId = mnComment && mnComment.commentId || rawComment.commentId;
+                commentData.studioSourceKey = JSON.stringify([typeof commentId === 'string' ? commentId : '', rawComment.noteid || '']);
+              }
               commentData.text = (mnComment && mnComment.text !== undefined) ? mnComment.text : (rawComment.text || "");
               commentData.markdown = !!(rawComment.markdown || (mnComment && mnComment.markdown));
 
@@ -11146,7 +11338,8 @@ JSB.newAddon = function(mainPath){
       const fields = parsed && Array.isArray(parsed.htmlCommentsObjArr)
         ? parsed.htmlCommentsObjArr
         : []
-      const fieldObject = fields.find(field => normalizeField(field && field.text) === requestedFieldName)
+      const matches = fields.filter(field => normalizeField(field && field.text) === requestedFieldName)
+      const fieldObject = matches[0]
       if (!fieldObject || !proofFieldNames.has(normalizeField(fieldObject.text))) return null
 
       const managerData = this.prepareCommentDataForManager(note, {
@@ -11163,7 +11356,10 @@ JSB.newAddon = function(mainPath){
       const startIndex = fieldIndices.length > 0 ? fieldIndices[0] : fieldObject.index + 1
       const endIndex = fieldIndices.length > 0 ? fieldIndices[fieldIndices.length - 1] : fieldObject.index
 
-      return {
+      const binding = KnowledgeBaseProofMergeRecord.resolve(note, managerData.comments, fieldIndices, KnowledgeBaseTemplate)
+      const recovery = comments.filter(c => c.proofRestoreMarker || String(c.text || '').startsWith('<!--mnkb-proof-restore:'))
+      const markerIndices = new Set([...(binding.markerIndices || []), ...recovery.map(c => c.index)])
+      const payload = {
         noteId: String(note.noteId),
         noteTitle: String(note.noteTitle || note.title || "(无标题)"),
         noteType,
@@ -11176,15 +11372,96 @@ JSB.newAddon = function(mainPath){
           endIndex,
           commentIndices: fieldIndices,
         },
-        comments,
+        comments: comments.filter(c => !markerIndices.has(c.index)),
+        proofGroups: binding.groups,
+        proofRootChildIds: Array.from(note.childNotes || [], child => String(child.noteId || '')).filter(Boolean),
+        proofWarnings: binding.warnings.slice(),
+        proofBlockedIndices: binding.blockedIndices,
+        proofMarkerIndices: Array.from(markerIndices),
+        ambiguousField: matches.length !== 1,
       }
+      if (payload.ambiguousField) payload.proofWarnings.push("有多个同名证明字段，拆回前请先区分字段。")
+      return payload
     } catch (error) {
       KnowledgeBaseUtils.addErrorLog(error, "prepareProofStructureWorkbenchData")
       return null
     }
   }
 
-  MNKnowledgeBaseClass.prototype.openProofStructureWorkbench = async function(noteOrId, fieldName) {
+  MNKnowledgeBaseClass.prototype.openProofRestoreQueue = async function(noteIds) {
+    const pending = Array.from(new Set(noteIds.filter(id => typeof id === 'string' && id.trim())))
+    while (pending.length) {
+      const note = MNNote.new(pending.shift(), false)
+      if (!note) continue
+      const field = KnowledgeBaseTemplate.resolveFieldName('证明', KnowledgeBaseTemplate.getNoteType(note) || '')
+      const payload = this.prepareProofStructureWorkbenchData(note, field)
+      if (!payload) continue
+      // A recovery or integrity failure must still let the user read the field.
+      if (pending.length && !payload.ambiguousField) {
+        try {
+          const plan = KnowledgeBaseProofRestore.prepare(note, payload)
+          if (!plan.nodes.length && !plan.resuming && !plan.warnings.length) continue
+        } catch (_) { /* The workbench displays the preparation error beside the proof. */ }
+      }
+      return this.openProofStructureWorkbench(note, field, { remaining: pending })
+    }
+    MNUtil.showHUD('选中的卡片中没有可拆回的证明字段')
+    return false
+  }
+
+  MNKnowledgeBaseClass.prototype.confirmProofTreeRestore = async function(noteId, fieldName, revision, previewKey) {
+    const session = this.currentProofStructureContext
+    const controller = KnowledgeBaseUtils.commentWebViewController
+    const isCurrent = () => this.currentProofStructureContext === session && controller && controller.proofStructureOwner === this &&
+      (!this.window || this.window === MNUtil.currentWindow) && session.dbFolder === MNUtil.dbFolder &&
+      controller.currentHTMLType === 'proof-structure-workbench' && !controller.view.hidden
+    if (!session || !session.restore || session.noteId !== noteId || session.fieldName !== fieldName ||
+        session.applying || !isCurrent()) return false
+    session.applying = true
+    try {
+      const fresh = () => this.prepareProofStructureWorkbenchData(noteId, fieldName)
+      const note = MNNote.new(noteId, false)
+      const payload = fresh()
+      if (!note || !payload || payload.ambiguousField || !revision || revision !== payload.revision) {
+        throw new Error('证明字段已变化，请刷新预览后再拆回')
+      }
+      const plan = KnowledgeBaseProofRestore.prepare(note, payload)
+      if (!plan.nodes.length && !plan.resuming) throw new Error('没有可核验的子卡层级，原文已保留')
+      if (!previewKey || plan.key !== previewKey) throw new Error('子卡位置或内容已变化，请核对刷新后的拆回预览')
+      const confirmed = await MNUtil.confirm('按层级拆回证明', '将在「' + payload.noteTitle +
+        '」下还原 ' + plan.nodes.length + ' 张子卡。逐卡核对后再移出对应的字段内容。', ['取消', '拆回子卡'])
+      if (!confirmed || !isCurrent()) return false
+      KnowledgeBaseProofRestore.apply(note, plan, fresh)
+      session.restore = null
+      if (session.remaining.length) return this.openProofRestoreQueue(session.remaining)
+      await controller.loadProofStructureWorkbenchData(noteId, fieldName)
+      return true
+    } catch (error) {
+      MNUtil.showHUD(String(error.message || error))
+      if (isCurrent()) await controller.loadProofStructureWorkbenchData(noteId, fieldName)
+      return false
+    } finally {
+      session.applying = false
+    }
+  }
+
+  MNKnowledgeBaseClass.prototype.nextProofTreeRestore = async function(noteId, fieldName) {
+    const session = this.currentProofStructureContext
+    const controller = KnowledgeBaseUtils.commentWebViewController
+    if (!session || !session.restore || session.applying || !session.remaining.length ||
+        session.noteId !== noteId || session.fieldName !== fieldName || !controller ||
+        controller.proofStructureOwner !== this || (this.window && this.window !== MNUtil.currentWindow) ||
+        session.dbFolder !== MNUtil.dbFolder ||
+        controller.currentHTMLType !== 'proof-structure-workbench' || controller.view.hidden) return false
+    session.applying = true
+    try {
+      return await this.openProofRestoreQueue(session.remaining)
+    } finally {
+      session.applying = false
+    }
+  }
+
+  MNKnowledgeBaseClass.prototype.openProofStructureWorkbench = async function(noteOrId, fieldName, restoreOptions) {
     try {
       const note = typeof noteOrId === "string" ? MNNote.new(noteOrId, false) : noteOrId
       const payload = this.prepareProofStructureWorkbenchData(note, fieldName)
@@ -11202,13 +11479,19 @@ JSB.newAddon = function(mainPath){
       }
 
       this.currentManagedNote = note
+      controller.proofStructureOwner = this
       this.currentProofStructureContext = {
+        dbFolder: MNUtil.dbFolder,
         noteId: payload.noteId,
         fieldName: payload.field.name,
+        restore: !!restoreOptions,
+        remaining: restoreOptions ? restoreOptions.remaining.slice() : [],
       }
       if (controller.onAnimate) {
+        const pendingContext = this.currentProofStructureContext
         await MNUtil.delay(0.5)
-        return this.openProofStructureWorkbench(note, payload.field.name)
+        if (this.currentProofStructureContext !== pendingContext) return false
+        return this.openProofStructureWorkbench(note, payload.field.name, restoreOptions)
       }
 
       const needReload = controller.currentHTMLType !== "proof-structure-workbench" || !controller.webViewLoaded

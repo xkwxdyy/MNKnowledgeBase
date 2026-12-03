@@ -70,19 +70,40 @@ var KnowledgeBaseChapterPrep = (function () {
       const status = result.ok === true && result.status === 'received' ? 'received'
         : result.ok === true && result.status === 'completed' ? 'complete'
         : result.status === 'cancelled' ? 'cancelled' : 'failed';
-      const update = { status, targetNodeId: text(result.targetNodeId), imported: Number(result.imported) || 0,
+      const expectedCount = section ? bookReadingPinCount(section.pinExportPayload) : pending.pinCount;
+      const existing = result.verifiedExisting === undefined ? 0 : result.verifiedExisting;
+      const hasDestination = [result.targetNodeId, result.targetGroupId].some(id => typeof id === 'string' && id.trim());
+      if (status === 'complete' && (!hasDestination || result.blocked || result.errors?.length ||
+          !Number.isInteger(result.imported) || result.imported < 0 || !Number.isInteger(existing) ||
+          existing < 0 || result.imported + existing !== expectedCount)) return false;
+      let update = { status, targetNodeId: text(result.targetNodeId), imported: Number(result.imported) || 0,
         targetGroupId: text(result.targetGroupId), targetLabel: text(result.targetLabel),
         verifiedExisting: Number(result.verifiedExisting) || 0, error: text(result.error || result.message || (result.errors && result.errors.join('; '))) };
+      const terminal = delivery => ['complete', 'failed', 'cancelled'].includes(delivery.status);
+      let changed = false;
       if (section) {
-        if (['complete', 'failed', 'cancelled'].includes(section.delivery.status)) return false;
-        Object.assign(section.delivery, update);
-        writeBookReadingLibrary(lib);
+        if (terminal(section.delivery)) {
+          // A previous attempt may have saved the section before its journal write failed.
+          update = section.delivery;
+        } else if (!same(section.delivery, { ...section.delivery, ...update })) {
+          Object.assign(section.delivery, update);
+          writeBookReadingLibrary(lib);
+          changed = true;
+        }
       }
-      if (pending) {
-        Object.assign(pending.record.pinnerDelivery, update);
-        Runtime.writeJSON(pending.path, pending.record);
-        if (status !== 'received') owner._mnkbPinnerDeliveries.delete(token);
+      const journalPath = pending?.path || (section && ID_PATTERN.test(section.requestId || '') && basePath(section) + '.json');
+      if (journalPath) {
+        // A synchronous callback arrives before the caller persists its outgoing request.
+        const journal = pending?.sending ? null : Runtime.readJSON(journalPath);
+        const delivery = pending?.sending ? pending.delivery : journal?.pinnerDelivery;
+        if (delivery?.requestId === token && !terminal(delivery) && !same(delivery, { ...delivery, ...update })) {
+          Object.assign(delivery, update);
+          if (journal) Runtime.writeJSON(journalPath, journal);
+          changed = true;
+        }
+        if (pending && (delivery?.requestId !== token || terminal(update))) owner._mnkbPinnerDeliveries.delete(token);
       }
+      if (!changed) return false;
       logPrep(status === 'failed' ? 'ERROR' : 'INFO', 'pinner.reply', 'Pinner 导入结果', { requestId: token, status });
       return true;
     } catch (error) { logPrep('ERROR', 'pinner.reply', text(error.message || error)); return false; }
@@ -574,12 +595,38 @@ var KnowledgeBaseChapterPrep = (function () {
     return String(str || '').replace(INLINE_NOTE_LINK_RE, (_full, ref) => 'marginnote4app://note/' + resolveRefFn(ref));
   }
 
+  function proofTitleRefs(title) {
+    if (!/marginnote\d*app:\/\/note\//i.test(title)) return [];
+    const refs = [];
+    const matched = [];
+    const tail = title.replace(/\[([^\[\]\r\n]+)\]\(marginnote[34]app:\/\/note\/(\$slot:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,100})\)/g,
+      (link, label, ref) => {
+        const withoutMath = label.replace(/\$(?:\\.|[^$\\\r\n])+\$/g, '');
+        need(label.trim() && !/\*/.test(label) && !/\\/.test(withoutMath), 'chapter-prep-invalid-proof-title-link-label');
+        matched.push(link);
+        refs.push(ref);
+        return '';
+      });
+    need(!/marginnote\d*app:\/\/note\//i.test(tail), 'chapter-prep-invalid-proof-title-link');
+    if (typeof T.parseMarkdownLinksFromText === 'function') {
+      const parsed = T.parseMarkdownLinksFromText(title, { marginNoteOnly: true });
+      need(parsed.length === matched.length && parsed.every((link, i) => link.fullMatch === matched[i]), 'chapter-prep-invalid-proof-title-link');
+    }
+    return refs;
+  }
+
+  function resolvedStepTitle(step, resolveRef) {
+    const title = text(step.title).trim();
+    return resolveRef ? resolveInlineNoteLinks(title, resolveRef) : title;
+  }
+
   function escapeMarkdownLinkLabel(str) {
     return String(str || '').replace(/([\\\[\]])/g, '\\$1').replace(/\r?\n+/g, ' ').trim();
   }
 
   function collectStepInlineRefs(steps, out = []) {
     for (const step of steps || []) {
+      out.push(...extractInlineNoteRefs(step.title));
       for (const p of step.paragraphs || []) {
         for (const ref of extractInlineNoteRefs(p)) out.push(ref);
       }
@@ -592,8 +639,311 @@ var KnowledgeBaseChapterPrep = (function () {
 
   function isMediaOrDrawingComment(c, cType) {
     if (!c) return false;
-    if (c.paint || c.drawing || c.q_hpic || c.image) return true;
-    return ['drawingComment', 'imageComment', 'imageCommentWithDrawing', 'mergedImageComment', 'mergedImageCommentWithDrawing'].includes(String(cType || ''));
+    if (c.paint || c.drawing || c.q_hpic || c.image || c.audio) return true;
+    return ['AudioNote', 'audioComment', 'PaintNote', 'drawingComment', 'imageComment', 'imageCommentWithDrawing', 'mergedImageComment', 'mergedImageCommentWithDrawing'].includes(String(cType || ''));
+  }
+
+  function isProtectedNoteAnnotationTitle(title) {
+    const t = normalizeSpaces(text(title));
+    if (!t) return false;
+    return /^(?:【|反例(?:$|[:：\s])|注记(?:$|[:：\s])|注解(?:$|[:：\s])|注释(?:$|[:：\s]))/.test(t);
+  }
+
+  function normalizePinkStepFingerprintText(value, slotMap) {
+    return String(value || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/marginnote\d*app:\/\/note\/(\$slot:[A-Za-z0-9_-]+|[A-Za-z0-9_-]{4,80})/gi, (_, target) => {
+        const id = slotMap && Object.prototype.hasOwnProperty.call(slotMap, target) ? slotMap[target] : target;
+        return 'marginnote4app://note/' + (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id.toUpperCase() : id);
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function sha256Utf8(str) {
+    const value = String(str || '');
+    if (typeof KnowledgeBasePlanDigest !== 'undefined' && KnowledgeBasePlanDigest && typeof KnowledgeBasePlanDigest.sha256 === 'function') {
+      return String(KnowledgeBasePlanDigest.sha256(value) || '').toLowerCase();
+    }
+    if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.sha256FromBase64 === 'function' && typeof MNUtil.string2data === 'function') {
+      return String(MNUtil.sha256FromBase64(MNUtil.string2data(value).base64Encoding()) || '').toLowerCase();
+    }
+    prepFail('chapter-prep-sha256-unavailable', 'preview', '宿主缺少 SHA-256 摘要能力，无法校验粉色证明子卡血统指纹');
+  }
+
+  function computePinkStepFingerprint(title, paragraphs, slotMap) {
+    const normTitle = normalizePinkStepFingerprintText(title, slotMap);
+    const normParas = (Array.isArray(paragraphs) ? paragraphs : [])
+      .map(p => normalizePinkStepFingerprintText(p, slotMap))
+      .filter(Boolean);
+    return sha256Utf8(normTitle + '\n---\n' + normParas.join('\n\n'));
+  }
+
+  function pinkFingerprintSource(raw) {
+    const rawTitle = (raw && (raw.noteTitle || raw.title)) || '';
+    const rawComments = (T && typeof T.getSafeComments === 'function')
+      ? T.getSafeComments(raw, true)
+      : Array.from((raw && (raw.comments || (raw.note && raw.note.comments))) || []);
+    const paras = rawComments.map(cm => {
+      const detail = cm && (cm.detail || cm);
+      return text(detail && (detail.text || detail.q_htext) || cm && cm.text);
+    }).filter(Boolean);
+    return { title: rawTitle, paragraphs: paras };
+  }
+
+  function computeLivePinkNoteFingerprint(raw) {
+    const source = pinkFingerprintSource(raw);
+    return computePinkStepFingerprint(source.title, source.paragraphs);
+  }
+
+  function isNoteInReviewProtected(raw) {
+    if (!raw) return false;
+    if (raw.isInReview === true || raw.inReview === true) return true;
+    if (raw.note && (raw.note.isInReview === true || raw.note.inReview === true)) return true;
+    const rawId = text(raw.noteId || (raw.note && raw.note.noteId)).trim();
+    if (rawId && typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.isNoteInReview === 'function') {
+      try {
+        if (MNUtil.isNoteInReview(rawId) === true) return true;
+      } catch (_) { return true; }
+    }
+    return false;
+  }
+
+  function hasExternalBacklinkProtected(raw) {
+    if (!raw) return false;
+    if (raw.hasExternalBacklinks === true) return true;
+    if (raw.note && raw.note.hasExternalBacklinks === true) return true;
+    const backLinks = raw.backLinks || (raw.note && raw.note.backLinks);
+    if (Array.isArray(backLinks) && backLinks.length > 0) return true;
+    const linkedNotes = raw.linkedNotes || (raw.note && raw.note.linkedNotes);
+    if (Array.isArray(linkedNotes) && linkedNotes.length > 0) return true;
+    return false;
+  }
+
+  function isPureUnmergedPinkStepCandidate(raw) {
+    if (!raw) return false;
+    const colorIdx = Number(raw.colorIndex !== undefined ? raw.colorIndex : (raw.note && raw.note.colorIndex));
+    if (colorIdx !== PROOF_STEP_COLOR_INDEX) return false;
+    if (text(raw.excerptText).trim() || raw.excerptPic ||
+        (raw.note && (text(raw.note.excerptText).trim() || raw.note.excerptPic))) return false;
+    if (T && typeof T.isClassificationNote === 'function' && T.isClassificationNote(raw)) return false;
+    if (T && typeof T.isKnowledgeNote === 'function' && T.isKnowledgeNote(raw)) return false;
+    if (raw.sameStudySetReference) return false;
+    if (isProtectedNoteAnnotationTitle(raw.noteTitle || raw.title)) return false;
+    if (isNoteInReviewProtected(raw)) return false;
+    if (hasExternalBacklinkProtected(raw)) return false;
+    const rawComments = (T && typeof T.getSafeComments === 'function')
+      ? T.getSafeComments(raw, true)
+      : Array.from(raw.comments || (raw.note && raw.note.comments) || []);
+    for (const cm of rawComments) {
+      if (!cm) continue;
+      const detail = cm.detail || cm;
+      const cType = T && typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(cm) : String(cm.type || detail.type || '');
+      if (detail.type === 'LinkNote' || detail.type === 'linkComment' || !['TextNote', 'textComment', 'markdownComment'].includes(cType) ||
+          detail.q_htext || detail.q_hblank || isMediaOrDrawingComment(detail, cType) ||
+          /^\s*<!--mnkb-proof-(?:tree|restore):/.test(text(detail.text))) return false;
+    }
+    return true;
+  }
+
+  function collectPurePinkStepSubtreeIds(rootRaw, out = [], seen = new Set()) {
+    if (!isPureUnmergedPinkStepCandidate(rootRaw)) return null;
+    const rootId = text(rootRaw.noteId || (rootRaw.note && rootRaw.note.noteId));
+    if (!rootId || seen.has(rootId)) return out;
+    seen.add(rootId);
+    const children = Array.from((rootRaw && (rootRaw.childNotes || (rootRaw.note && rootRaw.note.childNotes))) || []);
+    for (const ch of children) {
+      if (!collectPurePinkStepSubtreeIds(ch, out, seen)) return null;
+    }
+    out.push(rootId);
+    return out;
+  }
+
+  function collectDirectPurePinkChildren(parentWrappedOrRaw) {
+    const children = Array.from((parentWrappedOrRaw && (parentWrappedOrRaw.childNotes || (parentWrappedOrRaw.note && parentWrappedOrRaw.note.childNotes))) || []);
+    return children.filter(ch => {
+      const ids = collectPurePinkStepSubtreeIds(ch, []);
+      return !!(ids && ids.length > 0);
+    });
+  }
+
+  function isSubtreeMatchedByFingerprints(rootRaw, legacyFingerprintSet, seen = new Set()) {
+    if (!rootRaw) return false;
+    const rootId = text(rootRaw.noteId || (rootRaw.note && rootRaw.note.noteId));
+    if (!rootId || seen.has(rootId)) return true;
+    seen.add(rootId);
+    const source = pinkFingerprintSource(rootRaw);
+    const matched = legacyFingerprintSet ? legacyFingerprintSet.has(computePinkStepFingerprint(source.title, source.paragraphs))
+      : ![source.title, ...source.paragraphs].some(value => /marginnote\d*app:\/\/note\//i.test(value));
+    if (!matched) return false;
+    const children = Array.from((rootRaw && (rootRaw.childNotes || (rootRaw.note && rootRaw.note.childNotes))) || []);
+    for (const ch of children) {
+      if (!isSubtreeMatchedByFingerprints(ch, legacyFingerprintSet, seen)) return false;
+    }
+    return true;
+  }
+
+  function collectVerifiedPinkProofSubtrees(targetWrapped, options = {}) {
+    const legacyFingerprintSet = options.legacyFingerprintSet instanceof Set && options.legacyFingerprintSet.size > 0
+      ? options.legacyFingerprintSet
+      : null;
+    const children = Array.from((targetWrapped && (targetWrapped.childNotes || (targetWrapped.note && targetWrapped.note.childNotes))) || []);
+    const verifiedRoots = [];
+    const verifiedDeleteIds = [];
+    const protectedChildIds = [];
+    const unverifiedProtectedIds = [];
+    for (const rawCh of children) {
+      if (!rawCh) continue;
+      const subIds = collectPurePinkStepSubtreeIds(rawCh, []);
+      if (!subIds || subIds.length === 0) {
+        const chId = text(rawCh.noteId || (rawCh.note && rawCh.note.noteId));
+        if (chId) protectedChildIds.push(chId);
+        continue;
+      }
+      if (isSubtreeMatchedByFingerprints(rawCh, legacyFingerprintSet)) {
+        verifiedRoots.push(rawCh);
+        verifiedDeleteIds.push(...subIds);
+      } else {
+        unverifiedProtectedIds.push(...subIds);
+      }
+    }
+    // Without link lineage, a remaining unlinked sibling is not a substitute for a protected root.
+    if (!legacyFingerprintSet && unverifiedProtectedIds.length) {
+      return { verifiedRoots: [], verifiedDeleteIds: [], protectedChildIds,
+        unverifiedProtectedIds: unverifiedProtectedIds.concat(verifiedDeleteIds) };
+    }
+    return { verifiedRoots, verifiedDeleteIds, protectedChildIds, unverifiedProtectedIds };
+  }
+
+  function collectReplaceablePinkProofNodes(targetWrapped) {
+    const { verifiedDeleteIds, protectedChildIds } = collectVerifiedPinkProofSubtrees(targetWrapped);
+    return { deleteIds: verifiedDeleteIds, protectedChildIds };
+  }
+
+  function pinkReplacementSnapshot(roots, seen = new Set()) {
+    return roots.filter(Boolean).map(raw => {
+      const id = text(raw.noteId || (raw.note && raw.note.noteId));
+      need(id && !seen.has(id), 'chapter-prep-invalid-pink-tree:' + id);
+      seen.add(id);
+      return {
+        id,
+        content: pinkFingerprintSource(raw),
+        children: pinkReplacementSnapshot(Array.from(raw.childNotes || (raw.note && raw.note.childNotes) || []), seen)
+      };
+    });
+  }
+
+  function pinkReplacementOptions(tree) {
+    return {legacyFingerprintSet: new Set(tree.legacyStepFingerprints || [])};
+  }
+
+  function arePinkTreesIsomorphic(liveRoots, steps) {
+    if (!Array.isArray(liveRoots) || !Array.isArray(steps) || liveRoots.length !== steps.length) {
+      return false;
+    }
+    for (let i = 0; i < steps.length; i++) {
+      const liveRaw = liveRoots[i];
+      const step = steps[i];
+      if (!liveRaw || !step) return false;
+      const liveSubChildren = collectDirectPurePinkChildren(liveRaw);
+      const stepChildren = Array.isArray(step.children) ? step.children : [];
+      if (!arePinkTreesIsomorphic(liveSubChildren, stepChildren)) return false;
+    }
+    return true;
+  }
+
+  function countProofStepNodes(steps) {
+    let count = 0;
+    for (const step of Array.isArray(steps) ? steps : []) {
+      count += 1;
+      if (Array.isArray(step.children) && step.children.length > 0) {
+        count += countProofStepNodes(step.children);
+      }
+    }
+    return count;
+  }
+
+  function stepMatchesExistingPinkNode(rawCh, step, resolveRefFn) {
+    if (!rawCh || !step) return false;
+    const chTitle = normalizeSpaces(text(rawCh.noteTitle || rawCh.title));
+    const stepTitle = normalizeSpaces(resolvedStepTitle(step, resolveRefFn));
+    if (chTitle !== stepTitle) return false;
+    const expectedParas = (step.paragraphs || []).map(p => {
+      const trimmed = String(p || '').trim();
+      return normalizeSpaces(resolveRefFn ? resolveInlineNoteLinks(trimmed, resolveRefFn) : trimmed);
+    });
+    const rawComments = (T && typeof T.getSafeComments === 'function')
+      ? T.getSafeComments(rawCh, true)
+      : Array.from(rawCh.comments || (rawCh.note && rawCh.note.comments) || []);
+    const actualParas = rawComments
+      .map(cm => normalizeSpaces(text(cm && cm.text)))
+      .filter(Boolean);
+    if (actualParas.length !== expectedParas.length) return false;
+    for (let pi = 0; pi < expectedParas.length; pi++) {
+      if (actualParas[pi] !== expectedParas[pi]) return false;
+    }
+    const subChildren = collectDirectPurePinkChildren(rawCh);
+    const expectedChildren = Array.isArray(step.children) ? step.children : [];
+    return stepsMatchExistingPinkRoots(subChildren, expectedChildren, resolveRefFn);
+  }
+
+  function stepsMatchExistingPinkRoots(purePinkRoots, steps, resolveRefFn) {
+    if (!Array.isArray(purePinkRoots) || !Array.isArray(steps) || purePinkRoots.length !== steps.length) {
+      return false;
+    }
+    for (let i = 0; i < steps.length; i++) {
+      if (!stepMatchesExistingPinkNode(purePinkRoots[i], steps[i], resolveRefFn)) return false;
+    }
+    return true;
+  }
+
+  function hasExistingPinkProofSubtree(target, tree, resolveRef) {
+    const roots = collectDirectPurePinkChildren(target);
+    const complete = pinkRootsAlreadySatisfyPlan(roots, tree.steps, resolveRef);
+    if (!complete) {
+      const overlap = roots.some(root => tree.steps.some(step => {
+        const title = normalizeSpaces(resolvedStepTitle(step, resolveRef));
+        if (title) return normalizeSpaces(text(root.noteTitle || root.title)) === title;
+        const first = (step.paragraphs || [])[0];
+        return first && !text(root.noteTitle || root.title).trim() &&
+          Array.from(root.comments || []).some(c => normalizeSpaces(text(c.text)) === normalizeSpaces(resolveInlineNoteLinks(first, resolveRef)));
+      }));
+      need(!overlap, 'chapter-prep-partial-proof-tree:' + tree.targetRef);
+    }
+    return complete;
+  }
+
+  function pinkRootsAlreadySatisfyPlan(purePinkRoots, steps, resolveRefFn, verifiedRoots) {
+    if (!Array.isArray(purePinkRoots) || !Array.isArray(steps) || steps.length === 0 || purePinkRoots.length < steps.length) {
+      return false;
+    }
+    const matchedIds = new Set();
+    let cursor = 0;
+    for (let j = 0; j < steps.length; j++) {
+      let foundIdx = -1;
+      for (let idx = cursor; idx < purePinkRoots.length; idx++) {
+        if (stepMatchesExistingPinkNode(purePinkRoots[idx], steps[j], resolveRefFn)) {
+          foundIdx = idx;
+          break;
+        }
+      }
+      if (foundIdx === -1) return false;
+      const matchedId = text(
+        purePinkRoots[foundIdx] && (purePinkRoots[foundIdx].noteId || (purePinkRoots[foundIdx].note && purePinkRoots[foundIdx].note.noteId))
+      ).trim();
+      if (matchedId) matchedIds.add(matchedId);
+      cursor = foundIdx + 1;
+    }
+    if (Array.isArray(verifiedRoots)) {
+      for (let vi = 0; vi < verifiedRoots.length; vi++) {
+        const vid = text(
+          verifiedRoots[vi] && (verifiedRoots[vi].noteId || (verifiedRoots[vi].note && verifiedRoots[vi].note.noteId))
+        ).trim();
+        if (vid && !matchedIds.has(vid)) return false;
+      }
+    }
+    return true;
   }
 
   function inspectProofFieldState(wrapped) {
@@ -603,10 +953,12 @@ var KnowledgeBaseChapterPrep = (function () {
       ? T.getSafeComments(wrapped, true)
       : (Array.isArray(wrapped && wrapped.comments) ? wrapped.comments : []);
     let indices = null;
+    let headerIndex = -1;
     let fieldFound = false;
     if (T && typeof T.findFieldObjectByNormalizedName === 'function') {
       const fieldObj = T.findFieldObjectByNormalizedName(wrapped, fieldName);
       if (fieldObj) {
+        headerIndex = fieldObj.index;
         fieldFound = true;
         if (Array.isArray(fieldObj.excludingFieldBlockIndexArr)) {
           indices = fieldObj.excludingFieldBlockIndexArr.slice();
@@ -620,8 +972,9 @@ var KnowledgeBaseChapterPrep = (function () {
         const cm = comments[i];
         const cType = (T && typeof T.getSafeCommentType === 'function') ? T.getSafeCommentType(cm) : String((cm && cm.type) || '');
         const rawTxt = normalizeSpaces(cm && (cm.text || cm.q_htext || ''));
-        if (cType === 'HtmlNote' || cType === 'htmlComment') {
-          if (rawTxt === fieldName || rawTxt.includes(fieldName)) {
+        if (['HtmlNote', 'HtmlComment', 'htmlComment'].includes(cType)) {
+          if (rawTxt === fieldName) {
+            headerIndex = i;
             fieldFound = true;
             inField = true;
           } else if (inField) {
@@ -634,14 +987,19 @@ var KnowledgeBaseChapterPrep = (function () {
     }
     let hasAnyContent = false;
     let hasMedia = false;
+    let canRewrite = true;
     const snapshotItems = [];
     for (const idx of indices) {
       const cm = comments[idx];
       if (!cm) continue;
       const cType = (T && typeof T.getSafeCommentType === 'function') ? T.getSafeCommentType(cm) : String((cm && cm.type) || '');
-      const txt = text(cm.text || cm.markdown || cm.q_htext).trim();
-      snapshotItems.push({ cType, txt });
-      if (isMediaOrDrawingComment(cm, cType)) {
+      const detail = cm.detail || cm;
+      const txt = text(detail.text || detail.q_htext).trim();
+      if (!['TextNote','textComment','markdownComment','linkComment'].includes(cType) ||
+          /^\s*<!--mnkb-proof-(?:tree|restore):/.test(txt)) canRewrite = false;
+      const nativeLink = ['linkComment', 'LinkNote'].includes(cType) || ['linkComment', 'LinkNote'].includes(detail.type);
+      snapshotItems.push(nativeLink ? { cType, txt, nativeLinkId: text(detail.noteid || detail.noteId) } : { cType, txt });
+      if (isMediaOrDrawingComment(detail, cType)) {
         hasMedia = true;
         hasAnyContent = true;
         continue;
@@ -650,9 +1008,36 @@ var KnowledgeBaseChapterPrep = (function () {
         hasAnyContent = true;
         continue;
       }
-      if (txt.length > 0) hasAnyContent = true;
+      if (txt.length > 0 || !canRewrite) hasAnyContent = true;
     }
-    return { role, fieldName, fieldFound, indices, hasAnyContent, hasMedia, snapshotItems };
+    return { role, fieldName, fieldFound, headerIndex, indices, hasAnyContent, hasMedia, canRewrite, snapshotItems };
+  }
+
+  function classifyParentProofFieldForOverview(pState, tree, resolveRefFn) {
+    const rawOv = typeof tree.parentOverviewParagraph === 'string' ? tree.parentOverviewParagraph.trim() : '';
+    const desiredOverview = rawOv
+      ? (resolveRefFn ? resolveInlineNoteLinks(rawOv, resolveRefFn) : rawOv)
+      : '';
+    const desiredFp = desiredOverview ? computePinkStepFingerprint('', [desiredOverview]) : '';
+    if (!pState || !pState.fieldFound) {
+      return { status: 'missing-field', desiredOverview, existingIndex: -1 };
+    }
+    if (!pState.hasAnyContent) {
+      return { status: 'empty', desiredOverview, existingIndex: -1 };
+    }
+    if (pState.canRewrite && !pState.hasMedia && Array.isArray(pState.indices) && pState.indices.length === 1) {
+      const item = pState.snapshotItems && pState.snapshotItems[0];
+      if (item && Object.prototype.hasOwnProperty.call(item, 'nativeLinkId')) return { status: 'protected-non-empty', desiredOverview, existingIndex: -1 };
+      const actualTxt = item && item.txt || '';
+      const actualFp = computePinkStepFingerprint('', [actualTxt]);
+      if (desiredFp && actualFp === desiredFp) {
+        return { status: 'already-matches', desiredOverview, existingIndex: pState.indices[0] };
+      }
+      if (tree.legacyParentOverviewFingerprint && actualFp === tree.legacyParentOverviewFingerprint) {
+        return { status: 'verified-legacy-overview', desiredOverview, existingIndex: pState.indices[0] };
+      }
+    }
+    return { status: 'protected-non-empty', desiredOverview, existingIndex: -1 };
   }
 
   function appendMarkdownToNote(wrapped, mdText) {
@@ -675,6 +1060,54 @@ var KnowledgeBaseChapterPrep = (function () {
     prepFail('chapter-prep-markdown-comment-unavailable', 'apply', '宿主不支持追加 Markdown 评论');
   }
 
+  function replaceProofParagraphs(note, field, paragraphs, keepExisting = false) {
+    // The field parser uses manager positions. Native insertion and removal
+    // use raw positions and must stay within this particular header's block.
+    const managerIndices = [field.headerIndex, ...field.indices];
+    const rawRows = () => Array.from(note.comments || []);
+    const positions = typeof T.getRawCommentIndicesForManagerIndices === 'function'
+      ? T.getRawCommentIndicesForManagerIndices(note, managerIndices) : managerIndices;
+    let length = rawRows().length;
+    need(positions.length === managerIndices.length && positions.every((v,i) =>
+      Number.isSafeInteger(v) && v >= 0 && v < length && (!i || positions[i-1] < v)),
+      'chapter-prep-invalid-proof-comment-positions');
+    need(typeof note.appendMarkdownComment === 'function' && typeof note.removeCommentByIndex === 'function',
+      'chapter-prep-proof-comment-write-unavailable');
+    let insertAt = positions[positions.length - 1] + 1;
+    for (const paragraph of paragraphs) {
+      note.appendMarkdownComment(paragraph, insertAt);
+      const rows = rawRows(), row = rows[insertAt];
+      need(rows.length === length + 1 && row && row.text === paragraph && (row.markdown || row.type === 'markdownComment'),
+        'chapter-prep-proof-insert-readback-failed');
+      length = rows.length;
+      insertAt++;
+    }
+    // At this point the replacements are readable and the original indices
+    // still address the same comments, even when insertion moved other rows.
+    const priorText = field.snapshotItems.map(item => item.txt);
+    const combined = priorText.concat(paragraphs);
+    const fieldText = () => inspectProofFieldState(note).snapshotItems.map(item => item.txt);
+    need(same(fieldText(),combined), 'chapter-prep-proof-insert-readback-failed');
+    if (keepExisting) return;
+    for (let i = positions.length - 1; i > 0; i--) {
+      note.removeCommentByIndex(positions[i]);
+      length--;
+      need(rawRows().length === length, 'chapter-prep-proof-remove-readback-failed');
+    }
+    need(same(fieldText(),paragraphs), 'chapter-prep-proof-field-readback-failed');
+  }
+
+  function mergeCallerIds(dm) {
+    return [...new Set([...(dm.incomingCallerIds || []), ...(dm.restoreCallerLinksAfter || []).map(a => a.callerId)])];
+  }
+
+  function commentLinksTo(cm, noteId) {
+    if (!cm) return false;
+    const id = noteId.toUpperCase();
+    return text(cm.noteid || cm.noteId).toUpperCase() === id ||
+      extractInlineNoteRefs(text(cm.text || cm.q_htext).toLowerCase()).some(ref => ref.toUpperCase() === id);
+  }
+
   function collectExplicitPlanIds(plan) {
     const ids = new Set();
     for (const cls of plan.newClassifications) {
@@ -693,7 +1126,7 @@ var KnowledgeBaseChapterPrep = (function () {
     for (const dm of plan.duplicateMerges || []) {
       ids.add(dm.sourceId);
       ids.add(dm.targetId);
-      for (const cid of dm.incomingCallerIds || []) ids.add(cid);
+      for (const cid of mergeCallerIds(dm)) ids.add(cid);
     }
     for (const tree of plan.proofTrees || []) {
       if (!isSlot(tree.targetRef)) ids.add(tree.targetRef);
@@ -1078,9 +1511,9 @@ var KnowledgeBaseChapterPrep = (function () {
           if (mode === 'outline' || hasChildren) {
             need(trimmedTitle.length > 0, 'chapter-prep-empty-proof-step-title');
           }
+          const titleRefs = proofTitleRefs(trimmedTitle);
           if (trimmedTitle.length > 0) {
             need(!/<span\b/i.test(trimmedTitle), 'chapter-prep-proof-title-html-forbidden:' + trimmedTitle.slice(0, 60));
-            need(!/marginnote\d*app:\/\/note\//i.test(trimmedTitle), 'chapter-prep-proof-title-link-forbidden:' + trimmedTitle.slice(0, 60));
             const looksReserved = /^【.{1,4}\s*(?:>>|：)/.test(trimmedTitle)
               || isRequiredKnowledgeContainerTitle(trimmedTitle)
               || !!(T && typeof T.isClassificationNote === 'function' && T.isClassificationNote({ noteTitle: trimmedTitle, title: trimmedTitle }));
@@ -1093,34 +1526,51 @@ var KnowledgeBaseChapterPrep = (function () {
           if (mode === 'outline') {
             need(paras.length === 0, 'chapter-prep-outline-mode-forbids-paragraphs:' + treeTargetRef);
           } else if (hasChildren) {
-            need(paras.length === 0, 'chapter-prep-grouping-step-forbids-paragraphs:' + trimmedTitle.slice(0, 60));
+            need(paras.length <= 2, 'chapter-prep-grouping-step-too-many-paragraphs:' + trimmedTitle.slice(0, 60));
           } else if (trimmedTitle.length === 0) {
             need(paras.length === 1, 'chapter-prep-untitled-step-must-be-single-paragraph:' + treeTargetRef);
           } else {
-            need(paras.length > 0, 'chapter-prep-leaf-step-missing-paragraphs:' + trimmedTitle.slice(0, 60));
+            need(paras.length > 0 || titleRefs.length > 0, 'chapter-prep-leaf-step-missing-paragraphs:' + trimmedTitle.slice(0, 60));
           }
           for (const p of paras) {
             checkText(p, 8000);
             const pt = p.trim();
             need(pt.length > 0, 'chapter-prep-empty-proof-paragraph');
             need(!/^(?:[-*+]\s|\d+[.)]\s)/.test(pt), 'chapter-prep-proof-paragraph-list-prefix-forbidden:' + pt.slice(0, 60));
-            for (const ref of extractInlineNoteRefs(p)) {
-              checkRef(ref);
-              need(ref !== treeTargetRef, 'chapter-prep-self-proof-link:' + ref);
-              if (isSlot(ref)) need(declaredSlots.has(ref), 'chapter-prep-proof-link-slot-missing:' + ref);
-            }
+          }
+          for (const ref of [...titleRefs, ...paras.flatMap(p => extractInlineNoteRefs(p))]) {
+            checkRef(ref);
+            need(ref !== treeTargetRef, 'chapter-prep-self-proof-link:' + ref);
+            if (isSlot(ref)) need(declaredSlots.has(ref), 'chapter-prep-proof-link-slot-missing:' + ref);
           }
           if (hasChildren) validateStepNodes(step.children, depth + 1, counter, treeTargetRef, mode);
         }
       }
 
       for (const tree of proofTrees) {
-        allowKeys(tree, ['targetRef', 'steps'], ['mode', 'requiredRefs', 'allowAdditionalProof']);
+        allowKeys(tree, ['targetRef', 'steps'], ['mode', 'requiredRefs', 'allowAdditionalProof', 'replaceExistingPinkSteps', 'pinkSyncMode', 'legacyStepFingerprints', 'parentOverviewParagraph', 'legacyParentOverviewFingerprint']);
         checkRef(tree.targetRef);
         need(!seenProofTargets.has(tree.targetRef), 'chapter-prep-duplicate-proof-target:' + tree.targetRef);
         seenProofTargets.add(tree.targetRef);
         if (tree.allowAdditionalProof !== undefined) {
           need(typeof tree.allowAdditionalProof === 'boolean', 'chapter-prep-invalid-allow-additional-proof:' + tree.targetRef);
+        }
+        if (tree.replaceExistingPinkSteps !== undefined) {
+          need(typeof tree.replaceExistingPinkSteps === 'boolean', 'chapter-prep-invalid-replace-existing-pink-steps:' + tree.targetRef);
+        }
+        if (tree.pinkSyncMode !== undefined) {
+          need(['auto', 'in-place', 'replace'].includes(tree.pinkSyncMode), 'chapter-prep-invalid-pink-sync-mode:' + tree.targetRef);
+          need(tree.replaceExistingPinkSteps === true, 'chapter-prep-pink-sync-mode-requires-replace:' + tree.targetRef);
+        }
+        if (tree.legacyStepFingerprints !== undefined) {
+          need(tree.replaceExistingPinkSteps === true, 'chapter-prep-legacy-fingerprints-requires-replace:' + tree.targetRef);
+          need(
+            Array.isArray(tree.legacyStepFingerprints) && tree.legacyStepFingerprints.length >= 1 && tree.legacyStepFingerprints.length <= 200,
+            'chapter-prep-invalid-legacy-step-fingerprints:' + tree.targetRef
+          );
+          for (const fp of tree.legacyStepFingerprints) {
+            need(typeof fp === 'string' && /^[0-9a-f]{64}$/.test(fp), 'chapter-prep-invalid-legacy-step-fingerprints:' + tree.targetRef);
+          }
         }
         if (isSlot(tree.targetRef)) {
           const targetSpec = declaredSlots.get(tree.targetRef);
@@ -1128,6 +1578,26 @@ var KnowledgeBaseChapterPrep = (function () {
         }
         const mode = tree.mode === undefined ? 'full' : tree.mode;
         need(mode === 'full' || mode === 'outline', 'chapter-prep-invalid-proof-mode:' + String(mode));
+        if (tree.parentOverviewParagraph !== undefined) {
+          need(mode !== 'outline', 'chapter-prep-outline-forbids-parent-overview:' + tree.targetRef);
+          checkText(tree.parentOverviewParagraph, 8000);
+          const ovTrimmed = tree.parentOverviewParagraph.trim();
+          need(ovTrimmed.length > 0, 'chapter-prep-empty-parent-overview:' + tree.targetRef);
+          const isMultiStep = Array.isArray(tree.steps) && (tree.steps.length >= 2 || tree.steps.some(s => Array.isArray(s.children) && s.children.length > 0));
+          need(isMultiStep, 'chapter-prep-parent-overview-requires-multistep:' + tree.targetRef);
+          for (const ref of extractInlineNoteRefs(ovTrimmed)) {
+            checkRef(ref);
+            need(ref !== tree.targetRef, 'chapter-prep-self-proof-link:' + ref);
+            if (isSlot(ref)) need(declaredSlots.has(ref), 'chapter-prep-proof-link-slot-missing:' + ref);
+          }
+        }
+        if (tree.legacyParentOverviewFingerprint !== undefined) {
+          need(tree.parentOverviewParagraph !== undefined, 'chapter-prep-legacy-overview-fp-requires-overview:' + tree.targetRef);
+          need(
+            typeof tree.legacyParentOverviewFingerprint === 'string' && /^[0-9a-f]{64}$/.test(tree.legacyParentOverviewFingerprint),
+            'chapter-prep-invalid-legacy-overview-fp:' + tree.targetRef
+          );
+        }
         if (tree.requiredRefs !== undefined) {
           need(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length <= 60, 'chapter-prep-invalid-required-refs');
           if (mode === 'full') need(tree.requiredRefs.length === 0, 'chapter-prep-full-mode-forbids-required-refs:' + tree.targetRef);
@@ -1184,9 +1654,60 @@ var KnowledgeBaseChapterPrep = (function () {
     }
   }
 
+  function proofOutcome(nodeIds, fieldIds) {
+    const parents = new Set();
+    const expectedIds = new Set(nodeIds);
+    const nodes = nodeIds.map(id => {
+      const raw = MNUtil.getNoteById(id, false);
+      if (!raw || (raw.groupNoteId && text(raw.groupNoteId) !== id)) return null;
+      const parentId = text(raw.parentNote && raw.parentNote.noteId);
+      parents.add(parentId);
+      return { id, parentId, colorIndex: Number(raw.colorIndex), fingerprint: computeLivePinkNoteFingerprint(raw),
+        children: Array.from(raw.childNotes || [], child => text(child.noteId)),
+        pure: isPureUnmergedPinkStepCandidate(raw) };
+    });
+    const orders = Array.from(parents, id => {
+      const parent = MNUtil.getNoteById(id, false);
+      return { id, children: Array.from((parent && parent.childNotes) || [], child => text(child.noteId)).filter(k => expectedIds.has(k)) };
+    });
+    const fields = fieldIds.map(id => {
+      const raw = MNUtil.getNoteById(id, false);
+      return raw ? { id, items: inspectProofFieldState(MNNote.new(raw, false)).snapshotItems } : null;
+    });
+    return { nodes, orders, fields };
+  }
+
   function isCompletedReceiptLive(owner, plan, result) {
     const slotMap = isPlainObject(result.slotMap) ? result.slotMap : {};
     const createdList = Array.isArray(result.createdIds) ? result.createdIds.filter(Boolean) : [];
+    const proofNodes = (result.createdProofNodeIds || []).concat(result.updatedProofNodeIds || []);
+    const proofFields = Array.from(new Set([...(result.upgradedProofIds || []), ...(result.parentOverviewWrittenIds || []),
+      ...(result.parentOverviewUpdatedIds || [])]));
+    if (proofNodes.length || proofFields.length) {
+      let matches;
+      if (result.proofOutcome) {
+        matches = same(result.proofOutcome, proofOutcome(proofNodes, proofFields));
+      } else {
+        // Legacy receipts have no per-node state. Check complete expected trees, each field and every original ID.
+        const resolve = ref => slotMap[ref] || (result.idMap || {})[ref] || ref;
+        const skipped = new Set(result.skippedProofTreeIds || []);
+        matches = proofNodes.every(id => !!MNUtil.getNoteById(id, false)) && (plan.proofTrees || []).every(tree => {
+          const id = resolve(tree.targetRef);
+          if (skipped.has(id)) return true;
+          const raw = MNUtil.getNoteById(id, false);
+          if (!raw || !pinkRootsAlreadySatisfyPlan(collectDirectPurePinkChildren(raw), tree.steps, resolve)) return false;
+          return !proofFields.includes(id) || classifyParentProofFieldForOverview(inspectProofFieldState(MNNote.new(raw, false)), tree, resolve).status === 'already-matches';
+        }) && (plan.proofUpgrades || []).every(upg => {
+          const id = resolve(upg.noteId);
+          if (!(result.upgradedProofIds || []).includes(id)) return true;
+          const raw = MNUtil.getNoteById(id, false);
+          const field = raw && inspectProofFieldState(MNNote.new(raw, false));
+          return field && same(field.snapshotItems.map(item => normalizeSpaces(item.txt)),
+            upg.paragraphs.map(p => normalizeSpaces(resolveInlineNoteLinks(p, resolve))));
+        });
+      }
+      if (!matches) return { live: false, reason: 'proof-outcome-changed', noteId: proofNodes[0] || proofFields[0] };
+    }
     const requiredIds = new Set([
       ...Object.values(slotMap).filter(Boolean),
       ...createdList
@@ -1258,40 +1779,6 @@ var KnowledgeBaseChapterPrep = (function () {
         }
       }
     }
-    const proofTrees = plan.proofTrees || [];
-    const proofUpgrades = plan.proofUpgrades || [];
-    if (createdList.length === 0 && plan.scopedCleanups.length === 0 && duplicateMerges.length === 0 && (proofTrees.length > 0 || proofUpgrades.length > 0)) {
-      const proofNodes = Array.isArray(result.createdProofNodeIds) ? result.createdProofNodeIds.filter(Boolean) : [];
-      const anyProofNodeLive = proofNodes.some(nid => {
-        try { resolveCardIdentity(owner, nid, 'verifyProofNode'); return true; } catch (_) { return false; }
-      });
-      if (!anyProofNodeLive) {
-        let anyTargetPopulated = false;
-        for (const tree of proofTrees) {
-          if (isSlot(tree.targetRef)) continue;
-          try {
-            const res = resolveCardIdentity(owner, tree.targetRef, 'verifyProofTarget', true);
-            if (res && inspectProofFieldState(res.wrapped).hasAnyContent) {
-              anyTargetPopulated = true;
-              break;
-            }
-          } catch (_) {}
-        }
-        for (const upg of proofUpgrades) {
-          try {
-            const res = resolveCardIdentity(owner, upg.noteId, 'verifyProofUpgradeTarget');
-            const st = inspectProofFieldState(res.wrapped);
-            if (st.hasAnyContent && st.indices.length === upg.paragraphs.length) {
-              anyTargetPopulated = true;
-              break;
-            }
-          } catch (_) {}
-        }
-        if (!anyTargetPopulated && (proofNodes.length > 0 || (Array.isArray(result.upgradedProofIds) && result.upgradedProofIds.length > 0))) {
-          return { live: false, reason: 'proof-nodes-reverted-or-deleted', noteId: proofNodes[0] || '' };
-        }
-      }
-    }
     return { live: true };
   }
 
@@ -1308,6 +1795,16 @@ var KnowledgeBaseChapterPrep = (function () {
       const beforeIds = Object.keys(beforeRecord.prepared.before);
       const currentSnapshot = captureSubset(owner, beforeIds);
       if (!same(currentSnapshot, beforeRecord.prepared.before)) return false;
+      const treeFields = beforeRecord.prepared.proofTreeFieldsBefore || {};
+      for (const tree of plan.proofTrees || []) {
+        const id = (result.slotMap || {})[tree.targetRef] || (result.idMap || {})[tree.targetRef] || tree.targetRef;
+        const raw = MNUtil.getNoteById(id, false);
+        if (!raw) continue;
+        const field = inspectProofFieldState(MNNote.new(raw, false));
+        if (Object.prototype.hasOwnProperty.call(treeFields, id)) {
+          if (!same(field.snapshotItems, treeFields[id])) return false;
+        } else if (field.hasAnyContent) return false;
+      }
       if (isPlainObject(beforeRecord.prepared.proofUpgradeBefore)) {
         for (const [uid, expectedProofItems] of Object.entries(beforeRecord.prepared.proofUpgradeBefore)) {
           const res = resolveCardIdentity(owner, uid, 'verifyUndoneProofUpgrade');
@@ -1340,14 +1837,6 @@ var KnowledgeBaseChapterPrep = (function () {
       return null;
     }
     const currentCtx = context(owner);
-    if (result.schema === 'mnkb.chapter-prep-receipt.v1' && result.requestId === plan.requestId && result.status !== 'complete' && same(result.context, currentCtx) && isFailedReceiptUndone(owner, plan, result)) {
-      try { Runtime.writeJSON(path + '.undone.json', Object.assign({}, result, { archivedReason: 'native-undo-verified' })); } catch (_) {}
-      logPrep('INFO', 'previous.undoVerified', '检测到中断任务已完成原生撤销，允许重新执行', {
-        requestId: plan.requestId,
-        priorError: text(result.error)
-      });
-      return null;
-    }
     if (result.schema !== 'mnkb.chapter-prep-receipt.v1' || result.requestId !== plan.requestId || result.planHash !== digest(plan) || !same(result.context, currentCtx)) {
       prepFail('chapter-prep-receipt-conflict', 'previous', '同 requestId 已存在不同计划哈希或不同学习集的回执', {
         requestId: plan.requestId,
@@ -1356,6 +1845,14 @@ var KnowledgeBaseChapterPrep = (function () {
         receiptContext: result.context || null,
         currentContext: currentCtx
       });
+    }
+    if (result.schema === 'mnkb.chapter-prep-receipt.v1' && result.requestId === plan.requestId && result.status !== 'complete' && same(result.context, currentCtx) && isFailedReceiptUndone(owner, plan, result)) {
+      try { Runtime.writeJSON(path + '.undone.json', Object.assign({}, result, { archivedReason: 'native-undo-verified' })); } catch (_) {}
+      logPrep('INFO', 'previous.undoVerified', '检测到中断任务已完成原生撤销，允许重新执行', {
+        requestId: plan.requestId,
+        priorError: text(result.error)
+      });
+      return null;
     }
     if (result.status !== 'complete') {
       prepFail('chapter-prep-prior-result-requires-inspection', 'previous', '上次执行在修改卡片中途中断，请先检查或执行原生撤销', {
@@ -1367,6 +1864,10 @@ var KnowledgeBaseChapterPrep = (function () {
     }
     const liveCheck = isCompletedReceiptLive(owner, plan, result);
     if (!liveCheck.live) {
+      if (liveCheck.reason === 'proof-outcome-changed' && (!isFailedReceiptUndone(owner, plan, result) ||
+          (result.updatedProofNodeIds || []).length || (result.replacedPinkProofNodeIds || []).length)) {
+        prepFail('chapter-prep-proof-outcome-changed', 'previous', '已完成的证明步骤、顺序或正文发生变化，请核对后再导入', liveCheck);
+      }
       try {
         Runtime.writeJSON(path + '.reverted.json', Object.assign({}, result, {
           archivedReason: liveCheck.reason,
@@ -1522,6 +2023,11 @@ var KnowledgeBaseChapterPrep = (function () {
     return Runtime.paths().directory + '/book-reading-library.json';
   }
 
+  function bookReadingPinCount(payload) {
+    if (typeof payload?.packageId !== 'string' || !payload.packageId.trim() || !Array.isArray(payload.pins) || !payload.pins.length) return null;
+    return payload.pins.length;
+  }
+
   function writeBookReadingLibrary(lib) {
     lib.updatedAt = Math.max(Date.now(), (Number(lib.updatedAt) || 0) + 1);
     Runtime.writeJSON(bookLibraryPath(), lib);
@@ -1542,10 +2048,14 @@ var KnowledgeBaseChapterPrep = (function () {
       throw Object.assign(Error('无法读取顺读归档，请核对当前数据库的归档文件。'), { code: 'book-reading-archive-unreadable' });
     }
     const valid = isPlainObject(library) && library.schema === schema && Array.isArray(library.books)
-      && library.books.every(book => isPlainObject(book) && typeof book.bookKey === 'string' && Array.isArray(book.sections)
-        && book.sections.every(section => isPlainObject(section) && typeof section.sectionId === 'string'));
+      && library.books.every(book => isPlainObject(book) && typeof book.bookKey === 'string' && book.bookKey.trim() && Array.isArray(book.sections)
+        && book.sections.every(section => isPlainObject(section) && typeof section.sectionId === 'string' && section.sectionId.trim()));
     if (!valid) {
       throw Object.assign(Error('顺读归档格式异常，请核对当前数据库的归档文件。'), { code: 'book-reading-archive-invalid' });
+    }
+    if (new Set(library.books.map(book => book.bookKey)).size !== library.books.length ||
+        library.books.some(book => new Set(book.sections.map(sec => sec.sectionId)).size !== book.sections.length)) {
+      throw Object.assign(Error('顺读归档中有重复的书目标识或同书章节标识，请核对归档文件。'), { code: 'book-reading-archive-invalid' });
     }
     return library;
   }
@@ -1563,16 +2073,25 @@ var KnowledgeBaseChapterPrep = (function () {
   }
 
   function loadCardSourceLocators() {
+    const path = sourceLocatorsPath();
+    const schema = 'mnkb.card-source-locators.v1';
+    let store;
     try {
-      const p = sourceLocatorsPath();
-      if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.isfileExists === 'function' && MNUtil.isfileExists(p)) {
-        const raw = Runtime.readJSON(p);
-        if (isPlainObject(raw) && raw.schema === 'mnkb.card-source-locators.v1' && isPlainObject(raw.byCardId)) {
-          return raw;
-        }
-      }
-    } catch (_) {}
-    return { schema: 'mnkb.card-source-locators.v1', updatedAt: 0, byCardId: {} };
+      if (!MNUtil.isfileExists(path)) return { schema, updatedAt: 0, byCardId: {} };
+      store = Runtime.readJSON(path);
+    } catch (_) {
+      throw Error('无法读取 PDF 出处归档，请核对当前数据库中的来源记录。');
+    }
+    if (!isPlainObject(store) || store.schema !== schema || !isPlainObject(store.byCardId)
+      || !Object.values(store.byCardId).every(list => Array.isArray(list) && list.every(isPlainObject))) {
+      throw Error('PDF 出处归档格式异常，请核对当前数据库中的来源记录。');
+    }
+    return store;
+  }
+
+  function hasSourceOccurrences(plan) {
+    return plan.sourceOccurrences?.length > 0 || plan.newLeafShells.some(leaf => leaf.sourceLocator)
+      || !!plan.pinPlan?.items?.some(item => item.type === 'card' && item.sourceLocator);
   }
 
   function getCardSourceOccurrences(noteId) {
@@ -1952,14 +2471,126 @@ var KnowledgeBaseChapterPrep = (function () {
       const previousPath = Runtime.paths().directory + '/chapter-prep/' + id;
       receipts.push(Runtime.readJSON(previousPath + '.book-archive.json'), Runtime.readJSON(previousPath + '.json'));
     }
-    const slots = {}, idMap = {}, existing = {};
     const liveReceipts = receipts.filter(receipt => receipt?.slotMap && receipt.context && same(receipt.context, binding));
+    const slotLookup = {};
+    for (const spec of buildSlotSpecs(plan)) {
+      const currentReq = [archiveReceipt, ownReceipt].find(receipt => receipt?.slotMap?.[spec.slotId]);
+      const possibleIds = currentReq ? [currentReq.slotMap[spec.slotId]] : liveReceipts.map(receipt => receipt.slotMap[spec.slotId]).filter(Boolean);
+      const uniqueIds = [...new Set(possibleIds)];
+      let candidateId = uniqueIds.length === 1 ? uniqueIds[0] : '';
+      if (!candidateId) {
+        const pRes = isSlot(spec.parentId) ? null : resolveCardIdentity(owner, spec.parentId, 'bookReadingSlotParent', true);
+        const pId = isSlot(spec.parentId) ? slotLookup[spec.parentId] : (pRes ? pRes.resolvedId : '');
+        const pRaw = pId ? MNUtil.getNoteById(pId, false) : null;
+        if (pRaw) {
+          const targetNorm = normalizeSpaces(text(spec.title));
+          const exactMatches = Array.from(pRaw.childNotes || []).filter(ch => ch && normalizeSpaces(text(ch.noteTitle || ch.title)) === targetNorm);
+          if (exactMatches.length === 1) candidateId = text(exactMatches[0].noteId).trim();
+        }
+      }
+      if (!candidateId) return Object.keys(choices).length ? { newEntries: true } : null;
+      const slotRes = resolveCardIdentity(owner, candidateId, 'bookReadingSlotCheck', true);
+      if (!slotRes) return Object.keys(choices).length ? { newEntries: true } : null;
+      slotLookup[spec.slotId] = slotRes.resolvedId;
+    }
+    if ((plan.scopedCleanups || []).length > 0 || (plan.duplicateMerges || []).length > 0 || (plan.proofTrees || []).length > 0 || (plan.proofUpgrades || []).length > 0) {
+      const resolveLiveRef = r => {
+        if (isSlot(r)) return slotLookup[r] || '';
+        const res = resolveCardIdentity(owner, r, 'bookReadingLiveRef', true);
+        return res ? res.resolvedId : '';
+      };
+      const hasPendingCleanup = (plan.scopedCleanups || []).some(op => {
+        const res = resolveCardIdentity(owner, op.noteId, 'bookReadingCleanupCheck', true);
+        if (!res) return op.op !== 'remove_empty_container' && op.optional !== true;
+        const actualTitle = normalizeSpaces(text(res.wrapped.title || res.wrapped.noteTitle));
+        const actualParentId = text((res.wrapped.parentNote && res.wrapped.parentNote.noteId) || (res.raw && res.raw.parentNote && res.raw.parentNote.noteId));
+        if (op.op === 'rename' || op.op === 'move_and_rename') {
+          if (actualTitle !== normalizeSpaces(text(op.newTitle))) return true;
+          if (op.applyTemplate === true && T && typeof T.hasHtmlCommentSafe === 'function' && !T.hasHtmlCommentSafe(res.wrapped)) return true;
+        }
+        if (op.op === 'move' || op.op === 'move_and_rename') {
+          const desiredParentId = resolveLiveRef(op.targetParentId);
+          if (!desiredParentId || actualParentId !== desiredParentId) return true;
+        }
+        if (op.op === 'remove_empty_container') {
+          if (!actualParentId) return false;
+          if (op.optional === true) {
+            const kids = Array.from((res.raw && res.raw.childNotes) || []).filter(ch => {
+              const cid = ch && text(ch.noteId).trim();
+              if (!cid) return false;
+              const gId = text(ch.groupNoteId).trim();
+              return !(gId && gId !== cid);
+            });
+            if (kids.length > 0 || !hasOnlyStructuralContainerComments(res.raw, res.wrapped)) return false;
+          }
+          return true;
+        }
+        return false;
+      });
+      const hasPendingMerge = (plan.duplicateMerges || []).some(dm => {
+        const tgt = resolveCardIdentity(owner, dm.targetId, 'bookReadingMergeTarget', true);
+        if (!tgt) return true;
+        const src = resolveCardIdentity(owner, dm.sourceId, 'bookReadingMergeSource', true);
+        if (!src) return dm.optional !== true;
+        return src.resolvedId !== tgt.resolvedId;
+      });
+      const hasPendingUpgrade = (plan.proofUpgrades || []).some(upg => {
+        const tid = resolveLiveRef(upg.noteId);
+        const raw = tid ? MNUtil.getNoteById(tid, false) : null;
+        if (!raw) return true;
+        const w = MNNote.new(raw, false);
+        const pState = inspectProofFieldState(w);
+        if (!pState.fieldFound || !pState.canRewrite || pState.hasMedia) return false;
+        const desired = (upg.paragraphs || []).map(p => normalizeSpaces(resolveInlineNoteLinks(String(p || '').trim(), resolveLiveRef)));
+        const actual = pState.snapshotItems.map(item => normalizeSpaces(item.txt));
+        if (same(actual, desired)) return false;
+        return pState.indices.length === upg.expectedCommentCount;
+      });
+      const hasPendingProofTree = (plan.proofTrees || []).some(tree => {
+        const tid = resolveLiveRef(tree.targetRef);
+        const raw = tid ? MNUtil.getNoteById(tid, false) : null;
+        if (!raw) return true;
+        const w = MNNote.new(raw, false);
+        const pState = inspectProofFieldState(w);
+        const ovState = classifyParentProofFieldForOverview(pState, tree, resolveLiveRef);
+        const proofFieldBlocked = pState.hasAnyContent && !['already-matches', 'verified-legacy-overview'].includes(ovState.status);
+        const needsOverviewWrite = !!ovState.desiredOverview && ['empty', 'verified-legacy-overview'].includes(ovState.status);
+        if (tree.allowAdditionalProof !== true && proofFieldBlocked) return false;
+        if (needsOverviewWrite) return true;
+        if (tree.replaceExistingPinkSteps === true) {
+          const pureRoots = collectDirectPurePinkChildren(w);
+          const legacyFingerprintSet = Array.isArray(tree.legacyStepFingerprints) && tree.legacyStepFingerprints.length > 0
+            ? new Set(tree.legacyStepFingerprints)
+            : null;
+          const { verifiedRoots } = collectVerifiedPinkProofSubtrees(w, { legacyFingerprintSet });
+          const mode = tree.mode === undefined ? 'full' : tree.mode;
+          const isExact = (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+            && pureRoots.length > 0
+            && pinkRootsAlreadySatisfyPlan(pureRoots, tree.steps, resolveLiveRef, verifiedRoots);
+          if (isExact) return false;
+          if (tree.pinkSyncMode === 'in-place') {
+            const canInPlace = (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+              && verifiedRoots.length > 0
+              && arePinkTreesIsomorphic(verifiedRoots, tree.steps);
+            return canInPlace;
+          }
+          return true;
+        }
+        return !hasExistingPinkProofSubtree(w, tree, resolveLiveRef);
+      });
+      if (hasPendingCleanup || hasPendingMerge || hasPendingUpgrade || hasPendingProofTree) {
+        return Object.keys(choices).length ? { newEntries: true } : null;
+      }
+    }
+    const slots = {}, idMap = {}, existing = {};
     for (const item of plan.pinPlan.items) {
       if (item.type !== 'card') continue;
       const ref = item.cardRef;
       if (Object.prototype.hasOwnProperty.call(idMap, ref) || Object.prototype.hasOwnProperty.call(slots, ref)) continue;
       const currentRequest = [archiveReceipt, ownReceipt].find(receipt => receipt?.slotMap?.[ref]);
-      const possibleIds = currentRequest ? [currentRequest.slotMap[ref]] : liveReceipts.map(receipt => receipt.slotMap[ref]).filter(Boolean);
+      const possibleIds = currentRequest
+        ? [currentRequest.slotMap[ref]]
+        : (slotLookup[ref] ? [slotLookup[ref]] : liveReceipts.map(receipt => receipt.slotMap[ref]).filter(Boolean));
       const candidates = isSlot(ref) ? [...new Set(possibleIds)] : [ref];
       need(candidates.length === 1, '更新顺读库需要引用已有卡片。请为未能定位的条目提供现有卡片编号。');
       const resolution = resolveCardIdentity(owner, candidates[0], 'bookReadingUpdate');
@@ -1974,7 +2605,7 @@ var KnowledgeBaseChapterPrep = (function () {
       changes: describeBookSectionChanges(row.previous?.pinExportPayload, row.pinExportPayload),
       hidden: Boolean(prepared.book?.removedAt || row.previous?.removedAt)
     }));
-    return { archiveOnly: true, binding, planHash, choices, archiveRevision, payload, slots, updates };
+    return { archiveOnly: true, binding, planHash, choices, archiveRevision, payload, slots: Object.assign({}, slotLookup, slots), updates };
   }
 
   function applyBookReadingImport(owner, plan, prepared) {
@@ -2000,7 +2631,7 @@ var KnowledgeBaseChapterPrep = (function () {
     return { status: 'complete', archiveOnly: true, replayed: Boolean(prepared.replayed) };
   }
 
-  function collectAndSaveSourceOccurrences(plan, slotMap, idMap) {
+  function collectAndSaveSourceOccurrences(plan, slotMap, idMap, replay = false) {
     const meta = isPlainObject(plan && plan.meta) ? plan.meta : {};
     const rawEntries = [];
     for (const leaf of plan.newLeafShells || []) {
@@ -2061,6 +2692,8 @@ var KnowledgeBaseChapterPrep = (function () {
         (old.bookId || old.bookTitle || '') === (normalized.bookId || normalized.bookTitle || '') &&
         (old.section || '') === (normalized.section || '') && (old.itemRef || '') === (normalized.itemRef || '') &&
         (old.pdfPage || 0) === (normalized.pdfPage || 0) && (old.printedPage || 0) === (normalized.printedPage || 0));
+      // Redelivery can fill a remapped card, but must not revive an obsolete edition.
+      if (replay && matches.length) continue;
       const documentId = value => String(value || '').toLowerCase();
       const newId = documentId(normalized.docMd5);
       let same = matches.find(old => documentId(old.docMd5) === newId);
@@ -2081,7 +2714,7 @@ var KnowledgeBaseChapterPrep = (function () {
       savedCount += 1;
     }
     if (savedCount > 0) {
-      store.updatedAt = now;
+      store.updatedAt = Math.max(now, (Number(store.updatedAt) || 0) + 1);
       Runtime.writeJSON(sourceLocatorsPath(), store);
     }
     return savedCount;
@@ -2095,32 +2728,36 @@ var KnowledgeBaseChapterPrep = (function () {
     const sec = (book.sections || []).find(s => s && s.sectionId === sectionId);
     need(sec && isPlainObject(sec.pinExportPayload), 'chapter-prep-section-not-found:' + String(sectionId));
     need(!book.removedAt && !sec.removedAt, '请先恢复顺读条目。');
+    const pinCount = bookReadingPinCount(sec.pinExportPayload);
+    need(pinCount !== null, '章节清单不完整，请重新归档后再导入。');
     const syntheticPlan = {
       requestId: sec.requestId || 'book-push',
       pinPlan: {
-        packageId: sec.pinExportPayload.packageId || sec.sectionId
+        packageId: sec.pinExportPayload.packageId
       }
     };
     const delivery = deliverToPinner(syntheticPlan, sec.pinExportPayload, owner, record, { book, sec, lib });
-    return { ok: !!(delivery && delivery.copied && delivery.broadcasted), sectionTitle: sec.title, pinCount: sec.pinCount, delivery };
+    return { ok: !!(delivery && delivery.copied && delivery.broadcasted), sectionTitle: sec.title, pinCount, delivery };
   }
 
   function deliverToPinner(plan, pinExportPayload, owner, record, archive) {
     const jsonText = JSON.stringify(pinExportPayload, null, 2);
     let copied = false, broadcasted = false, copyError = '', broadcastError = '';
-    const delivery = { copied: false, broadcasted: false, status: 'not-sent' };
     const token = (archive ? 'book-pin-' : 'chapter-pin-') + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    const delivery = { requestId: token, copied: false, broadcasted: false, status: 'not-sent' };
     if (archive) {
-      delivery.requestId = token;
       delivery.sentAt = Date.now();
       archive.sec.delivery = delivery;
       writeBookReadingLibrary(archive.lib);
     }
+    let pending;
     if (owner && record) {
       if (!(owner._mnkbPinnerDeliveries instanceof Map)) owner._mnkbPinnerDeliveries = new Map();
       while (owner._mnkbPinnerDeliveries.size >= 8) owner._mnkbPinnerDeliveries.delete(owner._mnkbPinnerDeliveries.keys().next().value);
       record.pinnerDelivery = delivery;
-      owner._mnkbPinnerDeliveries.set(token, { record, databaseFolder: MNUtil.dbFolder, packageId: plan.pinPlan.packageId, path: basePath(plan) + '.json' });
+      pending = { delivery, sending: true, databaseFolder: MNUtil.dbFolder, packageId: plan.pinPlan.packageId,
+        pinCount: pinExportPayload.pins.length, path: basePath(record) + '.json' };
+      owner._mnkbPinnerDeliveries.set(token, pending);
     }
     try {
       if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.copy === 'function') {
@@ -2143,6 +2780,8 @@ var KnowledgeBaseChapterPrep = (function () {
       }
     } catch (err) {
       broadcastError = text(err && err.message || err);
+    } finally {
+      if (pending) pending.sending = false;
     }
     logPrep(copied && broadcasted ? 'INFO' : 'WARN', 'deliverToPinner', '已生成并推送 MNPinner 阅读流', {
       requestId: plan.requestId,
@@ -2185,12 +2824,13 @@ var KnowledgeBaseChapterPrep = (function () {
       pinCount: hasPinPlan ? plan.pinPlan.items.length : 0
     });
     const old = previous(owner, plan);
+    if ((!old || hasPinPlan) && hasSourceOccurrences(plan)) loadCardSourceLocators();
     if (old) {
       logPrep('INFO', 'preview.replayed', '命中已完成回执，进入幂等重放预览', {
         requestId: plan.requestId,
         studySetId: binding.studySetId
       });
-      return { replayed: true, receipt: clone(old) };
+      return { replayed: true, context: binding, epoch: epoch(owner), receipt: clone(old) };
     }
     if (busy || owner._searchMutationInFlight) {
       prepFail('chapter-prep-busy', 'preview', '当前有其他整理或索引写入任务正在执行', {
@@ -2290,15 +2930,95 @@ var KnowledgeBaseChapterPrep = (function () {
       if (!isSlot(occ.targetRef)) resolveExisting(occ.targetRef, 'sourceOccurrence:' + occ.targetRef, true);
     }
     const resolvedProofTreeTargets = new Map();
+    const proofTreeFieldsBefore = Object.create(null);
+    const pinkReplacementBefore = Object.create(null);
+    let pinkInPlaceTreeCount = 0;
+    let pinkInPlaceNodeCount = 0;
+    let pinkVerifiedReplaceTreeCount = 0;
+    let pinkVerifiedReplaceDeleteCount = 0;
+    let pinkProtectedSkippedCount = 0;
+    let parentOverviewWriteCount = 0;
+    let parentOverviewUpdateCount = 0;
+    let parentOverviewSkippedCount = 0;
     for (const tree of proofTrees) {
       if (!isSlot(tree.targetRef)) {
-        resolvedProofTreeTargets.set(tree.targetRef, resolveExisting(tree.targetRef, 'proofTree.target:' + tree.targetRef, true));
+        const resolvedTarget = resolveExisting(tree.targetRef, 'proofTree.target:' + tree.targetRef, true);
+        resolvedProofTreeTargets.set(tree.targetRef, resolvedTarget);
+        const targetWrapped = resolvedTarget.resolution.wrapped;
+        const pState = inspectProofFieldState(targetWrapped);
+        proofTreeFieldsBefore[resolvedTarget.card.id] = pState.snapshotItems;
+        const ovState = classifyParentProofFieldForOverview(pState, tree, id => id);
+        const proofFieldBlocked = pState.hasAnyContent && !['already-matches', 'verified-legacy-overview'].includes(ovState.status);
+        const skipByNonEmpty = tree.allowAdditionalProof !== true && proofFieldBlocked;
+        if (ovState.desiredOverview) {
+          if (ovState.status === 'empty') parentOverviewWriteCount += 1;
+          else if (ovState.status === 'verified-legacy-overview') parentOverviewUpdateCount += 1;
+          else if (ovState.status === 'protected-non-empty' || ovState.status === 'missing-field') parentOverviewSkippedCount += 1;
+        }
+        if (tree.replaceExistingPinkSteps === true) {
+          const {
+            verifiedRoots,
+            verifiedDeleteIds,
+            protectedChildIds,
+            unverifiedProtectedIds
+          } = collectVerifiedPinkProofSubtrees(targetWrapped, pinkReplacementOptions(tree));
+          pinkReplacementBefore[tree.targetRef] = pinkReplacementSnapshot(verifiedRoots);
+          const mode = tree.mode === undefined ? 'full' : tree.mode;
+          const pureRoots = collectDirectPurePinkChildren(targetWrapped);
+          const isExactMatch = !skipByNonEmpty
+            && (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+            && pureRoots.length > 0
+            && pinkRootsAlreadySatisfyPlan(pureRoots, tree.steps, id => id, verifiedRoots);
+          if (!skipByNonEmpty && !isExactMatch) {
+            const syncMode = tree.pinkSyncMode || 'auto';
+            const canInPlace = (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+              && verifiedRoots.length > 0
+              && arePinkTreesIsomorphic(verifiedRoots, tree.steps);
+            const protectedPinkOnlyCount = unverifiedProtectedIds.length + protectedChildIds.filter(cid => {
+              const rawCh = MNUtil.getNoteById(cid, false);
+              if (!rawCh) return false;
+              const chColor = Number(rawCh.colorIndex !== undefined ? rawCh.colorIndex : (rawCh.note && rawCh.note.colorIndex));
+              return chColor === PROOF_STEP_COLOR_INDEX;
+            }).length;
+            pinkProtectedSkippedCount += protectedPinkOnlyCount;
+            if (syncMode === 'in-place') {
+              if (canInPlace) {
+                pinkInPlaceTreeCount += 1;
+                pinkInPlaceNodeCount += countProofStepNodes(tree.steps);
+              }
+            } else if (syncMode === 'auto' && canInPlace) {
+              pinkInPlaceTreeCount += 1;
+              pinkInPlaceNodeCount += countProofStepNodes(tree.steps);
+            } else if (verifiedDeleteIds.length > 0) {
+              pinkVerifiedReplaceTreeCount += 1;
+              pinkVerifiedReplaceDeleteCount += verifiedDeleteIds.length;
+            }
+          }
+          for (const oldPinkId of verifiedDeleteIds) {
+            const pinkRes = resolveExisting(oldPinkId, 'proofTree.replacePink:' + tree.targetRef, false);
+            if (pinkRes.card.sameStudySetReference || !pinkRes.card.canMove) {
+              prepFail('chapter-prep-protected-card:' + pinkRes.card.id, 'preview', '待替换的粉色证明步骤子卡受保护，不允许移除', {
+                targetRef: tree.targetRef,
+                pinkNodeId: pinkRes.card.id
+              });
+            }
+          }
+        }
       }
       for (const rRef of tree.requiredRefs || []) {
         if (!isSlot(rRef)) resolveExisting(rRef, 'proofTree.required:' + tree.targetRef, true);
       }
       for (const lRef of collectStepInlineRefs(tree.steps)) {
-        if (!isSlot(lRef)) resolveExisting(lRef, 'proofTree.link:' + tree.targetRef, true);
+        if (!isSlot(lRef)) {
+          const linked = resolveExisting(lRef, 'proofTree.link:' + tree.targetRef, true);
+          const target = resolvedProofTreeTargets.get(tree.targetRef);
+          need(!target || linked.card.id !== target.card.id, 'chapter-prep-self-proof-link:' + lRef);
+        }
+      }
+      if (typeof tree.parentOverviewParagraph === 'string' && tree.parentOverviewParagraph.trim()) {
+        for (const lRef of extractInlineNoteRefs(tree.parentOverviewParagraph)) {
+          if (!isSlot(lRef)) resolveExisting(lRef, 'proofTree.parentOverviewLink:' + tree.targetRef, true);
+        }
       }
     }
     const proofUpgradeBefore = Object.create(null);
@@ -2330,9 +3050,20 @@ var KnowledgeBaseChapterPrep = (function () {
     const resolvedDuplicateMerges = duplicateMerges.map((dm) => {
       const targetResolved = resolveExisting(dm.targetId, 'duplicateMerge.target:' + dm.sourceId, true);
       const sourceResolved = resolveExisting(dm.sourceId, 'duplicateMerge.source:' + dm.sourceId, true, dm.optional === true);
-      for (const cid of dm.incomingCallerIds || []) {
-        resolveExisting(cid, 'duplicateMerge.caller:' + dm.sourceId, false, true);
+      const anchoredCallers = new Set((dm.restoreCallerLinksAfter || []).map(a => a.callerId));
+      const repairing = !sourceResolved || sourceResolved.card.id === targetResolved.card.id;
+      const callerMap = new Map();
+      for (const cid of mergeCallerIds(dm)) {
+        const caller = resolveExisting(cid, 'duplicateMerge.caller:' + dm.sourceId, false, !anchoredCallers.has(cid));
+        if (caller) callerMap.set(cid, caller.card.id);
+        if (!caller || !repairing || !anchoredCallers.has(cid)) continue;
+        const comments = Array.from(caller.resolution.wrapped.comments || caller.resolution.raw.comments || []);
+        for (const anchor of dm.restoreCallerLinksAfter.filter(a => a.callerId === cid)) {
+          need(comments.some(cm => commentLinksTo(cm, anchor.afterNoteId)), 'chapter-prep-restore-caller-anchor-not-found:' + cid + ':' + anchor.afterNoteId);
+        }
       }
+      dm = { ...dm, incomingCallerIds: [...new Set(callerMap.values())],
+        restoreCallerLinksAfter: (dm.restoreCallerLinksAfter || []).map(a => ({ ...a, callerId: callerMap.get(a.callerId) })) };
       if (!sourceResolved) {
         missingOptionalIds.push(dm.sourceId);
         return { dm, sourceCard: null, sourceResolution: null, targetCard: targetResolved.card, targetResolution: targetResolved.resolution, missingOptional: true };
@@ -2881,6 +3612,14 @@ var KnowledgeBaseChapterPrep = (function () {
       newClassificationCount: plan.newClassifications.length,
       newLeafShellCount: plan.newLeafShells.length,
       proofTreeCount: proofTrees.length,
+      pinkInPlaceTreeCount,
+      pinkInPlaceNodeCount,
+      pinkVerifiedReplaceTreeCount,
+      pinkVerifiedReplaceDeleteCount,
+      pinkProtectedSkippedCount,
+      parentOverviewWriteCount,
+      parentOverviewUpdateCount,
+      parentOverviewSkippedCount,
       proofUpgradeCount: proofUpgrades.length,
       pinCount: hasPinPlan ? plan.pinPlan.items.length : 0,
       folderDisplayName: planLabel
@@ -2896,6 +3635,8 @@ var KnowledgeBaseChapterPrep = (function () {
       ...(Object.keys(reuseMatches).length ? { reuseMatches } : {}),
       ghostParentBefore,
       ...(missingOptionalIds.length > 0 ? { missingOptionalIds } : {}),
+      ...(Object.keys(proofTreeFieldsBefore).length > 0 ? { proofTreeFieldsBefore } : {}),
+      ...(Object.keys(pinkReplacementBefore).length > 0 ? { pinkReplacementBefore } : {}),
       ...(Object.keys(proofUpgradeBefore).length > 0 ? { proofUpgradeBefore } : {}),
       effectiveCleanups,
       ...(effectiveDuplicateMerges.length > 0 ? { effectiveDuplicateMerges } : {}),
@@ -2925,10 +3666,22 @@ var KnowledgeBaseChapterPrep = (function () {
     }
     const s = prepared.stats;
     const groupNoteSuffix = s.groupResolvedCount > 0 ? `（含 ${s.groupResolvedCount} 处摘录 Note ID 自动归一至宿主卡片 Group ID）` : '';
+    const pinkReconcileLine = (
+      (s.pinkInPlaceTreeCount || 0) + (s.pinkVerifiedReplaceTreeCount || 0) + (s.pinkProtectedSkippedCount || 0) > 0
+    )
+      ? [`粉色证明调和：原地更新 ${s.pinkInPlaceTreeCount || 0} 棵（${s.pinkInPlaceNodeCount || 0} 张卡，保留 ID）、安全替旧 ${s.pinkVerifiedReplaceTreeCount || 0} 棵（删 ${s.pinkVerifiedReplaceDeleteCount || 0} 张血统命中旧粉卡）、自动保护跳过 ${s.pinkProtectedSkippedCount || 0} 张（未命中指纹/含手写摘录/已入复习）`]
+      : [];
+    const parentOverviewLine = (
+      (s.parentOverviewWriteCount || 0) + (s.parentOverviewUpdateCount || 0) > 0
+    )
+      ? [`母命题证明总纲：新写 ${s.parentOverviewWriteCount || 0} 张、血统原地更新 ${s.parentOverviewUpdateCount || 0} 张${s.parentOverviewSkippedCount ? `（保护跳过 ${s.parentOverviewSkippedCount} 张）` : ''}`]
+      : [];
     const proofExtra = [
       ...(s.duplicateMergeCount > 0 ? [`重复知识点归并（B → A）：${s.duplicateMergeCount} 组（自动映射字段并迁移入向引用与 Pin）`] : []),
       ...(s.roleConversionCount > 0 ? [`跨角色原地转换：${s.roleConversionCount} 张（同步更新颜色与首字段）`] : []),
       ...(s.proofTreeCount > 0 ? [`证明步骤子卡片树：${s.proofTreeCount} 棵（粉色 colorIndex=3，保留未合并状态供消化审校）`] : []),
+      ...pinkReconcileLine,
+      ...parentOverviewLine,
       ...(s.proofUpgradeCount > 0 ? [`既有割裂证明行内整合：${s.proofUpgradeCount} 处（含媒体零损守卫）`] : [])
     ];
     if (!s.hasPinPlan) {
@@ -3133,13 +3886,18 @@ var KnowledgeBaseChapterPrep = (function () {
   async function apply(owner, input, prepared, applyOptions) {
     const plan = validate(input);
     if (prepared?.archiveOnly) return applyBookReadingImport(owner, plan, prepared);
-    const old = previous(owner, plan);
+    let old = previous(owner, plan);
     const hasPinPlan = !!(plan.pinPlan && Array.isArray(plan.pinPlan.items));
+    if ((!old || hasPinPlan) && hasSourceOccurrences(plan)) loadCardSourceLocators();
     if (hasPinPlan) loadBookReadingLibrary();
     const requestedDelivery = (applyOptions && text(applyOptions.deliveryMode).trim())
       || (isPlainObject(plan.meta) && text(plan.meta.pinnerDelivery).trim())
       || 'immediate';
     if (old) {
+      if (prepared?.context) {
+        context(owner, prepared.context);
+        need(prepared.epoch === epoch(owner), 'chapter-prep-scene-changed');
+      }
       if (!hasPinPlan) {
         logPrep('INFO', 'apply.replayed', '命中已完成局部整理回执，跳过重复执行', { requestId: plan.requestId });
         return { ...clone(old), replayed: true };
@@ -3148,7 +3906,9 @@ var KnowledgeBaseChapterPrep = (function () {
         requestId: plan.requestId,
         deliveryMode: requestedDelivery
       });
+      const replayEpoch = epoch(owner);
       let replayPayload = old.pinExportPayload;
+      let locatorTargets;
       if (isPlainObject(old.slotMap)) {
         try {
           const liveSlotMap = Object.create(null);
@@ -3166,22 +3926,29 @@ var KnowledgeBaseChapterPrep = (function () {
           }
           replayPayload = buildPinExportPayload(plan, liveSlotMap, liveExisting, liveIdMap);
           Runtime.writeJSON(basePath(plan) + '.pinner.json', replayPayload);
-          collectAndSaveSourceOccurrences(plan, liveSlotMap, liveIdMap);
+          locatorTargets = { liveSlotMap, liveIdMap };
         } catch (_) {}
       }
+      if (locatorTargets) collectAndSaveSourceOccurrences(plan, locatorTargets.liveSlotMap, locatorTargets.liveIdMap, true);
       const archivedSections = replayPayload ? upsertBookReadingLibrary(plan, replayPayload, true, prepared?.bookReadingChoices) : [];
       let pinnerDelivery = old.pinnerDelivery || null;
+      if (replayPayload && requestedDelivery !== 'archive-only') {
+        await MNUtil.delay(0.12);
+        context(owner, old.context);
+        need(epoch(owner) === replayEpoch, 'chapter-prep-scene-changed');
+        old = previous(owner, plan);
+        need(old, 'chapter-prep-receipt-conflict');
+        pinnerDelivery = old.pinnerDelivery || null;
+      }
       if (replayPayload && requestedDelivery === 'archive-only') {
         pinnerDelivery = { copied: false, broadcasted: false, status: 'archived', sectionCount: archivedSections.length };
         old.pinnerDelivery = pinnerDelivery;
         Runtime.writeJSON(basePath(plan) + '.json', old);
       } else if (replayPayload && requestedDelivery === 'push-first-section') {
-        await MNUtil.delay(0.12);
         const firstSec = archivedSections[0];
         if (firstSec) pinnerDelivery = pushArchivedSectionToPinner(owner, firstSec.bookKey, firstSec.sectionId, old).delivery;
         Runtime.writeJSON(basePath(plan) + '.json', old);
       } else if (replayPayload) {
-        await MNUtil.delay(0.12);
         // A completed request keeps its acknowledged destination on replay.
         // Otherwise reopening Pinner or navigating between retries can duplicate
         // the same package in another folder. New requests still use current.
@@ -3221,6 +3988,21 @@ var KnowledgeBaseChapterPrep = (function () {
         requestId: plan.requestId,
         changedIds
       });
+    }
+    for (const [id, expected] of Object.entries(Object.assign({}, prepared.proofTreeFieldsBefore, prepared.proofUpgradeBefore))) {
+      const current = resolveCardIdentity(owner, id, 'verifyProofUpgradePreview');
+      need(same(inspectProofFieldState(current.wrapped).snapshotItems, expected),
+        'chapter-prep-proof-changed-after-preview:' + id);
+    }
+    function verifyPinkReplacement(tree, roots) {
+      const expected = isSlot(tree.targetRef) ? [] : prepared.pinkReplacementBefore?.[tree.targetRef];
+      need(Array.isArray(expected) && same(pinkReplacementSnapshot(roots), expected),
+        'chapter-prep-pink-changed-after-preview:' + tree.targetRef);
+    }
+    for (const tree of plan.proofTrees || []) {
+      if (tree.replaceExistingPinkSteps !== true || isSlot(tree.targetRef)) continue;
+      const live = resolveCardIdentity(owner, tree.targetRef, 'verifyPinkReplacementPreview');
+      verifyPinkReplacement(tree, collectVerifiedPinkProofSubtrees(live.wrapped, pinkReplacementOptions(tree)).verifiedRoots);
     }
     if (isPlainObject(prepared.idMap)) {
       for (const [reqId, expectedCardId] of Object.entries(prepared.idMap)) {
@@ -3291,7 +4073,13 @@ var KnowledgeBaseChapterPrep = (function () {
       const pendingMergeVerifications = [];
       const movedFormalIds = [];
       const createdProofNodeIds = [];
+      const updatedProofNodeIds = [];
+      const replacedPinkProofNodeIds = [];
+      const protectedPinkProofNodeIds = [];
       const skippedProofTreeIds = [];
+      const parentOverviewWrittenIds = [];
+      const parentOverviewUpdatedIds = [];
+      const parentOverviewSkippedIds = [];
       const upgradedProofIds = [];
       const skippedProofUpgradeIds = [];
       let ran = false, finished = false, failure = null;
@@ -3376,6 +4164,7 @@ var KnowledgeBaseChapterPrep = (function () {
             // A failed chunk can already contain native writes. Keep their IDs for Undo verification.
             record.createdIds = createdIds.slice();
             record.createdProofNodeIds = createdProofNodeIds.slice();
+            record.replacedPinkProofNodeIds = replacedPinkProofNodeIds.slice();
             record.slotMap = Object.assign({}, slotMap);
             chunkFailure = error;
           }
@@ -3659,12 +4448,9 @@ var KnowledgeBaseChapterPrep = (function () {
                       callerMutated = true;
                     }
                   }
-                  const checkHasTarget = () => Array.from(callerWrapped.comments || callerRaw.comments || []).some(cm => {
-                    const t = text(cm && (cm.text || cm.q_htext || ''));
-                    const nid = text(cm && (cm.noteid || cm.noteId || ''));
-                    return t.toUpperCase().includes(dm.targetCardId.toUpperCase()) || nid.toUpperCase() === dm.targetCardId.toUpperCase();
-                  });
-                  if (!checkHasTarget()) {
+                  const anchors = (dm.restoreCallerLinksAfter || []).filter(a => a.callerId === callerId);
+                  const checkHasTarget = () => Array.from(callerWrapped.comments || callerRaw.comments || []).some(cm => commentLinksTo(cm, dm.targetCardId));
+                  if (!anchors.length && !checkHasTarget()) {
                     if (T && typeof T.hasHtmlCommentSafe === 'function' && T.hasHtmlCommentSafe(callerWrapped) && typeof T.upsertNoteNativeLinkInField === 'function') {
                       const role = T.getNoteType(callerWrapped, true, false);
                       const defField = (role && typeof T.getDefaultFieldForType === 'function' && T.getDefaultFieldForType(role)) || '证明';
@@ -3679,42 +4465,35 @@ var KnowledgeBaseChapterPrep = (function () {
                     }
                     callerMutated = true;
                   }
-                  for (const anchor of dm.restoreCallerLinksAfter || []) {
-                    if (anchor.callerId !== callerId) continue;
+                  for (const anchor of anchors) {
                     const curComments = Array.from(callerWrapped.comments || callerRaw.comments || []);
-                    const anchorIdx = curComments.findIndex(cm => {
-                      const t = text(cm && cm.text);
-                      const nid = text(cm && (cm.noteid || cm.noteId));
-                      return t.toUpperCase().includes(anchor.afterNoteId.toUpperCase()) || nid.toUpperCase() === anchor.afterNoteId.toUpperCase();
-                    });
-                    if (anchorIdx >= 0) {
-                      let nextBoundary = curComments.length;
-                      for (let bi = anchorIdx + 1; bi < curComments.length; bi++) {
-                        const bt = text(curComments[bi] && curComments[bi].text);
-                        const bType = text(curComments[bi] && curComments[bi].type);
-                        if (bType === 'HtmlNote' || bType === 'HtmlComment' || bt.includes('🚩')) {
-                          nextBoundary = bi;
-                          break;
-                        }
+                    const anchorIdx = curComments.findIndex(cm => commentLinksTo(cm, anchor.afterNoteId));
+                    need(anchorIdx >= 0, 'chapter-prep-restore-caller-anchor-not-found:' + callerId + ':' + anchor.afterNoteId);
+
+                    let nextBoundary = curComments.length;
+                    for (let bi = anchorIdx + 1; bi < curComments.length; bi++) {
+                      const bt = text(curComments[bi] && curComments[bi].text);
+                      const bType = text(curComments[bi] && curComments[bi].type);
+                      if (bType === 'HtmlNote' || bType === 'HtmlComment' || bt.includes('🚩')) {
+                        nextBoundary = bi;
+                        break;
                       }
-                      const alreadyInStep = curComments.slice(anchorIdx + 1, nextBoundary).some(cm => {
-                        const t = text(cm && cm.text);
-                        const nid = text(cm && (cm.noteid || cm.noteId));
-                        return t.toUpperCase().includes(dm.targetCardId.toUpperCase()) || nid.toUpperCase() === dm.targetCardId.toUpperCase();
-                      });
-                      if (!alreadyInStep) {
-                        if (typeof callerWrapped.appendNoteLink === 'function' && typeof callerWrapped.moveComment === 'function') {
-                          const prevLen = curComments.length;
-                          callerWrapped.appendNoteLink(targetWrapped, 'To');
-                          const nowLen = Array.from(callerWrapped.comments || callerRaw.comments || []).length;
-                          if (nowLen === prevLen + 1) {
-                            callerWrapped.moveComment(nowLen - 1, anchorIdx + 1, false);
-                          }
-                        } else if (Array.isArray(callerWrapped.comments)) {
-                          callerWrapped.comments.splice(anchorIdx + 1, 0, { type: 'TextNote', text: targetUrl });
+                    }
+                    const alreadyInStep = curComments.slice(anchorIdx + 1, nextBoundary).some(cm => commentLinksTo(cm, dm.targetCardId));
+                    if (!alreadyInStep) {
+                      if (typeof callerWrapped.appendNoteLink === 'function' && typeof callerWrapped.moveComment === 'function') {
+                        const prevLen = curComments.length;
+                        callerWrapped.appendNoteLink(targetWrapped, 'To');
+                        const nowLen = Array.from(callerWrapped.comments || callerRaw.comments || []).length;
+                        if (nowLen === prevLen + 1) {
+                          callerWrapped.moveComment(nowLen - 1, anchorIdx + 1, false);
                         }
-                        callerMutated = true;
+                      } else if (Array.isArray(callerWrapped.comments)) {
+                        callerWrapped.comments.splice(anchorIdx + 1, 0, { type: 'TextNote', text: targetUrl });
                       }
+                      const applied = Array.from(callerWrapped.comments || callerRaw.comments || []);
+                      need(commentLinksTo(applied[anchorIdx + 1], dm.targetCardId), 'chapter-prep-restore-caller-link-readback-failed:' + callerId);
+                      callerMutated = true;
                     }
                   }
                   if (callerMutated && T && typeof T.ensureProofLinkedNotesApplicationLinks === 'function') {
@@ -3893,7 +4672,7 @@ var KnowledgeBaseChapterPrep = (function () {
             const cardId = resolveRef(upg.noteId);
             const targetWrapped = getWrapped(cardId);
             const pState = inspectProofFieldState(targetWrapped);
-            if (!pState.fieldFound || pState.hasMedia || pState.indices.length !== upg.expectedCommentCount) {
+            if (!pState.fieldFound || !pState.canRewrite || pState.hasMedia || pState.indices.length !== upg.expectedCommentCount) {
               skippedProofUpgradeIds.push(cardId);
               logPrep('WARN', 'apply.proofUpgradeSkip', '目标卡片证明字段评论条数不匹配或含媒体评论，安全跳过原地整合', {
                 requestId: plan.requestId,
@@ -3905,27 +4684,10 @@ var KnowledgeBaseChapterPrep = (function () {
               });
               continue;
             }
+            need(prepared.proofUpgradeBefore && same(prepared.proofUpgradeBefore[cardId], pState.snapshotItems),
+              'chapter-prep-proof-changed-after-preview:' + cardId);
             const resolvedParas = upg.paragraphs.map(p => resolveInlineNoteLinks(p.trim(), resolveRef));
-            const sortedDesc = [...pState.indices].sort((a, b) => b - a);
-            if (typeof targetWrapped.removeCommentsByIndexArr === 'function') {
-              targetWrapped.removeCommentsByIndexArr(sortedDesc);
-            } else if (typeof targetWrapped.removeCommentByIndex === 'function') {
-              for (const idx of sortedDesc) targetWrapped.removeCommentByIndex(idx);
-            } else if (targetWrapped.note && typeof targetWrapped.note.removeCommentByIndex === 'function') {
-              for (const idx of sortedDesc) targetWrapped.note.removeCommentByIndex(idx);
-            } else if (Array.isArray(targetWrapped.comments)) {
-              for (const idx of sortedDesc) targetWrapped.comments.splice(idx, 1);
-            }
-            for (const para of resolvedParas) {
-              const beforeComments = (T && typeof T.getSafeComments === 'function')
-                ? T.getSafeComments(targetWrapped, false)
-                : (Array.isArray(targetWrapped.comments) ? targetWrapped.comments : []);
-              const appendedIndex = beforeComments.length;
-              appendMarkdownToNote(targetWrapped, para);
-              if (T && typeof T.moveCommentsArrToField === 'function') {
-                T.moveCommentsArrToField(targetWrapped, [appendedIndex], pState.fieldName, true, pState.role);
-              }
-            }
+            replaceProofParagraphs(targetWrapped, pState, resolvedParas);
             if (T && typeof T.ensureProofLinkedNotesApplicationLinks === 'function') {
               T.ensureProofLinkedNotesApplicationLinks(targetWrapped);
             }
@@ -3937,9 +4699,10 @@ var KnowledgeBaseChapterPrep = (function () {
       // 6. Attach unmerged pink (colorIndex = 3) proof child card trees (with real-time non-empty proof guard & pink-subtree idempotency guard)
       function createProofStepSubtree(parentWrapped, steps) {
         for (const step of steps) {
-          const stepTitle = typeof step.title === 'string' ? step.title.trim() : '';
+          const stepTitle = resolvedStepTitle(step, resolveRef);
           const rawStep = createUnanchoredNote(stepTitle, createContext);
           const stepId = checkId(String(rawStep && rawStep.noteId || '').trim());
+          createdProofNodeIds.push(stepId);
           const stepWrapped = getWrapped(stepId);
           stepWrapped.note.colorIndex = PROOF_STEP_COLOR_INDEX;
           if (stepWrapped !== stepWrapped.note) {
@@ -3950,54 +4713,96 @@ var KnowledgeBaseChapterPrep = (function () {
           for (const para of step.paragraphs || []) {
             appendMarkdownToNote(stepWrapped, resolveInlineNoteLinks(para.trim(), resolveRef));
           }
-          createdProofNodeIds.push(stepId);
           if (Array.isArray(step.children) && step.children.length > 0) {
             createProofStepSubtree(stepWrapped, step.children);
           }
         }
       }
 
-      function hasExistingPinkProofSubtree(targetWrapped, tree) {
-        const firstStep = Array.isArray(tree.steps) && tree.steps.length > 0 ? tree.steps[0] : null;
-        if (!firstStep) return false;
-        const firstTitle = normalizeSpaces(typeof firstStep.title === 'string' ? firstStep.title.trim() : '');
-        const firstRawPara = Array.isArray(firstStep.paragraphs) && firstStep.paragraphs.length > 0
-          ? String(firstStep.paragraphs[0] || '').trim()
-          : '';
-        const resolvedFirstPara = firstRawPara ? normalizeSpaces(resolveInlineNoteLinks(firstRawPara, resolveRef)) : '';
-        const children = Array.from((targetWrapped && (targetWrapped.childNotes || (targetWrapped.note && targetWrapped.note.childNotes))) || []);
-        for (const rawCh of children) {
-          if (!rawCh) continue;
-          const chColor = Number(rawCh.colorIndex !== undefined ? rawCh.colorIndex : (rawCh.note && rawCh.note.colorIndex));
-          if (chColor !== PROOF_STEP_COLOR_INDEX) continue;
-          if (text(rawCh.excerptText).trim() !== '') continue;
-          if (T && typeof T.isClassificationNote === 'function' && T.isClassificationNote(rawCh)) continue;
-          if (T && typeof T.isKnowledgeNote === 'function' && T.isKnowledgeNote(rawCh)) continue;
-          const chTitle = normalizeSpaces(text(rawCh.noteTitle || rawCh.title));
-          if (firstTitle.length > 0) {
-            if (chTitle === firstTitle) return true;
-          } else if (chTitle === '' && resolvedFirstPara.length > 0) {
-            const chComments = Array.from(rawCh.comments || []);
-            if (chComments.some(cm => normalizeSpaces(text(cm && cm.text)) === resolvedFirstPara)) {
-              return true;
+      function updateProofStepSubtreeInPlace(liveRoots, steps, resolveRefFn) {
+        for (let i = 0; i < steps.length; i++) {
+          const liveRaw = liveRoots[i];
+          const step = steps[i];
+          const liveId = checkId(text(liveRaw && (liveRaw.noteId || (liveRaw.note && liveRaw.note.noteId))).trim());
+          const liveWrapped = getWrapped(liveId);
+          const stepTitle = resolvedStepTitle(step, resolveRefFn);
+          liveWrapped.noteTitle = stepTitle;
+          if (liveWrapped.note && liveWrapped.note !== liveWrapped) {
+            try { liveWrapped.note.noteTitle = stepTitle; } catch (_) {}
+          }
+          const existingComments = (T && typeof T.getSafeComments === 'function')
+            ? T.getSafeComments(liveWrapped, false)
+            : (Array.isArray(liveWrapped.comments) ? liveWrapped.comments : []);
+          const removeIndices = [];
+          for (let ci = 0; ci < existingComments.length; ci++) {
+            if (existingComments[ci]) removeIndices.push(ci);
+          }
+          const sortedDesc = removeIndices.sort((a, b) => b - a);
+          if (sortedDesc.length > 0) {
+            if (typeof liveWrapped.removeCommentsByIndexArr === 'function') {
+              liveWrapped.removeCommentsByIndexArr(sortedDesc);
+            } else if (typeof liveWrapped.removeCommentByIndex === 'function') {
+              for (const idx of sortedDesc) liveWrapped.removeCommentByIndex(idx);
+            } else if (liveWrapped.note && typeof liveWrapped.note.removeCommentByIndex === 'function') {
+              for (const idx of sortedDesc) liveWrapped.note.removeCommentByIndex(idx);
+            } else if (Array.isArray(liveWrapped.comments)) {
+              for (const idx of sortedDesc) liveWrapped.comments.splice(idx, 1);
             }
           }
+          for (const para of step.paragraphs || []) {
+            appendMarkdownToNote(liveWrapped, resolveInlineNoteLinks(para.trim(), resolveRefFn));
+          }
+          liveWrapped.note.colorIndex = PROOF_STEP_COLOR_INDEX;
+          if (liveWrapped !== liveWrapped.note) {
+            try { liveWrapped.colorIndex = PROOF_STEP_COLOR_INDEX; } catch (_) {}
+          }
+          updatedProofNodeIds.push(liveId);
+          const liveChildren = collectDirectPurePinkChildren(liveRaw);
+          if (Array.isArray(step.children) && step.children.length > 0) {
+            updateProofStepSubtreeInPlace(liveChildren, step.children, resolveRefFn);
+          }
         }
-        return false;
+      }
+
+      function applyParentOverviewIfNeeded(targetId, targetWrapped, pState, ovState) {
+        if (!ovState || !ovState.desiredOverview) return false;
+        if (ovState.status === 'already-matches') return false;
+        if (ovState.status !== 'empty' && ovState.status !== 'verified-legacy-overview') {
+          parentOverviewSkippedIds.push(targetId);
+          return false;
+        }
+        replaceProofParagraphs(targetWrapped, pState, [ovState.desiredOverview], ovState.status === 'empty');
+        if (T && typeof T.ensureProofLinkedNotesApplicationLinks === 'function') {
+          T.ensureProofLinkedNotesApplicationLinks(targetWrapped);
+        }
+        if (ovState.status === 'empty') parentOverviewWrittenIds.push(targetId);
+        else parentOverviewUpdatedIds.push(targetId);
+        cleanedSet.add(targetId);
+        return true;
       }
 
       function runProofTreesSlice(treesSlice) {
           for (const tree of treesSlice) {
             activeStep = 'proofTree:' + tree.targetRef;
             const targetId = resolveRef(tree.targetRef);
+            for (const linked of collectStepInlineRefs(tree.steps)) {
+              need(resolveRef(linked) !== targetId, 'chapter-prep-self-proof-link:' + linked);
+            }
             const targetWrapped = getWrapped(targetId);
             const pState = inspectProofFieldState(targetWrapped);
+            const ovState = classifyParentProofFieldForOverview(pState, tree, resolveRef);
             const allowAdditional = tree.allowAdditionalProof === true;
-            const skipByNonEmpty = !allowAdditional && pState.hasAnyContent;
-            const skipByDuplicateSubtree = hasExistingPinkProofSubtree(targetWrapped, tree);
-            if (skipByNonEmpty || skipByDuplicateSubtree) {
+            const replacePink = tree.replaceExistingPinkSteps === true;
+            const mode = tree.mode === undefined ? 'full' : tree.mode;
+            const proofFieldBlocked = pState.hasAnyContent && !['already-matches', 'verified-legacy-overview'].includes(ovState.status);
+            const needsOverviewWrite = !!ovState.desiredOverview && ['empty', 'verified-legacy-overview'].includes(ovState.status);
+            const skipByNonEmpty = !allowAdditional && proofFieldBlocked;
+            if (skipByNonEmpty) {
+              if (ovState.desiredOverview && (ovState.status === 'protected-non-empty' || ovState.status === 'missing-field')) {
+                parentOverviewSkippedIds.push(targetId);
+              }
               skippedProofTreeIds.push(targetId);
-              logPrep('INFO', 'apply.proofTreeSkip', skipByNonEmpty ? '目标卡片已有证明内容，跳过挂载证明子卡片树' : '目标卡片已挂有同源粉色证明步骤子卡，幂等跳过重复挂载', {
+              logPrep('INFO', 'apply.proofTreeSkip', '目标卡片已有证明内容，跳过挂载证明子卡片树', {
                 requestId: plan.requestId,
                 noteId: targetId,
                 hasProofContent: pState.hasAnyContent,
@@ -4005,10 +4810,96 @@ var KnowledgeBaseChapterPrep = (function () {
               });
               continue;
             }
-            const mode = tree.mode === undefined ? 'full' : tree.mode;
+            const overviewChanged = applyParentOverviewIfNeeded(targetId, targetWrapped, pState, ovState);
+            if (replacePink) {
+              const pureRoots = collectDirectPurePinkChildren(targetWrapped);
+              const {
+                verifiedRoots,
+                verifiedDeleteIds,
+                unverifiedProtectedIds
+              } = collectVerifiedPinkProofSubtrees(targetWrapped, pinkReplacementOptions(tree));
+              verifyPinkReplacement(tree, verifiedRoots);
+              const isExactMatch = (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+                && pureRoots.length > 0
+                && pinkRootsAlreadySatisfyPlan(pureRoots, tree.steps, resolveRef, verifiedRoots);
+              if (isExactMatch) {
+                if (!overviewChanged) {
+                  skippedProofTreeIds.push(targetId);
+                  logPrep('INFO', 'apply.proofTreeSkip', '目标卡片已挂有同源粉色证明步骤子卡，幂等跳过重复挂载', {
+                    requestId: plan.requestId,
+                    noteId: targetId,
+                    hasProofContent: pState.hasAnyContent,
+                    allowAdditionalProof: allowAdditional
+                  });
+                }
+                continue;
+              }
+              for (const protId of unverifiedProtectedIds) {
+                if (!protectedPinkProofNodeIds.includes(protId)) protectedPinkProofNodeIds.push(protId);
+              }
+              const syncMode = tree.pinkSyncMode || 'auto';
+              const canInPlace = (mode !== 'outline' || !(Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0))
+                && verifiedRoots.length > 0
+                && arePinkTreesIsomorphic(verifiedRoots, tree.steps);
+              if (syncMode === 'in-place') {
+                if (canInPlace) {
+                  updateProofStepSubtreeInPlace(verifiedRoots, tree.steps, resolveRef);
+                  cleanedSet.add(targetId);
+                } else if (!overviewChanged) {
+                  skippedProofTreeIds.push(targetId);
+                  logPrep('INFO', 'apply.proofTreeSkipInPlace', '目标卡片未命中同构且通过血统校验的旧粉色证明树，按 in-place 模式安全跳过', {
+                    requestId: plan.requestId,
+                    noteId: targetId,
+                    verifiedRootCount: verifiedRoots.length,
+                    protectedCount: unverifiedProtectedIds.length
+                  });
+                }
+                continue;
+              }
+              if (syncMode === 'auto' && canInPlace) {
+                updateProofStepSubtreeInPlace(verifiedRoots, tree.steps, resolveRef);
+                cleanedSet.add(targetId);
+                continue;
+              }
+              for (const oldPinkId of verifiedDeleteIds) {
+                const oldRaw = MNUtil.getNoteById(oldPinkId, false);
+                if (!oldRaw) continue;
+                activeStep = 'deletePink:' + oldPinkId;
+                const liveDb = Database.sharedInstance();
+                need(liveDb && typeof liveDb.deleteBookNote === 'function', 'chapter-prep-delete-unavailable:' + oldPinkId);
+                liveDb.deleteBookNote(oldPinkId);
+                need(!MNUtil.getNoteById(oldPinkId, false), 'chapter-prep-delete-unconfirmed:' + oldPinkId);
+                replacedPinkProofNodeIds.push(oldPinkId);
+              }
+              if (verifiedRoots.length === 0 && unverifiedProtectedIds.length > 0) {
+                const protectedRoots = pureRoots.filter(ch => {
+                  const chId = text(ch && (ch.noteId || (ch.note && ch.note.noteId))).trim();
+                  return unverifiedProtectedIds.includes(chId);
+                });
+                if (protectedRoots.length > 0 && stepsMatchExistingPinkRoots(protectedRoots, tree.steps, resolveRef)) {
+                  if (!overviewChanged) skippedProofTreeIds.push(targetId);
+                  continue;
+                }
+              }
+            } else {
+              const skipByDuplicateSubtree = hasExistingPinkProofSubtree(targetWrapped, tree, resolveRef);
+              if (skipByDuplicateSubtree) {
+                if (!overviewChanged) {
+                  skippedProofTreeIds.push(targetId);
+                  logPrep('INFO', 'apply.proofTreeSkip', '目标卡片已挂有同源粉色证明步骤子卡，幂等跳过重复挂载', {
+                    requestId: plan.requestId,
+                    noteId: targetId,
+                    hasProofContent: pState.hasAnyContent,
+                    allowAdditionalProof: allowAdditional
+                  });
+                }
+                continue;
+              }
+            }
             if (mode === 'outline' && Array.isArray(tree.requiredRefs) && tree.requiredRefs.length > 0) {
               const rawReq = createUnanchoredNote('“所需知识”相关命题', createContext);
               const reqId = checkId(String(rawReq && rawReq.noteId || '').trim());
+              createdProofNodeIds.push(reqId);
               const reqWrapped = getWrapped(reqId);
               const clsColor = (T && T.types && T.types['归类'] && Number.isInteger(T.types['归类'].colorIndex))
                 ? T.types['归类'].colorIndex
@@ -4028,9 +4919,9 @@ var KnowledgeBaseChapterPrep = (function () {
                 const rTitle = extractDisplayTitle(rWrapped, text(rWrapped.noteTitle || rWrapped.title)) || rId;
                 appendMarkdownToNote(reqWrapped, '- [' + escapeMarkdownLinkLabel(rTitle) + '](marginnote4app://note/' + rId + ')');
               }
-              createdProofNodeIds.push(reqId);
             }
             createProofStepSubtree(targetWrapped, tree.steps);
+            cleanedSet.add(targetId);
           }
       }
 
@@ -4066,6 +4957,12 @@ var KnowledgeBaseChapterPrep = (function () {
           const tSlice = allProofTrees.slice(ti, ti + PROOF_TREE_CHUNK_SIZE);
           runSyncUndoChunk(() => { runProofTreesSlice(tSlice); });
           if (createdProofNodeIds.length > 0) record.createdProofNodeIds = createdProofNodeIds.slice();
+          if (updatedProofNodeIds.length > 0) record.updatedProofNodeIds = updatedProofNodeIds.slice();
+          if (replacedPinkProofNodeIds.length > 0) record.replacedPinkProofNodeIds = replacedPinkProofNodeIds.slice();
+          if (protectedPinkProofNodeIds.length > 0) record.protectedPinkProofNodeIds = protectedPinkProofNodeIds.slice();
+          if (parentOverviewWrittenIds.length > 0) record.parentOverviewWrittenIds = parentOverviewWrittenIds.slice();
+          if (parentOverviewUpdatedIds.length > 0) record.parentOverviewUpdatedIds = parentOverviewUpdatedIds.slice();
+          if (parentOverviewSkippedIds.length > 0) record.parentOverviewSkippedIds = parentOverviewSkippedIds.slice();
           persist();
           await MNUtil.delay(0.01);
         }
@@ -4104,6 +5001,19 @@ var KnowledgeBaseChapterPrep = (function () {
       if (mergedSourceIds.length > 0) record.mergedSourceIds = mergedSourceIds;
       if (skippedDuplicateMergeIds.length > 0) record.skippedDuplicateMergeIds = skippedDuplicateMergeIds;
       if (createdProofNodeIds.length > 0) record.createdProofNodeIds = createdProofNodeIds;
+      if (updatedProofNodeIds.length > 0) record.updatedProofNodeIds = updatedProofNodeIds;
+      if (replacedPinkProofNodeIds.length > 0) record.replacedPinkProofNodeIds = replacedPinkProofNodeIds;
+      if (protectedPinkProofNodeIds.length > 0) record.protectedPinkProofNodeIds = protectedPinkProofNodeIds;
+      if (parentOverviewWrittenIds.length > 0) record.parentOverviewWrittenIds = parentOverviewWrittenIds;
+      if (parentOverviewUpdatedIds.length > 0) record.parentOverviewUpdatedIds = parentOverviewUpdatedIds;
+      if (parentOverviewSkippedIds.length > 0) record.parentOverviewSkippedIds = parentOverviewSkippedIds;
+      const proofNodes = createdProofNodeIds.concat(updatedProofNodeIds);
+      const proofFields = Array.from(new Set(upgradedProofIds.concat(parentOverviewWrittenIds, parentOverviewUpdatedIds)));
+      if (proofNodes.length || proofFields.length) {
+        const outcome = proofOutcome(proofNodes, proofFields);
+        need(outcome.nodes.every(node => node && node.parentId) && outcome.fields.every(Boolean), 'chapter-prep-proof-output-unreadable');
+        record.proofOutcome = outcome;
+      }
       if (skippedProofTreeIds.length > 0) record.skippedProofTreeIds = skippedProofTreeIds;
       if (upgradedProofIds.length > 0) record.upgradedProofIds = upgradedProofIds;
       if (skippedProofUpgradeIds.length > 0) record.skippedProofUpgradeIds = skippedProofUpgradeIds;
@@ -4149,7 +5059,7 @@ var KnowledgeBaseChapterPrep = (function () {
         }
       }
       const createdSet = new Set(slotIndexIds);
-      const removedSet = new Set([...removedContainerIds, ...mergedSourceIds]);
+      const removedSet = new Set([...removedContainerIds, ...mergedSourceIds, ...replacedPinkProofNodeIds]);
       const movedTreeSet = new Set(movedFormalIds);
       for (const rootMovedId of movedFormalIds) {
         const queue = [rootMovedId];
@@ -4365,6 +5275,6 @@ var KnowledgeBaseChapterPrep = (function () {
     }
   }
 
-  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload, canonicalConceptStem, extractBookSectionsFromPinExport, loadBookReadingLibrary, bookReadingOperation, previewBookReadingImport, saveBookReadingDelivery, pushArchivedSectionToPinner, loadCardSourceLocators, getCardSourceOccurrences };
+  return { validate, preview, describe, apply, invalidate, handlePinnerReply, formatPinDisplayTitle, buildPinExportPayload, canonicalConceptStem, extractBookSectionsFromPinExport, loadBookReadingLibrary, bookReadingPinCount, bookReadingOperation, previewBookReadingImport, saveBookReadingDelivery, pushArchivedSectionToPinner, loadCardSourceLocators, getCardSourceOccurrences, normalizePinkStepFingerprintText, computePinkStepFingerprint };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseChapterPrep;

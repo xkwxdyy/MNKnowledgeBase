@@ -75,6 +75,33 @@ test('setter failure restores previously written titles',()=>{
   open();confirm('bad');assert.equal(notes.a.noteTitle,'bb');assert.equal(notes.b.noteTitle,previous);assert.equal(undo.length,n);assert.match(errors.at(-1),/原标题已恢复/)
   Object.defineProperty(notes.b,'noteTitle',{configurable:true,writable:true,value:previous})
 })
+test('ignored native write rolls back the entire batch and does not refresh',()=>{
+  const before=titles(), original=Object.getOwnPropertyDescriptor(notes.b,'noteTitle'), r=refreshes
+  Object.defineProperty(notes.b,'noteTitle',{configurable:true,get:()=>before[1],set(){}})
+  try { open();confirm('ignored');assert.deepEqual(titles(),before);assert.equal(refreshes,r);assert.match(errors.at(-1),/原标题已恢复/) }
+  finally { Object.defineProperty(notes.b,'noteTitle',original) }
+})
+test('a silently rejected rollback requests native undo',()=>{
+  const original=Object.getOwnPropertyDescriptor(notes.a,'noteTitle'), second=Object.getOwnPropertyDescriptor(notes.b,'noteTitle')
+  let first=original.value
+  Object.defineProperty(notes.a,'noteTitle',{configurable:true,get:()=>first,set(v){if(v!==original.value)first=v}})
+  Object.defineProperty(notes.b,'noteTitle',{configurable:true,get:()=>second.value,set(){throw Error('native failure')}})
+  try { open();confirm('partial');assert.equal(first,'partial');assert.match(errors.at(-1),/请撤销/) }
+  finally { Object.defineProperty(notes.a,'noteTitle',original);Object.defineProperty(notes.b,'noteTitle',second) }
+})
+test('a failed title read cannot be treated as an empty original',()=>{
+  const original=Object.getOwnPropertyDescriptor(notes.b,'noteTitle')
+  Object.defineProperty(notes.b,'noteTitle',{configurable:true,get(){throw Error('read failed')},set(){}})
+  try { assert.throws(open);assert.equal(owner.kbTitleRename.pending,null) }
+  finally { Object.defineProperty(notes.b,'noteTitle',original) }
+})
+test('late native group callback cannot rename after confirmation has returned',()=>{
+  const saved=context.UndoManager.sharedInstance, before=titles(), r=refreshes
+  let late
+  context.UndoManager.sharedInstance=()=>({undoGrouping(label,book,write){late=write}})
+  try { open();confirm('late');late();assert.deepEqual(titles(),before);assert.equal(refreshes,r);assert.match(errors.at(-1),/分组未执行/) }
+  finally { context.UndoManager.sharedInstance=saved }
+})
 test('cross-window, scene, notebook and deleted-card guards',()=>{
   for(const change of ['window','scene','book','delete']){
     open();const before=titles();if(change==='window')focusWindow={};if(change==='scene')scene='intensive';if(change==='book')currentBook='other';let missing;if(change==='delete'){missing=notes.b;delete notes.b}

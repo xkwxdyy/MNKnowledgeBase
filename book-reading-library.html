@@ -2,213 +2,46 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>书目顺读库</title>
   <link rel="stylesheet" href="styles/workbench-tokens.css">
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--color-paper); color: var(--color-ink); font: var(--text-md)/1.5 var(--font-body); }
-    main { height: 100vh; display: flex; flex-flow: column; }
-    header, .sections { padding: 16px 20px; }
-    header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--color-rule); }
-    h1, h2 { margin: 0; overflow-wrap: anywhere; }
-    h1 { font-size: var(--text-xl); flex: 1; } h2 { font-size: var(--text-lg); margin-bottom: 12px; }
-    .layout { display: grid; grid-template-columns: minmax(150px, 32%) minmax(0, 1fr); flex: 1; min-height: 0; }
-    nav, .sections { overflow: auto; } nav { padding: 12px; background: var(--color-canvas); }
-    button, input { font: inherit; color: inherit; }
-    button { background: var(--color-paper); border: 1px solid var(--color-rule); border-radius: var(--radius-md); min-height: var(--control-height); padding: 4px 10px; cursor: pointer; }
-    button:focus-visible, input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-    button:disabled { opacity: .55; }
-    nav button { display: block; text-align: left; width: 100%; margin-bottom: 4px; border: 0; background: none; overflow-wrap: anywhere; }
-    nav button[aria-current="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); font-weight: 600; }
-    input { width: 100%; padding: 8px; background: var(--color-paper); border: 1px solid var(--color-rule); border-radius: var(--radius-md); margin-bottom: 12px; }
-    .row { display: flex; gap: 10px; align-items: center; padding: 12px 0; border-top: 1px solid var(--color-rule); }
-    .detail { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .meta, #empty { color: var(--color-muted); }
-    .meta { font-size: var(--text-sm); } .send { color: var(--color-accent-strong); flex: none; }
-    #error, .error { color: var(--color-red); overflow-wrap: anywhere; } #error:not(:empty) { padding: 8px 20px; }
-    .book-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .more { position: relative; flex: none; }
-    .more summary { display: grid; place-items: center; list-style: none; cursor: pointer; min-width: 32px; min-height: var(--control-height); border-radius: var(--radius-md); }
-    .more summary::-webkit-details-marker { display: none; }
-    .more summary:focus-visible { outline: 2px solid var(--color-focus); }
-    .menu { position: absolute; z-index: 2; inset-inline-end: 0; min-width: max-content; display: grid; gap: 4px; padding: 6px; border: 1px solid var(--color-rule); background: var(--color-paper); border-radius: var(--radius-md); }
-    #removed[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); }
-    dialog { width: min(360px, calc(100% - 24px)); padding: 18px; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper); color: var(--color-ink); }
-    dialog::backdrop { background: rgb(0 0 0 / 24%); }
-    dialog p { overflow-wrap: anywhere; }
-    dialog input[hidden] { display: none; }
-    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-    @media(max-width: 500px) {
-      .layout { display: flex; flex-direction: column; }
-      nav { max-height: 36%; flex-shrink: 0; } .sections { flex: 1; }
-      header, .sections { padding: 12px; }
-    }
-  </style>
+  <link rel="stylesheet" href="styles/book-reading-library.css">
+  <script defer src="scripts/book-reading-library.js"></script>
 </head>
 <body>
 <main>
-  <header><h1>书目顺读库</h1><button id="removed" type="button" aria-pressed="false">已移除</button><button id="refresh" type="button" title="刷新书目与导入状态" aria-label="刷新书目与导入状态">↻</button></header>
-  <div id="error" role="status"></div>
+  <header>
+    <h1>书目顺读库</h1>
+    <button id="removed" type="button" aria-pressed="false">已移除</button>
+    <button id="refresh" type="button" title="刷新书目与导入状态" aria-label="刷新书目与导入状态">↻</button>
+  </header>
+  <p id="notice" role="status"></p>
   <div class="layout">
-    <nav aria-label="书目"><input id="filter" type="search" placeholder="搜索书目或章节" aria-label="搜索书目或章节"><div id="books"></div></nav>
-    <section class="sections"><div class="book-head"><h2 id="title"></h2><div id="book-actions"></div></div><div id="rows"></div><p id="empty" role="status">正在读取书目…</p></section>
+    <nav aria-label="书目">
+      <input id="filter" type="search" placeholder="搜索书目或章节" aria-label="搜索书目或章节">
+      <div id="books"></div>
+    </nav>
+    <section class="sections" aria-label="章节">
+      <div class="book-head"><h2 id="title" tabindex="-1"></h2><div id="book-actions"></div></div>
+      <div id="rows"></div>
+      <p id="empty" role="status">正在读取书目…</p>
+    </section>
   </div>
 </main>
-<dialog id="editor" aria-labelledby="edit-title">
+<dialog id="editor" aria-labelledby="edit-title" aria-describedby="edit-text">
   <form id="edit-form">
     <h2 id="edit-title"></h2>
     <p id="edit-text"></p>
-    <input id="edit-name" aria-label="名称" maxlength="200">
-    <div id="edit-error" role="status" class="error"></div>
+    <input id="edit-name" aria-label="名称" maxlength="200" hidden>
+    <div id="edit-error" role="status"></div>
     <div class="dialog-actions">
       <button id="edit-cancel" type="button">取消</button>
-      <button id="edit-save" type="submit">保存</button>
+      <button id="edit-refresh" type="button" hidden>刷新核对</button>
+      <button id="rename" type="button">重命名</button>
+      <button id="remove" type="button">移除</button>
+      <button id="edit-save" type="submit" hidden>保存</button>
     </div>
   </form>
 </dialog>
-<script>
-'use strict'
-const byId = id => document.getElementById(id)
-const labels = { '': '待导入', legacy: '曾尝试发送，导入状态未知', unconfirmed: '尚无导入回执，请核对位置',
-  received: '曾收到，尚无导入回执', complete: '已导入', updated: '有更新，待导入', failed: '导入失败', cancelled: '已取消', 'not-sent': '未发出' }
-let books = [], selected = '', waiting = false, archiveUnavailable = false, timeout
-let revision = '', showingRemoved = false, edit = null, submittingEdit = false
-function send(host, params = {}) {
-  if (waiting) return
-  waiting = true
-  byId('error').textContent = ''
-  draw()
-  if (host === 'bookreadingrefresh') {
-    timeout = setTimeout(() => {
-      waiting = false
-      byId('error').textContent = '尚未收到结果，请刷新后核对。'
-      draw()
-    }, 8000)
-  }
-  const query = Object.entries(params).map(([key, value]) => key + '=' + encodeURIComponent(value)).join('&')
-  window.location.href = 'mnknowledgebase-comment://' + host + (query ? '?' + query : '')
-}
-function button(label, action, style) {
-  const el = document.createElement('button')
-  el.type = 'button'; el.textContent = label; el.onclick = action
-  if (style) el.className = style
-  return el
-}
-function manage(kind, book, section) {
-  const name = section ? section.title : book.bookTitle
-  const params = {book: book.bookKey, revision}
-  if (section) params.section = section.sectionId
-  if (kind === 'restore') {
-    selected = book.bookKey
-    send('bookreadingrestore', params)
-    return
-  }
-  edit = {kind, params}
-  const renaming = kind === 'rename'
-  byId('edit-title').textContent = renaming ? '重命名' : '移出顺读库'
-  byId('edit-text').textContent = renaming ? name : '移出「' + name + '」？可在「已移除」中恢复。'
-  byId('edit-name').value = name
-  byId('edit-name').hidden = !renaming
-  byId('edit-name').required = renaming
-  byId('edit-error').textContent = ''
-  byId('edit-save').textContent = renaming ? '保存' : '移除'
-  byId('editor').showModal()
-  if (renaming) { byId('edit-name').focus(); byId('edit-name').select() }
-}
-function actions(book, section) {
-  const target = section || book
-  if (target.removed) {
-    const restore = button('恢复', () => manage('restore', book, section))
-    restore.disabled = waiting
-    return restore
-  }
-  if (book.removed || showingRemoved) return document.createTextNode('')
-  const details = document.createElement('details'), summary = document.createElement('summary'), menu = document.createElement('div')
-  details.className = 'more'; menu.className = 'menu'
-  summary.textContent = '⋯'; summary.title = '更多操作'; summary.setAttribute('aria-label', (section ? section.title : book.bookTitle) + '的更多操作')
-  for (const [kind, label] of [['rename', '重命名'], ['remove', '移除']]) {
-    const item = button(label, () => { details.open = false; manage(kind, book, section) })
-    item.disabled = waiting
-    menu.append(item)
-  }
-  details.append(summary, menu)
-  return details
-}
-function draw() {
-  const query = byId('filter').value.trim().toLocaleLowerCase()
-  const matches = title => String(title || '').toLocaleLowerCase().includes(query)
-  const inView = book => book.sections.filter(sec => showingRemoved ? book.removed || sec.removed : !sec.removed)
-  const visible = books.filter(book => showingRemoved ? book.removed || inView(book).length : !book.removed)
-    .filter(book => matches(book.bookTitle) || inView(book).some(sec => matches(sec.title)))
-  const book = visible.find(item => item.bookKey === selected) || visible[0]
-  byId('books').replaceChildren(); byId('rows').replaceChildren(); byId('book-actions').replaceChildren()
-  byId('title').textContent = book ? book.bookTitle : ''
-  byId('refresh').disabled = waiting
-  byId('removed').setAttribute('aria-pressed', String(showingRemoved))
-  byId('empty').textContent = book || archiveUnavailable ? '' : query ? '没有匹配的书目或章节。'
-    : showingRemoved ? '暂无已移除的书目或章节。' : '导入章节预备包后，书目和章节会显示在此处。'
-  for (const item of visible) {
-    const control = button(item.bookTitle, () => { selected = item.bookKey; draw() })
-    control.setAttribute('aria-current', String(item === book)); byId('books').append(control)
-  }
-  if (!book) return
-  byId('book-actions').append(actions(book))
-  const sections = inView(book).filter(sec => matches(book.bookTitle) || matches(sec.title))
-  if (!sections.length) byId('empty').textContent = '当前书目尚无章节。'
-  for (const sec of sections) {
-    const row = document.createElement('div'), detail = document.createElement('div'), meta = document.createElement('div')
-    row.className = 'row'; detail.className = 'detail'; meta.className = 'meta'
-    detail.textContent = sec.title
-    meta.textContent = sec.pinCount + ' 条 · ' + (labels[sec.status] || '状态未知')
-    if (sec.status === 'complete') {
-      if (sec.targetLabel) meta.textContent += ' · ' + sec.targetLabel
-      if (Number.isInteger(sec.imported)) meta.textContent += ' · 新增 ' + sec.imported + ' 条'
-      if (sec.verifiedExisting) meta.textContent += ' · 已存在 ' + sec.verifiedExisting + ' 条'
-    }
-    detail.append(meta)
-    if (sec.error && ['failed', 'not-sent'].includes(sec.status)) {
-      const message = document.createElement('div')
-      message.className = 'meta error'; message.textContent = sec.error; detail.append(message)
-    }
-    row.append(detail)
-    if (!showingRemoved) {
-      const control = button('选择位置', () => send('bookreadingpreview', {book: book.bookKey, section: sec.sectionId}), 'send')
-      control.title = '在 MN Pinner 中选择导入文件夹'
-      control.disabled = waiting
-      row.append(control, actions(book, sec))
-    } else if (!book.removed) row.append(actions(book, sec))
-    byId('rows').append(row)
-  }
-}
-window.renderBookLibrary = function(data) {
-  clearTimeout(timeout); waiting = !!data.busy; books = data.books || []
-  archiveUnavailable = !!data.archiveUnavailable
-  revision = data.revision || ''
-  if (submittingEdit) {
-    submittingEdit = false
-    byId('edit-save').disabled = false
-    if (data.error) byId('edit-error').textContent = data.error
-    else byId('editor').close()
-  } else byId('error').textContent = data.error || ''
-  draw(); return true
-}
-byId('edit-form').onsubmit = event => {
-  event.preventDefault()
-  if (!edit || waiting) return
-  const params = {...edit.params}
-  if (edit.kind === 'rename') params.title = byId('edit-name').value.trim()
-  submittingEdit = true
-  byId('edit-save').disabled = true
-  byId('edit-error').textContent = ''
-  send('bookreading' + edit.kind, params)
-}
-byId('edit-cancel').onclick = () => byId('editor').close()
-byId('editor').onclose = () => { edit = null }
-byId('removed').onclick = () => { showingRemoved = !showingRemoved; draw() }
-byId('filter').oninput = draw
-byId('refresh').onclick = () => send('bookreadingrefresh')
-send('bookreadingrefresh')
-</script>
 </body>
 </html>

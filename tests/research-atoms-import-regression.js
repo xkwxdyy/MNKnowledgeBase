@@ -210,6 +210,7 @@ function createHarness(options = {}) {
         if (!n) throw Error('missing');
         return { id, parentId: n.parentNote ? n.parentNote.noteId : null, children: n.childNotes.map(c => c.noteId), title: n.noteTitle, editable: true };
       },
+      readJSON(p) { return files.has(p) ? JSON.parse(files.get(p)) : null; },
       writeJSON(p, v) { files.set(p, JSON.stringify(v)); return true; }
     },
     KnowledgeBaseScopedPlan: { invalidate() {} },
@@ -320,6 +321,60 @@ const flush = async () => {
     assert.deepEqual(Array.from(validated.indexSources), ['intermediate']);
   }
 
+  // PDF origin in a different notebook is editable; same-notebook references and their descendants are excluded.
+  {
+    const h = createHarness({ selectedIds: ['EXACT_A_CLS'] });
+    const cls = h.nodes.get('EXACT_A_CLS');
+    const prefix = '素数 p 的有限域 ℤₚ 上的形式多项式 P∈ℤₚ[X] 的基本性质';
+    const item = { slotId: '$slot:a', role: '命题', prefix, body: '测试结论' };
+    const pkg = { schema: 'mnkb.research-atoms.v1', requestId: 'pdf-identity', items: [item] };
+    const title = h.Atoms.validate(pkg).items[0].renderedTitle;
+    h.makeNode('PDF_TOPIC_NOTE', '').notebookId = 'PDF';
+    const pdf = h.makeNode('PDF_EXCERPT', title, 3);
+    pdf.originNoteId = 'PDF_TOPIC_NOTE';
+    const proof = h.makeNode('PDF_PROOF', '证明步骤', 3);
+    pdf.addChild(proof);
+    const ref = h.makeNode('REF_CLONE', title, 3);
+    ref.originNoteId = 'PDF_EXCERPT';
+    ref.addChild(h.makeNode('REF_DESCENDANT', '副本子卡', 3));
+    cls.addChild(ref);
+    cls.addChild(pdf);
+    pdf.comments.push({ type: 'HtmlNote', text: '证明' }, { type: 'TextNote', text: '应用' }, { type: 'TextNote', text: '推导' });
+    const definition = h.makeNode('DEFINITION', '【定义 >> 素数 p】; 群', 1);
+    definition.comments.push({ type: 'TextNote', text: '证明' }, { type: 'TextNote', text: '定义' }, { type: 'HtmlNote', text: '相关链接' });
+    cls.addChild(definition);
+    const cards = JSON.parse(JSON.stringify(h.Atoms.buildProjectCardsIndexData(h.owner, { anchorNoteId: cls.noteId }))).cards;
+    assert.deepEqual(cards.find(c => c.id === pdf.noteId).proofComments.map(c => c.text), ['应用','推导']);
+    assert.deepEqual(cards.find(c => c.id === definition.noteId).definitionComments.map(c => c.text), ['证明','定义']);
+    assert.ok(cards.some(c => c.id === proof.noteId));
+    assert.ok(!cards.some(c => c.id === ref.noteId || c.id === 'REF_DESCENDANT'));
+    const preview = h.Atoms.preview(h.owner, pkg);
+    assert.equal(preview.itemActions[0].existingCardId, pdf.noteId);
+    const receipt = await h.Atoms.apply(h.owner,pkg,preview);
+    const beforeFiles = Array.from(h.files);
+    const changed = { ...pkg, items: [{ ...item, body: '不同的结论' }] };
+    await assert.rejects(h.Atoms.apply(h.owner,changed,h.Atoms.preview(h.owner,changed)), /receipt-conflict/);
+    assert.deepEqual(Array.from(h.files),beforeFiles);
+    assert.equal(receipt.slotMap[item.slotId],pdf.noteId);
+  }
+  {
+    const h = createHarness({ selectedIds: ['EXACT_A_CLS'] });
+    const prefix = '素数 p 的有限域 ℤₚ 上的形式多项式 P∈ℤₚ[X] 的基本性质';
+    const items = ['甲','乙'].map((body,i) => ({ slotId:'$slot:s'+i, role:'命题',prefix,body }));
+    const pkg = { schema:'mnkb.research-atoms.v1',requestId:'partial-atoms',items };
+    const makeCard = h.Template.makeCard;
+    let calls = 0;
+    h.Template.makeCard = function(...args) { if (++calls === 2) throw Error('synthetic template failure'); return makeCard.apply(this,args); };
+    await assert.rejects(h.Atoms.apply(h.owner,pkg,h.Atoms.preview(h.owner,pkg)), /synthetic template failure/);
+    const [,serialized] = Array.from(h.files).find(([path]) => path.includes('partial-atoms') && !path.endsWith('.before.json'));
+    const failed = JSON.parse(serialized);
+    assert.equal(failed.status,'failed');
+    assert.equal(failed.createdIds.length,2);
+    assert.deepEqual(failed.createdIds,items.map(item => failed.slotMap[item.slotId]));
+    assert.ok(failed.createdIds.every(id => h.nodes.has(id)));
+    await assert.rejects(h.Atoms.apply(h.owner,pkg,h.Atoms.preview(h.owner,pkg)), /prior-result-requires-inspection/);
+  }
+
   // 2. Import under “所需知识”相关命题 creates per-prefix “{A}”相关命题 classifications so makeCard preserves prefixes & supports rename+remake
   {
     const h = createHarness({ selectedIds: ['REQ_CLS'] });
@@ -362,6 +417,7 @@ const flush = async () => {
     assert.ok(h.indexRefreshes.every(r => r.opts.indexSource === 'intermediate'));
 
     // Re-importing the exact same package reuses BOTH the 2 prefix classifications AND the 3 leaf cards idempotently
+    const savedFiles = Array.from(h.files);
     const prev2 = h.Atoms.preview(h.owner, pkg);
     assert.equal(prev2.counts.createClassifications, 0);
     assert.equal(prev2.counts.reusePrefixClassifications, 2);
@@ -371,6 +427,7 @@ const flush = async () => {
     assert.equal(receipt2.createdClassificationIds.length, 0);
     assert.equal(receipt2.createdIds.length, 0);
     assert.equal(receipt2.reusedSlots.length, 3);
+    assert.deepEqual(Array.from(h.files), savedFiles);
 
     // User workflow check: renaming classification A -> A_new and re-running makeCard updates child proposition prefixes!
     const updatedPrefix = '一般有限域 𝔽_q 上的形式多项式 P∈𝔽_q[X] 的基本性质';

@@ -99,6 +99,7 @@ class FakeNote {
 
 context.MNNote = {
   new(noteIdOrUrl) {
+    if (noteIdOrUrl instanceof FakeNote) return noteIdOrUrl;
     const noteId = KBT.extractNoteIdFromLinkUrl(String(noteIdOrUrl || '')) || String(noteIdOrUrl || '');
     return notesById.get(noteId.toUpperCase()) || null;
   },
@@ -735,7 +736,45 @@ function runExistingDefinitionAttachment() {
   assert.strictEqual(JSON.stringify(oldParentDef.comments), oldParentBefore);
 }
 
+function runProofApplicationLinks() {
+  for (const processCard of [
+    note => KBT.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: '命题' }),
+    note => KBT.autoMoveNewContent(note, '命题'),
+  ]) {
+    const a = new FakeNote('A', '命题');
+    const b = new FakeNote('B', '命题');
+    const c = new FakeNote('C', '命题');
+    const alreadyLinked = new FakeNote('已有回链', '命题');
+    const noField = new FakeNote('没有应用字段', '定义');
+    addField(a, '证明');
+    addField(b, '证明');
+    linkNative(b, c);
+    addField(b, '应用');
+    addField(b, '相关链接');
+    addField(c, '应用');
+    addField(alreadyLinked, '应用');
+    linkMarkdown(alreadyLinked, '另一显示名', a);
+    const existingMarkdown = alreadyLinked.comments[1].text;
+    addField(noField, '相关链接');
+    a.appendMarkdownComment(`由 [B](${b.noteURL})、[已有回链](${alreadyLinked.noteURL}) 和 [定义](${noField.noteURL}) 可得。`);
+    linkNative(a, b);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      processCard(a);
+      KBT.ensureProofLinkedNotesApplicationLinks(a);
+      assertFieldTexts(b, '应用', [a.noteURL]);
+      assertFieldTexts(b, '相关链接', []);
+      assertFieldTexts(alreadyLinked, '应用', [existingMarkdown]);
+      assertFieldTexts(noField, '相关链接', []);
+      assertFieldTexts(c, '应用', []);
+    }
+    KBT.ensureProofLinkedNotesApplicationLinks(b);
+    assertFieldTexts(c, '应用', [b.noteURL]);
+  }
+}
+
 if (require.main === module) {
+  runProofApplicationLinks();
   run();
   runExistingDefinitionAttachment();
   console.log('definition related links regression ok');

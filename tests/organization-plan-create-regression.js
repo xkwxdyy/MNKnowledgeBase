@@ -87,7 +87,8 @@ function harness(options = {}) {
     } }) }
   });
   vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCore.js'), 'utf8'), c); c.Core = c.KnowledgeBasePlanCore;
-  c.KnowledgeBasePlanRuntime = { snapshot, paths: () => ({ directory: '/db/data/mnkb-organization', request: '/db/data/mnkb-organization/request.json', result: '/db/data/mnkb-organization/result.json' }), readJSON: p => files.has(p) ? JSON.parse(files.get(p)) : null };
+  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8'), c);
+  Object.assign(c.KnowledgeBasePlanRuntime, { snapshot, paths: () => ({ directory: '/db/data/mnkb-organization', request: '/db/data/mnkb-organization/request.json', result: '/db/data/mnkb-organization/result.json' }), readJSON: p => files.has(p) ? JSON.parse(files.get(p)) : null });
   c.KnowledgeBaseIndexer = c.IntermediateKnowledgeIndexer = { buildIndexEntry(n, mode, options) { if (!n.noteTitle.trim()) { options.diagnostic.reason = 'empty-content'; return null; } return { id: n.noteId }; } };
   owner.refreshSearchCardIndex = async (id, config) => { indexes.push({ id, config }); if (options.switchDbOnIndex) c.MNUtil.dbFolder = '/other'; return { success: !options.failIndex || indexes.length > 1 }; };
   vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCreate.js'), 'utf8'), c); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanEntry.js'), 'utf8'), c);
@@ -98,6 +99,12 @@ function harness(options = {}) {
   return { api, entry: c.KnowledgeBasePlanEntry, plan, profile, node, owner, notes, files, nativeCalls, indexes, delays, inventoryReads, c, options, snapshot, get snapshots() { return snapshots; } };
 }
 (async () => {
+  {
+    const h=harness(), p=h.plan(), count=h.notes.size;let late;
+    h.c.MNUtil.undoGrouping=fn=>{late=fn;};
+    const r=await h.api.apply(h.owner,p);assert.equal(r.status,'failed');assert.match(r.error,/not-synchronous/);
+    late();assert.equal(h.notes.size,count);assert.equal(h.api.receipt(h.owner,p.requestId).completed.length,0);
+  }
   {
     const h = harness(), p = h.plan(); p.before.schema = 'mnkb.organization-snapshot.v1';
     p.before.roots.reverse(); const raw = { ...p.before }; delete raw.revision;

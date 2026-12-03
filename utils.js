@@ -4094,13 +4094,13 @@ class KnowledgeBaseTemplate {
    * 批量制卡：对根卡片的所有子孙卡片执行制卡操作
    * @param {MNNote} rootNote - 根卡片
    * @param {boolean} skipEmptyTitle - 是否跳过空标题卡片（默认 false）
-   * @returns {Object} 返回处理结果 { success: boolean, successCount: number, skippedCount: number }
+   * @returns {Object} 返回处理结果 { success: boolean, successCount: number, skippedCount: number, failedCount: number }
    */
   static batchMakeDescendants(rootNote, skipEmptyTitle = false) {
     // 1. 检查是否有子卡片
     if (!rootNote.childNotes || rootNote.childNotes.length === 0) {
       MNUtil.showHUD("❌ 该卡片没有子卡片");
-      return { success: false, successCount: 0, skippedCount: 0 };
+      return { success: false, successCount: 0, skippedCount: 0, failedCount: 0 };
     }
 
     // 2. 获取所有子孙卡片（原生对象）
@@ -4108,7 +4108,7 @@ class KnowledgeBaseTemplate {
 
     if (descendantNotes.length === 0) {
       MNUtil.showHUD("❌ 没有找到子孙卡片");
-      return { success: false, successCount: 0, skippedCount: 0 };
+      return { success: false, successCount: 0, skippedCount: 0, failedCount: 0 };
     }
 
     MNUtil.showHUD(`⏳ 开始处理 ${descendantNotes.length} 个子孙卡片...`);
@@ -4116,6 +4116,7 @@ class KnowledgeBaseTemplate {
     // 3. 批量制卡
     let successCount = 0;
     let skippedCount = 0;
+    let failedCount = 0;
 
     MNUtil.undoGrouping(() => {
       descendantNotes.forEach((noteObj, index) => {
@@ -4130,23 +4131,24 @@ class KnowledgeBaseTemplate {
           }
 
           // 执行制卡（不聚焦，避免频繁跳转）
-          this.makeNote(
+          const madeNote = this.makeNote(
             note,
             true,    // addToReview
             true,    // reviewEverytime
             false,   // focus - 关键：批量操作时不聚焦
-            { undoGrouping: false }
+            { undoGrouping: false, requireSynchronous: true, throwOnFailure: true }
           );
 
-          successCount++;
+          if (madeNote) successCount++;
+          else failedCount++;
 
           // 每处理 10 个卡片显示一次进度
           if ((index + 1) % 10 === 0) {
             MNUtil.showHUD(`⏳ 已处理 ${index + 1}/${descendantNotes.length}`);
           }
         } catch (error) {
-          // 单个卡片失败不影响其他卡片
-          skippedCount++;
+          // 保留其他卡片的处理结果，失败与主动跳过分开计数。
+          failedCount++;
         }
       });
     });
@@ -4155,13 +4157,15 @@ class KnowledgeBaseTemplate {
     rootNote.focusInMindMap(0.3);
 
     // 5. 显示结果
-    if (skippedCount === 0) {
+    if (failedCount > 0) {
+      MNUtil.showHUD(`制卡结束：成功 ${successCount} 个，跳过 ${skippedCount} 个，失败 ${failedCount} 个`);
+    } else if (skippedCount === 0) {
       MNUtil.showHUD(`✅ 成功制卡 ${successCount} 个`);
     } else {
       MNUtil.showHUD(`✅ 成功 ${successCount} 个，跳过 ${skippedCount} 个`);
     }
 
-    return { success: true, successCount, skippedCount };
+    return { success: failedCount === 0, successCount, skippedCount, failedCount };
   }
 
   /**
@@ -4495,9 +4499,9 @@ class KnowledgeBaseTemplate {
     if (!["证明", "反例", "原理"].includes(this.normalizeFieldName(defaultField))) {
       return
     }
-    // 处理之前提取的 MarginNote 链接
+    // 以归位后的证明字段为准，使用与正式制卡相同的应用回链检查。
     if (marginNoteLinks.length > 0) {
-      this.processExtractedMarginNoteLinks(note, marginNoteLinks);
+      this.ensureProofLinkedNotesApplicationLinks(note);
     }
   }
   
@@ -4693,8 +4697,18 @@ class KnowledgeBaseTemplate {
     }
 
     if (targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
+    const before = this.getSafeComments(targetMNNote, false).length;
     targetMNNote.appendNoteLink(sourceMNNote, "To");
-    this.moveCommentsArrToField(targetMNNote, "Z", "应用", true);
+    const comments = this.getSafeComments(targetMNNote, true);
+    const added = comments[before];
+    if (comments.length !== before + 1 || this.getSafeCommentType(added) !== "linkComment" ||
+        this.normalizeNoteIdForCompare(this.getSafeCommentText(added)) !== this.normalizeNoteIdForCompare(sourceMNNote.noteId)) {
+      throw new Error("无法确认应用回链已追加，已停止移动评论");
+    }
+    if (this.moveCommentsArrToField(targetMNNote, [before], "应用", true) === false ||
+        !this.hasNoteLinkInField(targetMNNote, "应用", sourceMNNote.noteId)) {
+      throw new Error("无法确认回链已移入应用字段");
+    }
     this.removeDuplicateLinksInField(targetMNNote, "应用");
 
     return true;
@@ -4710,7 +4724,10 @@ class KnowledgeBaseTemplate {
     }
 
     const proofFieldName = this.resolveFieldName("证明", noteType);
-    const proofLinkUrls = this.extractNoteLinkUrlsFromField(note, proofFieldName);
+    return this.ensureApplicationLinksForUrls(note, this.extractNoteLinkUrlsFromField(note, proofFieldName), options);
+  }
+
+  static ensureApplicationLinksForUrls(note, proofLinkUrls, options = {}) {
     const result = {
       checked: proofLinkUrls.length,
       added: 0,
@@ -4744,6 +4761,7 @@ class KnowledgeBaseTemplate {
           "ensureProofLinkedNotesApplicationLinks",
           { noteId: note.noteId, linkUrl }
         );
+        if (options.strict) throw error;
       }
     });
 
@@ -5564,12 +5582,68 @@ class KnowledgeBaseTemplate {
     return linksInFields;
   }
 
+  static splitMarkdownLinkTextByInlineMath(text) {
+    const source = String(text || "");
+    const segments = [];
+    let plainStart = 0;
+    let index = 0;
+
+    while (index < source.length) {
+      const char = source.charAt(index);
+      if (char === "\\") {
+        index += index + 1 < source.length ? 2 : 1;
+        continue;
+      }
+      if (char === "$") {
+        if (source.charAt(index + 1) === "$") {
+          index += 2;
+          continue;
+        }
+        let scan = index + 1;
+        while (scan < source.length && source.charAt(scan) !== "\n") {
+          const inner = source.charAt(scan);
+          if (inner === "\\" && scan + 1 < source.length && (source.charAt(scan + 1) === "\\" || source.charAt(scan + 1) === "$")) {
+            scan += 2;
+            continue;
+          }
+          if (inner === "$") break;
+          scan += 1;
+        }
+        if (scan < source.length && source.charAt(scan) === "$" && scan > index + 1) {
+          if (index > plainStart) {
+            segments.push({ isMath: false, text: source.slice(plainStart, index) });
+          }
+          segments.push({ isMath: true, text: source.slice(index, scan + 1) });
+          index = scan + 1;
+          plainStart = index;
+          continue;
+        }
+      }
+      index += 1;
+    }
+
+    if (plainStart < source.length) {
+      segments.push({ isMath: false, text: source.slice(plainStart) });
+    }
+    return segments;
+  }
+
   static escapeMarkdownLinkText(text) {
-    return String(text || "")
-      .replace(/\\/g, "\\\\")
-      .replace(/\*/g, "&#42;")
-      .replace(/\[/g, "&#91;")
-      .replace(/\]/g, "&#93;")
+    return this.splitMarkdownLinkTextByInlineMath(text)
+      .map(segment => {
+        if (segment.isMath) {
+          return segment.text
+            .replace(/\*/g, "&#42;")
+            .replace(/\[/g, "&#91;")
+            .replace(/\]/g, "&#93;");
+        }
+        return segment.text
+          .replace(/\\/g, "\\\\")
+          .replace(/\*/g, "&#42;")
+          .replace(/\[/g, "&#91;")
+          .replace(/\]/g, "&#93;");
+      })
+      .join("")
       .trim();
   }
 
@@ -5578,11 +5652,18 @@ class KnowledgeBaseTemplate {
   }
 
   static unescapeMarkdownLinkText(text) {
-    return String(text || "")
-      .replace(/&#42;/g, "*")
-      .replace(/&#91;/g, "[")
-      .replace(/&#93;/g, "]")
-      .replace(/\\([\\[\]])/g, "$1");
+    return this.splitMarkdownLinkTextByInlineMath(text)
+      .map(segment => {
+        const unescapedEntities = segment.text
+          .replace(/&#42;/g, "*")
+          .replace(/&#91;/g, "[")
+          .replace(/&#93;/g, "]");
+        if (segment.isMath) {
+          return unescapedEntities;
+        }
+        return unescapedEntities.replace(/\\([\\[\]])/g, "$1");
+      })
+      .join("");
   }
 
   static unescapeMarkdownLinkUrl(url) {
@@ -5604,6 +5685,26 @@ class KnowledgeBaseTemplate {
   static findMarkdownLinkClosingBracket(text, startIndex) {
     for (let index = startIndex; index < text.length; index++) {
       const char = text.charAt(index);
+      if (char === "$") {
+        if (text.charAt(index + 1) === "$") {
+          index += 1;
+          continue;
+        }
+        let scan = index + 1;
+        while (scan < text.length && text.charAt(scan) !== "\n" && text.charAt(scan) !== "]") {
+          const inner = text.charAt(scan);
+          if (inner === "\\" && scan + 1 < text.length && (text.charAt(scan + 1) === "\\" || text.charAt(scan + 1) === "$")) {
+            scan += 2;
+            continue;
+          }
+          if (inner === "$") break;
+          scan += 1;
+        }
+        if (scan < text.length && text.charAt(scan) === "$" && scan > index + 1) {
+          index = scan;
+          continue;
+        }
+      }
       if (char === "\\") {
         index++;
         continue;
@@ -5757,6 +5858,7 @@ class KnowledgeBaseTemplate {
         ? `${parentParts.prefixContent}｜${firstLinkWord}`
         : firstLinkWord;
     }
+    parentContent = this.normalizeTitleSpaces(parentContent);
     const childContent = this.getFullInlineLinkDisplayText(childNote);
     if (!childContent) return "";
     if (!parentContent) return childContent;
@@ -8026,7 +8128,7 @@ class KnowledgeBaseTemplate {
       const child = note.clone(false);
       child.title = "历史内容：" + block.field;
       const retainedIndices = this.resolveClonedCommentIndicesBySourceIndices(note, rawIndices, child);
-      if (retainedIndices.some(index => index < 0) || new Set(retainedIndices).size !== rawIndices.length) throw new Error("旧卡评论副本不完整，未移除原内容");
+      if (retainedIndices.some(index => index < 0) || new Set(retainedIndices).size !== rawIndices.length) throw new Error("旧卡评论转存不一致，副本缺少匹配内容，未移除原内容");
       const keep = new Set(retainedIndices);
       child.removeCommentsByIndexArr(Array.from({ length: child.comments.length }, (_, i) => i)
         .filter(index => !keep.has(index)).reverse());
@@ -8439,9 +8541,10 @@ class KnowledgeBaseTemplate {
       /(【[^】]*?)\s*>>\s*(?=[^】]*】)/g,
       `$1${titlePrefixSeparatorToken}`,
     );
+    // A standalone dot after a comma is an argument placeholder, as in ⟨·, ·⟩.
     return protectedTitle.replace(
-      /\s*([=+\-−±∓×·⋅∙÷/⊗⊕⊙≠≈≡≤≥<>∈∉∋∌⊂⊆⊃⊇∪∩∧∨∘→←↔⇒⇐⇔∥])\s*/gu,
-      '$1',
+      /, *·(?= *[,，)）\]］}｝〉⟩])|\s*([=+\-−±∓×·⋅∙÷/⊗⊕⊙≠≈≡≤≥<>∈∉∋∌⊂⊆⊃⊇∪∩∧∨∘→←↔⇒⇐⇔∥])\s*/gu,
+      (_match, operator) => operator || ', ·',
     ).replace(/\uE000\uE001/g, ' >> ');
   }
 
@@ -9592,14 +9695,11 @@ class KnowledgeBaseTemplate {
       return
     }
     
-    // 处理之前提取的 MarginNote 链接
+    // 模板合并后，按证明字段的实际内容补应用回链。
     if (marginNoteLinks.length > 0) {
-      // KnowledgeBaseUtils.emitRuntimeLog('INFO', "🔗 开始处理合并模板前提取的 MarginNote 链接...");
       stepStart = this._makeCardPerfNow();
-      this.processExtractedMarginNoteLinks(note, marginNoteLinks);
-      this._recordMakeCardPerf(perf, "processExtractedMarginNoteLinks", stepStart, {
-        linkCount: marginNoteLinks.length,
-      });
+      const result = this.ensureProofLinkedNotesApplicationLinks(note);
+      this._recordMakeCardPerf(perf, "ensureProofLinkedNotesApplicationLinks", stepStart, result);
     }
     this._finishMakeCardPerf(perf, {
       status: "success",
@@ -10120,7 +10220,7 @@ class KnowledgeBaseTemplate {
           createChildUndoGrouping: false, cloneChildren: false, inheritLinks: false,
         });
         this.mergeKnowledgeSourceChecked(targetNote, extracted);
-        this.cleanupExtractedContentLinks(sourceNote, nonStructuralIndices);
+        this.cleanupExtractedContentLinks(sourceNote, this.getRawCommentIndicesForManagerIndices(sourceNote, nonStructuralIndices));
         sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
         this.autoMoveNewContentToField(targetNote, fallbackField, toBottom, false);
         return;
@@ -10150,7 +10250,7 @@ class KnowledgeBaseTemplate {
         throw new Error("字段副本不完整或包含额外内容，来源字段已保留");
       }
       this.mergeKnowledgeSourceChecked(targetNote, extracted);
-      this.cleanupExtractedContentLinks(sourceNote, currentFieldObj.excludingFieldBlockIndexArr);
+      this.cleanupExtractedContentLinks(sourceNote, rawIndices);
       sourceNote.removeCommentsByIndexArr(currentFieldObj.includingFieldBlockIndexArr);
       this.autoMoveNewContentToField(targetNote, targetFieldName, toBottom, false);
       KnowledgeBaseUtils.log("结束处理字段" + fieldName, "renewKnowledgeNotesInTransaction");
@@ -10905,6 +11005,68 @@ class KnowledgeBaseTemplate {
     // 检查是否有归类卡片的标题格式："xxx"相关 或 "xxx"："xxx"相关
     return /^“[^“]*”：“[^“]*”\s*相关.*$/.test(title) || 
            /^“[^“]+”\s*相关.*$/.test(title);
+  }
+
+  /**
+   * 只读识别未合并的纯粉色证明步骤子卡（colorIndex = 3），避免污染主搜索索引。
+   * 仅检查颜色、顶部摘录、标题/角色、已有评论字段结构及祖先语义，绝不读取媒体字节或触发写操作。
+   */
+  static isUnmergedProofStepPinkCard(note, context = {}) {
+    if (!note) return false;
+    const colorIdx = Number(note.colorIndex !== undefined ? note.colorIndex : (note.note && note.note.colorIndex));
+    if (colorIdx !== 3) return false;
+
+    const excerpt = String(
+      note.excerptText ||
+      note.mainExcerptText ||
+      (note.excerpt && note.excerpt.text) ||
+      ""
+    ).trim();
+    if (excerpt !== "") return false;
+
+    if (this.isClassificationNote(note) || this.isKnowledgeNote(note)) return false;
+
+    const title = String(note.noteTitle || note.title || "").replace(/\u00A0/g, " ").trim();
+    if (/^(?:【|反例(?:$|[:：\s])|注记(?:$|[:：\s])|注解(?:$|[:：\s])|注释(?:$|[:：\s]))/.test(title)) {
+      return false;
+    }
+
+    const rawComments = Array.isArray(note.MNComments)
+      ? note.MNComments
+      : (Array.isArray(note.comments) ? note.comments : []);
+    for (const cm of rawComments) {
+      if (!cm) continue;
+      const cType = String(cm.type || "");
+      if (cType === "HtmlNote" || cType === "HtmlComment") return false;
+      if (cm.q_htext || cm.q_hblank || cm.q_hpic || cm.paint || cm.drawing || cm.image) return false;
+      if ([
+        "drawingComment",
+        "imageComment",
+        "imageCommentWithDrawing",
+        "mergedImageComment",
+        "mergedImageCommentWithDrawing",
+      ].includes(cType)) {
+        return false;
+      }
+    }
+
+    if (context && context.underProofCard === true) return true;
+
+    const proofRoles = new Set(["命题", "例子", "反例", "思想方法"]);
+    const seen = new Set([note]);
+    let cur = note.parentNote || (note.note && note.note.parentNote) || null;
+    for (let depth = 0; cur && depth < 24; depth++) {
+      if (seen.has(cur)) break;
+      seen.add(cur);
+      const ancType = this.getNoteType(cur, true, false);
+      if (ancType && proofRoles.has(ancType)) return true;
+      if (this.isClassificationNote(cur)) {
+        const parsed = this.parseNoteTitle(cur) || {};
+        if (parsed.type && proofRoles.has(parsed.type)) return true;
+      }
+      cur = cur.parentNote || (cur.note && cur.note.parentNote) || null;
+    }
+    return false;
   }
 
   /**
@@ -11813,7 +11975,7 @@ class KnowledgeBaseTemplate {
    * KnowledgeBaseTemplate.retainFieldContentByName(note, "摘录区");
    * KnowledgeBaseTemplate.retainFieldContentByName(note, "摘录");
    */
-  static retainFieldContentByName(note, fieldName, all = false) {
+  static retainFieldContentByName(note, fieldName, all = false, options = {}) {
     let retainIndices = [];
 
     // 特殊处理：摘录区
@@ -11826,19 +11988,7 @@ class KnowledgeBaseTemplate {
       }
       // 摘录区处理逻辑与字段处理相同，跳到后面统一处理
     } else {
-      // 常规字段处理
-      let commentsObj = this.parseNoteComments(note);
-      let htmlCommentsObjArr = commentsObj.htmlCommentsObjArr;
-
-      // 查找指定名称的字段
-      let targetFieldObj = null;
-      for (let fieldObj of htmlCommentsObjArr) {
-        if (fieldObj.text.includes(fieldName)) {
-          targetFieldObj = fieldObj;
-          break;
-        }
-      }
-
+      const targetFieldObj = this.getHtmlFieldObjectByName(note, fieldName);
       if (!targetFieldObj) {
         MNUtil.showHUD(`未找到字段"${fieldName}"`);
         return false;
@@ -11853,37 +12003,31 @@ class KnowledgeBaseTemplate {
       }
     }
     
-    MNUtil.undoGrouping(() => {
+    let completed = false;
+    const retain = () => {
       try {
-        // 计算要删除的内容数量
-        let inverseIndices = this.getInverseCommentsIndexArr(note, retainIndices);
-        let deletedCount = inverseIndices.length;
-
-        note.removeCommentsByIndexArr(inverseIndices);
-
-        // 刷新卡片显示
-        note.refresh();
-
-        MNUtil.showHUD(`已删除 ${deletedCount} 条内容，保留了"${fieldName}"的 ${retainIndices.length} 条内容`, 0.5);
-
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-          level: "info",
-          message: `保留字段内容操作完成 - 字段：${fieldName}，保留：${retainIndices.length} 条，删除：${deletedCount} 条`,
-          source: "KnowledgeBaseTemplate.retainFieldContentByName"
-        });
-        
+        const original = this.getSafeComments(note, false);
+        const expected = retainIndices.map(index => this.knowledgeMergeCommentSignature(original[index]));
+        const removed = this.getInverseCommentsIndexArr(note, retainIndices);
+        if (removed.length) note.removeCommentsByIndexArr(removed);
+        const actual = this.getSafeComments(note, false);
+        if (actual.length !== expected.length ||
+            actual.some((comment, i) => this.knowledgeMergeCommentSignature(comment) !== expected[i])) {
+          throw new Error("保留的评论与预期不符");
+        }
+        completed = true;
+        if (!options.silent) {
+          note.refresh();
+          MNUtil.showHUD(`已删除 ${removed.length} 条内容，保留了"${fieldName}"的 ${retainIndices.length} 条内容`, 0.5);
+        }
       } catch (error) {
-        MNUtil.showHUD("操作失败：" + error.toString());
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', {
-          level: "error",
-          message: "保留字段内容失败：" + error.message,
-          source: "KnowledgeBaseTemplate.retainFieldContentByName"
-        });
-        return false;
+        MNUtil.showHUD("保留字段失败：" + (error.message || error));
+        KnowledgeBaseUtils.addErrorLog(error, "retainFieldContentByName");
       }
-    });
-    
-    return true;
+    };
+    if (options.undoGrouping === false) retain();
+    else MNUtil.undoGrouping(retain);
+    return completed;
   }
 
   /**
@@ -12922,13 +13066,8 @@ class KnowledgeBaseTemplate {
     
     // 获取字段的索引范围
     const fieldIndices = fieldObj.excludingFieldBlockIndexArr;
-    const maxIndex = Math.max(...fieldIndices);
-    
-    // 从下一个位置开始收集，但限制在字段范围内
-    for (let i = startIndex + 1; i <= maxIndex && i < comments.length; i++) {
-      // 只处理属于当前字段的评论
-      if (!fieldIndices.includes(i)) continue;
-      
+    for (const i of fieldIndices) {
+      if (i <= startIndex) continue;
       const comment = comments[i];
       if (!comment) continue;
       
@@ -12978,7 +13117,7 @@ class KnowledgeBaseTemplate {
     options.push(`[${icon}] ${content} 底部`);
     
     // 显示选择对话框
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       `选择【${icon} ${content}】内的具体位置`,
       "选择要插入的位置",
       0,
@@ -13034,86 +13173,29 @@ class KnowledgeBaseTemplate {
    * @returns {Object} 返回字段内的顶层结构
    */
   static parseFieldTopLevelStructure(note, fieldObj) {
-    const structure = {
-      independentComments: [],  // HtmlMarkdown 之前的独立评论
-      htmlMarkdownSections: []  // HtmlMarkdown 区块（包含其标题和范围）
-    };
-    
     const fieldIndices = fieldObj.excludingFieldBlockIndexArr;
-    const parsedComments = this.parseNoteComments(note);
-    
-    // 第一步：找出所有 HtmlMarkdown 的位置
-    const htmlMarkdownIndices = [];
-    for (let i = 0; i < fieldIndices.length; i++) {
-      const index = fieldIndices[i];
-      const comment = note.MNComments[index];
-      if (!comment) continue;
-      
-      // 跳过 HtmlComment（字段）
-      if (comment.text && comment.text.includes('<!-- ') && comment.text.includes(' -->')) {
-        continue;
-      }
-      
-      // 检查是否为 HtmlMarkdown 评论
-      const htmlMarkdownObj = parsedComments.htmlMarkdownCommentsObjArr.find(obj => obj.index === index);
+    const comments = note.MNComments;
+    const markdown = this.parseNoteComments(note).htmlMarkdownCommentsObjArr;
+    const markdownByIndex = new Map(markdown.map(section => [section.index, section]));
+    const independentComments = [], htmlMarkdownSections = [];
+    let section;
+    for (const index of fieldIndices) {
+      const comment = comments[index];
+      if (!comment || (comment.text && comment.text.includes('<!-- ') && comment.text.includes(' -->'))) continue;
+      const htmlMarkdownObj = markdownByIndex.get(index);
       if (htmlMarkdownObj) {
-        htmlMarkdownIndices.push({
-          index: index,
-          htmlMarkdownObj: htmlMarkdownObj
-        });
+        if (section) section.endIndex = index - 1;
+        const icon = HtmlMarkdownUtils.icons[htmlMarkdownObj.type] || '📄';
+        section = {
+          index, htmlMarkdownObj, displayText: `[${icon}] ${htmlMarkdownObj.content || ''}`,
+          startIndex: index, endIndex: fieldIndices[fieldIndices.length - 1],
+        };
+        htmlMarkdownSections.push(section);
+      } else if (!section) {
+        independentComments.push({ index, comment, displayText: this.formatCommentForDisplay(comment, index, note) });
       }
     }
-    
-    // 第二步：处理独立评论（只有第一个 HtmlMarkdown 之前的内容是独立的）
-    const firstHtmlMarkdownIndex = htmlMarkdownIndices.length > 0 ? htmlMarkdownIndices[0].index : null;
-    
-    for (let i = 0; i < fieldIndices.length; i++) {
-      const index = fieldIndices[i];
-      
-      // 如果有 HtmlMarkdown，且当前索引已经到达或超过第一个 HtmlMarkdown，停止收集独立评论
-      if (firstHtmlMarkdownIndex !== null && index >= firstHtmlMarkdownIndex) {
-        break;
-      }
-      
-      const comment = note.MNComments[index];
-      if (!comment) continue;
-      
-      // 跳过 HtmlComment（字段）
-      if (comment.text && comment.text.includes('<!-- ') && comment.text.includes(' -->')) {
-        continue;
-      }
-      
-      structure.independentComments.push({
-        index: index,
-        comment: comment,
-        displayText: this.formatCommentForDisplay(comment, index, note)
-      });
-    }
-    
-    // 第三步：创建 HtmlMarkdown 区块
-    for (let i = 0; i < htmlMarkdownIndices.length; i++) {
-      const { index, htmlMarkdownObj } = htmlMarkdownIndices[i];
-      const icon = HtmlMarkdownUtils.icons[htmlMarkdownObj.type] || '📄';
-      
-      let endIndex;
-      if (i < htmlMarkdownIndices.length - 1) {
-        // 不是最后一个，结束于下一个 HtmlMarkdown 之前
-        endIndex = htmlMarkdownIndices[i + 1].index - 1;
-      } else {
-        // 是最后一个，结束于字段末尾
-        endIndex = fieldIndices[fieldIndices.length - 1] || index;
-      }
-      
-      structure.htmlMarkdownSections.push({
-        index: index,
-        htmlMarkdownObj: htmlMarkdownObj,
-        displayText: `[${icon}] ${htmlMarkdownObj.content || ''}`,
-        startIndex: index,
-        endIndex: endIndex
-      });
-    }
-    
-    return structure;
+    return { independentComments, htmlMarkdownSections };
   }
 
   /**
@@ -13171,13 +13253,14 @@ class KnowledgeBaseTemplate {
    * @param {string} fieldName - 字段名称
    * @param {Function} callback - 回调函数，参数为选中的索引位置
    */
-  static showFieldInternalPositionDialog(note, fieldName, callback, previousDialog = null) {
-    const fieldObj = this.parseNoteComments(note).htmlCommentsObjArr.find(obj => obj.text.includes(fieldName));
+  static showFieldInternalPositionDialog(note, field, callback, previousDialog = null) {
+    const fieldObj = typeof field === "string" ? this.getHtmlFieldObjectByName(note, field) : field;
     if (!fieldObj) {
       callback(null);
       return;
     }
     
+    const fieldName = fieldObj.text;
     const structure = this.parseFieldTopLevelStructure(note, fieldObj);
     
     // 检查字段是否为空
@@ -13255,7 +13338,7 @@ class KnowledgeBaseTemplate {
     optionActions.push({type: 'fieldBottom'});
     
     // 显示选择对话框
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       `选择【${fieldName}】内的具体位置`,
       "点击带 ◆ 的项目可进入更精确的位置选择",
       0,
@@ -13295,7 +13378,7 @@ class KnowledgeBaseTemplate {
           // 用户点击了 HtmlMarkdown 标题，显示其内部位置选择
           this.showHtmlMarkdownInternalPositionDialog(note, action.section.htmlMarkdownObj, fieldObj, callback, () => {
             // 返回函数：重新显示当前对话框
-            this.showFieldInternalPositionDialog(note, fieldName, callback, previousDialog);
+            this.showFieldInternalPositionDialog(note, fieldObj, callback, previousDialog);
           });
           
         } else if (action.type === 'htmlMarkdownBottom') {
@@ -13323,146 +13406,46 @@ class KnowledgeBaseTemplate {
    * @param {Function} previousDialog - 返回上一层的函数
    */
   static showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog = null) {
-    // 构建显示选项
-    let displayOptions = commentOptions.map(item => {
-      let prefix = selectedIndices.has(item.index) ? "✅ " : "";
-      return prefix + item.display;
+    const redraw = () => this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog);
+    const useSelection = action => {
+      if (!selectedIndices.size) {
+        MNUtil.showHUD("没有选中任何内容");
+        return redraw();
+      }
+      action(Array.from(selectedIndices).sort((a, b) => a - b));
+    };
+    const toggle = index => {
+      if (selectedIndices.has(index)) selectedIndices.delete(index);
+      else selectedIndices.add(index);
+    };
+    const entries = [];
+    const add = (label, run) => entries.push({ label, run });
+    const allSelected = selectedIndices.size === commentOptions.length;
+    add(allSelected ? "⬜ 取消全选" : "☑️ 全选所有内容", () => {
+      if (allSelected) selectedIndices.clear();
+      else commentOptions.forEach(item => selectedIndices.add(item.index));
+      redraw();
     });
-    
-    // 添加全选/取消全选选项
-    let allSelected = selectedIndices.size === commentOptions.length;
-    let selectAllText = allSelected ? "⬜ 取消全选" : "☑️ 全选所有内容";
-    displayOptions.unshift(selectAllText);
-    
-    // 添加范围选择选项
-    displayOptions.splice(1, 0, "📍 选择范围");
-    
-    // 添加反选选项
-    displayOptions.splice(2, 0, "🔄 反选");
-    
-    // 添加分隔线和操作选项
-    if (previousDialog) {
-      displayOptions.push("⬅️ 返回上一层");
+    add("📍 选择范围", () => this.showRangeSelectDialog(note, commentOptions, selectedIndices, previousDialog));
+    add("🔄 反选", () => {
+      commentOptions.forEach(item => toggle(item.index));
+      redraw();
+    });
+    for (const item of commentOptions) {
+      add((selectedIndices.has(item.index) ? "✅ " : "") + item.display, () => {
+        toggle(item.index);
+        redraw();
+      });
     }
-    displayOptions.push("──────────────");
-    displayOptions.push("➡️ 移动选中项");
-    displayOptions.push("📤 提取选中项");
-    displayOptions.push("🗑️ 删除选中项");
-    
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-      "选择要移动的内容",
-      `已选中 ${selectedIndices.size}/${commentOptions.length} 项`,
-      0,
-      "取消",
-      displayOptions,
-      (alert, buttonIndex) => {
-        if (buttonIndex === 0) {
-          callback(null); // 用户取消
-          return;
-        }
-        
-        if (buttonIndex === 1) {
-          // 用户选择了全选/取消全选
-          if (allSelected) {
-            // 取消全选
-            selectedIndices.clear();
-          } else {
-            // 全选
-            commentOptions.forEach(item => {
-              selectedIndices.add(item.index);
-            });
-          }
-          
-          // 递归显示更新后的对话框
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          
-        } else if (buttonIndex === 2) {
-          // 用户选择了范围选择
-          this.showRangeSelectDialog(note, commentOptions, selectedIndices, previousDialog);
-          
-        } else if (buttonIndex === 3) {
-          // 用户选择了反选
-          const newSelectedIndices = new Set();
-          commentOptions.forEach(item => {
-            if (!selectedIndices.has(item.index)) {
-              newSelectedIndices.add(item.index);
-            }
-          });
-          
-          // 清空原集合并添加反选的项
-          selectedIndices.clear();
-          newSelectedIndices.forEach(index => selectedIndices.add(index));
-          
-          // 递归显示更新后的对话框
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          
-        } else if (buttonIndex === displayOptions.length) {
-          // 用户选择了"删除选中项"
-          if (selectedIndices.size === 0) {
-            MNUtil.showHUD("没有选中任何内容");
-            this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-            return;
-          }
-          
-          // 直接调用删除确认对话框
-          const selectedIndicesArray = Array.from(selectedIndices).sort((a, b) => a - b);
-          this.showDeleteConfirmDialog(note, selectedIndicesArray, () => {
-            // 返回函数：重新显示当前对话框
-            this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          });
-          
-        } else if (buttonIndex === displayOptions.length - 1) {
-          // 用户选择了"提取选中项"
-          if (selectedIndices.size === 0) {
-            MNUtil.showHUD("没有选中任何内容");
-            this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-            return;
-          }
-          
-          // 调用提取操作
-          const selectedIndicesArray = Array.from(selectedIndices).sort((a, b) => a - b);
-          this.performExtract(note, selectedIndicesArray);
-          
-        } else if (buttonIndex === displayOptions.length - 2) {
-          // 用户选择了"移动选中项"
-          if (selectedIndices.size === 0) {
-            MNUtil.showHUD("没有选中任何内容");
-            this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-            return;
-          }
-          
-          // 直接调用移动目标选择对话框
-          const selectedIndicesArray = Array.from(selectedIndices).sort((a, b) => a - b);
-          this.showMoveTargetSelectionDialog(note, selectedIndicesArray, () => {
-            // 返回函数：重新显示当前对话框
-            this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          });
-          
-        } else if (buttonIndex === displayOptions.length - 3) {
-          // 用户选择了分隔线，忽略并重新显示
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          
-        } else {
-          // 需要检查是否选择了返回选项
-          const returnIndex = previousDialog ? displayOptions.indexOf("⬅️ 返回上一层") : -1;
-          if (previousDialog && buttonIndex - 1 === returnIndex) {
-            // 用户选择了返回上一层
-            previousDialog();
-            return;
-          }
-          
-          // 用户选择了某个评论，切换选中状态
-          let selectedComment = commentOptions[buttonIndex - 4]; // 因为加了全选、范围选择和反选选项，所以索引要减4
-          
-          if (selectedIndices.has(selectedComment.index)) {
-            selectedIndices.delete(selectedComment.index);
-          } else {
-            selectedIndices.add(selectedComment.index);
-          }
-          
-          // 递归显示更新后的对话框
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-        }
+    if (previousDialog) add("⬅️ 返回上一层", previousDialog);
+    add("──────────────", redraw);
+    add("➡️ 移动选中项", () => useSelection(indices => this.showMoveTargetSelectionDialog(note, indices, redraw)));
+    add("📤 提取选中项", () => useSelection(indices => this.performExtract(note, indices)));
+    add("🗑️ 删除选中项", () => useSelection(indices => this.showDeleteConfirmDialog(note, indices, redraw)));
+    this.showCommentManagementDialog(note, "选择要移动的内容", `已选中 ${selectedIndices.size}/${commentOptions.length} 项`,
+      0, "取消", entries.map(entry => entry.label), (_, index) => {
+        if (index) entries[index - 1].run();
+        else if (callback) callback(null);
       }
     );
   }
@@ -13504,7 +13487,7 @@ class KnowledgeBaseTemplate {
     // 添加返回选项
     displayOptions.push("⬅️ 返回多选");
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "范围选择 - 第1步",
       "请选择起始评论",
       0,
@@ -13564,7 +13547,7 @@ class KnowledgeBaseTemplate {
     displayOptions.push("⬅️ 返回第1步");
     displayOptions.push("⬅️ 返回多选");
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "范围选择 - 第2步",
       `请选择结束评论\n已选择起始: #${startComment.index + 1}`,
       0,
@@ -13647,82 +13630,89 @@ class KnowledgeBaseTemplate {
     return options;
   }
 
+  static resolveCommentNoteForEdit(noteId) {
+    if (typeof MNUtil.getNoteById !== "function") return MNNote.new(noteId, false);
+    // An ID lookup in MNNote alone can return a cached wrapper after deletion.
+    const raw = MNUtil.getNoteById(noteId, false);
+    if (!raw || raw.noteId !== noteId) return null;
+    if (raw instanceof MNNote) return raw;
+    return new MNNote(raw, "MbBookNote");
+  }
+
+  // Index-based choices belong to the card and comment order that the user saw.
+  static captureCommentPopupTarget(note) {
+    const noteId = note.noteId, notebook = MNUtil.currentNotebookId;
+    const database = MNUtil.dbFolder, window = MNUtil.currentWindow;
+    const focusId = MNNote.focusNote?.noteId || noteId;
+    const snapshot = card => {
+      const rows = card.comments;
+      if (!Array.isArray(rows)) throw new Error("无法读取当前卡片的评论");
+      return [card.commentsRevision, this.extractionRowsSnapshot(rows)];
+    };
+    const [revision, contents] = snapshot(note);
+    return () => {
+      if (MNUtil.currentWindow !== window || MNUtil.currentNotebookId !== notebook || MNUtil.dbFolder !== database) return null;
+      const focus = MNNote.focusNote;
+      if (focus && focus.noteId !== focusId) return null;
+      const current = this.resolveCommentNoteForEdit(noteId);
+      if (!current || current.noteId !== noteId) return null;
+      const [nextRevision, nextContents] = snapshot(current);
+      return nextRevision === revision && nextContents === contents ? current : null;
+    };
+  }
+
+  static showCommentManagementDialog(note, title, message, style, cancel, options, tap) {
+    const resolve = this.captureCommentPopupTarget(note);
+    let answered = false;
+    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+      title, message, style, cancel, options, (alert, index) => {
+        if (answered) return;
+        answered = true;
+        if (!Number.isInteger(index) || index < 0 || index > options.length) return;
+        try {
+          if (resolve()) tap(alert, index);
+          else if (index) MNUtil.showHUD("卡片或评论已变化，请重新打开菜单");
+        } catch (error) {
+          MNUtil.showHUD(error.message || String(error));
+          MNUtil.addErrorLog(error, "showCommentManagementDialog", { noteId: note.noteId });
+        }
+      }
+    );
+  }
+
   /**
    * 通过弹窗管理评论（移动或删除）
    */
   static manageCommentsByPopup(note) {
-    // 定义选项和对应的处理函数
-    const optionHandlers = {
-      "📝 手动输入 Index": () => {
-        this.showCommentIndexInputDialog(note, (indices) => {
-          if (indices && indices.length > 0) {
-            this.showActionSelectionDialog(note, indices, () => {
-              // 返回函数：重新显示主菜单
-              this.manageCommentsByPopup(note);
-            });
-          }
-        }, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      },
-      
-      "✅ 多选评论内容": () => {
-        const allOptions = this.getAllCommentOptionsForMove(note);
-        const selectedIndices = new Set();
-        this.showCommentMultiSelectDialog(note, allOptions, selectedIndices, null, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      },
-      
-      "🔄 自动获取新内容": () => {
-        const moveCommentIndexArr = this.autoGetNewContentToMoveIndexArr(note);
-        if (moveCommentIndexArr.length === 0) {
-          MNUtil.showHUD("没有检测到新内容");
-          return;
-        }
-        this.showActionSelectionDialog(note, moveCommentIndexArr, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      },
-      
-      "Z️⃣ 最后一条评论": () => {
-        const moveCommentIndexArr = [note.comments.length - 1];
-        this.showActionSelectionDialog(note, moveCommentIndexArr, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      },
-      
-      "YZ 最后两条评论": () => {
-        const moveCommentIndexArr = [note.comments.length - 2, note.comments.length - 1];
-        this.showActionSelectionDialog(note, moveCommentIndexArr, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      },
-      
-      "📦 选择字段区域": () => {
-        this.showFieldSelectionForMove(note, (indices) => {
-          if (indices && indices.length > 0) {
-            this.showActionSelectionDialog(note, indices, () => {
-              // 返回函数：重新显示主菜单
-              this.manageCommentsByPopup(note);
-            });
-          }
-        }, () => {
-          // 返回函数：重新显示主菜单
-          this.manageCommentsByPopup(note);
-        });
-      }
+    const count = note?.comments?.length;
+    if (!count) {
+      MNUtil.showHUD("当前卡片没有评论");
+      return;
+    }
+    const back = () => this.manageCommentsByPopup(note);
+    const select = indices => {
+      if (indices && indices.length) this.showActionSelectionDialog(note, indices, back);
     };
-    
+    const optionHandlers = {
+      "📝 手动输入 Index": () => this.showCommentIndexInputDialog(note, select, back),
+      "✅ 多选评论内容": () => this.showCommentMultiSelectDialog(note, this.getAllCommentOptionsForMove(note), new Set(), null, back),
+      "🔄 自动获取新内容": () => {
+        const indices = this.autoGetNewContentToMoveIndexArr(note);
+        if (indices.length) select(indices);
+        else MNUtil.showHUD("没有检测到新内容");
+      },
+      "Z️⃣ 最后一条评论": () => select([count - 1]),
+      "YZ 最后两条评论": () => {
+        if (count < 2) MNUtil.showHUD("当前卡片不足两条评论");
+        else select([count - 2, count - 1]);
+      },
+      "📦 选择字段区域": () => this.showFieldSelectionForMove(note, select, back),
+    };
+
     // 提取选项列表
     const firstOptions = Object.keys(optionHandlers);
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "选择要管理的评论",
       "选择获取评论的方式",
       0,
@@ -13751,7 +13741,7 @@ class KnowledgeBaseTemplate {
       options.unshift("⬅️ 返回上一层");
     }
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "输入要移动的评论 Index",
       "❗️从 1 开始\n支持:\n- 单个序号: 1,2,3\n- 范围: 1-4 \n- 特殊字符: X(倒数第3条), Y(倒数第2条), Z(最后一条)\n- 组合使用: 1,3-5,Y,Z",
       2,
@@ -13790,21 +13780,21 @@ class KnowledgeBaseTemplate {
    * 显示字段选择对话框
    */
   static showFieldSelectionForMove(note, callback, previousDialog = null) {
-    const htmlCommentsTextArr = this.parseNoteComments(note).htmlCommentsTextArr;
+    const fields = this.parseNoteComments(note).htmlCommentsObjArr;
     
-    if (htmlCommentsTextArr.length === 0) {
+    if (fields.length === 0) {
       MNUtil.showHUD("当前笔记没有字段");
       callback(null);
       return;
     }
     
     // 构建选项数组
-    let options = [...htmlCommentsTextArr];
+    let options = fields.map(field => field.text);
     if (previousDialog) {
       options.unshift("⬅️ 返回上一层");
     }
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "选择字段区域",
       "选择要移动的字段内容",
       0,
@@ -13824,11 +13814,11 @@ class KnowledgeBaseTemplate {
         
         // 计算实际的字段索引
         const fieldIndex = previousDialog ? buttonIndex - 2 : buttonIndex - 1;
-        const selectedField = htmlCommentsTextArr[fieldIndex];
-        const indices = this.getHtmlCommentExcludingFieldBlockIndexArr(note, selectedField);
+        const selectedField = fields[fieldIndex];
+        const indices = selectedField.excludingFieldBlockIndexArr;
         
         if (indices.length === 0) {
-          MNUtil.showHUD(`字段"${selectedField}"下没有内容`);
+          MNUtil.showHUD(`字段"${selectedField.text}"下没有内容`);
           callback(null);
           return;
         }
@@ -13854,7 +13844,7 @@ class KnowledgeBaseTemplate {
       actionOptions.unshift("⬅️ 返回上一层");
     }
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "选择操作类型",
       `已选择 ${moveCommentIndexArr.length} 项内容`,
       0,
@@ -13896,58 +13886,23 @@ class KnowledgeBaseTemplate {
    * 显示移动目标选择对话框（第二层）
    */
   static showMoveTargetSelectionDialog(note, moveCommentIndexArr, previousDialog = null) {
-    const targetOptions = this.getHtmlCommentsTextArrForPopup(note);
-    
-    // 如果有上一层，添加返回选项
-    let options = [...targetOptions];
-    if (previousDialog) {
-      options.unshift("⬅️ 返回上一层");
-    }
-    
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    const targets = this.getCommentMoveTargetsForPopup(note);
+    const options = targets.map(target => target.label);
+    if (previousDialog) options.unshift("⬅️ 返回上一层");
+    this.showCommentManagementDialog(note,
       "选择移动的位置",
       `将移动 ${moveCommentIndexArr.length} 项内容\n点击字段或带 ◆ 的项目可选择更精确的位置`,
-      0,
-      "取消",
-      options,
-      (alert, buttonIndex) => {
-        if (buttonIndex === 0) return; // 取消
-        
-        // 如果有返回选项，处理返回
-        if (previousDialog && buttonIndex === 1) {
-          previousDialog();
-          return;
-        }
-        
-        // 根据是否有返回选项调整索引
-        const optionIndex = previousDialog ? buttonIndex - 2 : buttonIndex - 1;
-        const selectedOption = targetOptions[optionIndex];
-        
-        // 判断是否点击了字段区域
-        if (selectedOption && selectedOption.includes("区】----------") && !selectedOption.includes("摘录区")) {
-          // 提取字段名
-          const matches = selectedOption.match(/【(.+?)区】/);
-          if (matches && matches[1]) {
-            const fieldName = matches[1];
-            
-            // 显示第三层对话框
-            this.showFieldInternalPositionDialog(note, fieldName, (targetIndex) => {
-              if (targetIndex !== null) {
-                this.performMove(note, moveCommentIndexArr, targetIndex);
-              }
-            }, () => {
-              // 返回函数：重新显示当前对话框
-              this.showMoveTargetSelectionDialog(note, moveCommentIndexArr, previousDialog);
-            });
-            return;
-          }
-        }
-        
-        // 直接移动到选定位置
-        const targetIndex = this.getCommentsIndexArrToMoveForPopup(note)[optionIndex];
-        if (targetIndex !== null) {
-          this.performMove(note, moveCommentIndexArr, targetIndex);
-        }
+      0, "取消", options, (_, buttonIndex) => {
+        if (!buttonIndex) return;
+        if (previousDialog && buttonIndex === 1) return previousDialog();
+        const target = targets[buttonIndex - (previousDialog ? 2 : 1)];
+        const move = index => {
+          if (index !== null) this.performMove(note, moveCommentIndexArr, index);
+        };
+        if (target.field) {
+          this.showFieldInternalPositionDialog(note, target.field, move,
+            () => this.showMoveTargetSelectionDialog(note, moveCommentIndexArr, previousDialog));
+        } else move(target.index);
       }
     );
   }
@@ -13956,15 +13911,8 @@ class KnowledgeBaseTemplate {
    * 执行移动操作
    */
   static performMove(note, moveCommentIndexArr, targetIndex) {
-    MNUtil.undoGrouping(() => {
-      try {
-        note.moveCommentsByIndexArr(moveCommentIndexArr, targetIndex);
-        note.refresh();
-        // MNUtil.showHUD(`成功移动 ${moveCommentIndexArr.length} 项内容`);
-      } catch (error) {
-        MNUtil.showHUD("移动失败：" + error.message);
-        MNUtil.addErrorLog(error, "performMove", {noteId: note.noteId});
-      }
+    this.runVerifiedCommentEdit(note, current => {
+      if (!this.moveCommentsToInsertionIndex(current, moveCommentIndexArr, targetIndex)) throw new Error("移动位置无效");
     });
   }
   
@@ -14005,7 +13953,7 @@ class KnowledgeBaseTemplate {
       options.push("🗑️📋 确认并复制行内链接");
     }
     
-    UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+    this.showCommentManagementDialog(note,
       "确认删除",
       message,
       0,
@@ -14024,14 +13972,14 @@ class KnowledgeBaseTemplate {
         
         // 处理确认删除
         if (options[buttonIndex - 1] === "🗑️ 确认删除") {
-          this.performDelete(note, deleteCommentIndexArr);
+          if (this.performDelete(note, deleteCommentIndexArr)) MNUtil.showHUD(`成功删除 ${deleteCommentIndexArr.length} 条评论`);
           return;
         }
         
         // 处理确认并复制行内链接
         if (options[buttonIndex - 1] === "🗑️📋 确认并复制行内链接") {
           // 先显示输入引用词的对话框
-          UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+          this.showCommentManagementDialog(note,
             "复制 Markdown 类型链接",
             "输入引用词",
             2,
@@ -14058,11 +14006,10 @@ class KnowledgeBaseTemplate {
                 
                 // 生成 Markdown 链接
                 const mdLink = `[${refContent}](${linkUrl})`;
-                MNUtil.copy(mdLink);
-                MNUtil.showHUD(`已复制: ${mdLink}`);
-                
-                // 然后执行删除操作
-                this.performDelete(note, deleteCommentIndexArr);
+                if (this.performDelete(note, deleteCommentIndexArr)) {
+                  MNUtil.copy(mdLink);
+                  MNUtil.showHUD(`已复制: ${mdLink}`);
+                }
               }
             }
           );
@@ -14074,116 +14021,127 @@ class KnowledgeBaseTemplate {
   /**
    * 执行删除操作
    */
-  static performDelete(note, deleteCommentIndexArr) {
-    MNUtil.undoGrouping(() => {
-      try {
-        // 使用批量删除 API
-        note.removeCommentsByIndexArr(deleteCommentIndexArr);
-        
-        note.refresh();
-        MNUtil.showHUD(`成功删除 ${deleteCommentIndexArr.length} 条评论`);
-      } catch (error) {
-        MNUtil.showHUD("删除失败：" + error.message);
-        MNUtil.addErrorLog(error, "performDelete", {noteId: note.noteId});
-      }
+  static performDelete(note, indices) {
+    return this.runVerifiedCommentEdit(note, current => {
+      const rows = current.comments;
+      const selected = new Set(indices);
+      if (!selected.size || indices.some(i => !Number.isInteger(i) || i < 0 || i >= rows.length)) throw new Error("所选评论位置无效");
+      const expected = KnowledgeBaseCommentMove.signature(rows.filter((_, index) => !selected.has(index)));
+      current.removeCommentsByIndexArr(Array.from(selected).sort((a, b) => b - a));
+      if (KnowledgeBaseCommentMove.signature(current.comments) !== expected) throw new Error("删除结果与所选评论不符，请检查卡片");
     });
+  }
+
+  static runVerifiedCommentEdit(note, edit) {
+    const resolve = this.captureCommentPopupTarget(note);
+    let open = true, completed = false;
+    try {
+      MNUtil.undoGrouping(() => {
+        if (!open) return;
+        open = false;
+        const current = resolve();
+        if (!current) throw new Error("卡片或评论已变化，请重新打开菜单");
+        edit(current);
+        completed = true;
+        current.refresh();
+      }, note.notebookId || MNUtil.currentNotebookId);
+      if (!completed) throw new Error("评论操作未执行，请重新打开菜单");
+    } catch (error) {
+      if (!completed) throw error;
+      MNUtil.addErrorLog(error, "runVerifiedCommentEdit.refresh", { noteId: note.noteId });
+    } finally {
+      open = false;
+    }
+    return completed;
   }
 
   /**
    * 执行提取操作
    * 将选中的评论提取为新的子卡片
    */
-  static performExtract(note, extractCommentIndexArr) {
-    let extractResultNote
-    const rawExtractCommentIndexArr = this.getRawCommentIndicesForManagerIndices(note, extractCommentIndexArr);
-    // 第一步：创建子卡片
-    MNUtil.undoGrouping(() => {
-      try {
-        extractResultNote = this.extractComments(note, extractCommentIndexArr)
-        
-        // 刷新显示
-        extractResultNote.refresh();
-        note.refresh();
-        
-        MNUtil.showHUD(`成功提取 ${extractCommentIndexArr.length} 条评论为新卡片`);
-        
-        // 在脑图中聚焦新创建的卡片
-        MNUtil.focusNoteInMindMapById(extractResultNote.noteId, 0.5);
-        
-      } catch (error) {
-        MNUtil.showHUD("提取失败：" + error.message);
-        MNUtil.addErrorLog(error, "performExtract", {noteId: note.noteId});
-        return; // 出错则不显示后续对话框
-      }
-    });
-    
-    // 第二步：询问是否删除原评论
-    if (extractResultNote) {
-      // 延迟显示对话框，确保前面的操作完成
-      MNUtil.delay(0.5).then(() => {
-        UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-          "提取完成",
-          `已成功提取 ${extractCommentIndexArr.length} 条评论到新卡片。\n\n是否从原卡片中删除这些评论？`,
-          0,
-          "保留原评论",
-          ["删除原评论"],
-          (alert, buttonIndex) => {
-            if (buttonIndex === 1) {
-              // 用户选择删除原评论
-              MNUtil.undoGrouping(() => {
-                try {
-                  // 先清理被提取内容中链接对应卡片的反向链接（必须在删除前执行）
-                  this.cleanupExtractedContentLinks(note, rawExtractCommentIndexArr);
-                  
-                  // 然后使用批量删除 API
-                  note.removeCommentsByIndexArr(rawExtractCommentIndexArr);
-                  
-                  note.refresh();
-                  MNUtil.showHUD("已删除原卡片中的评论并清理相关链接");
-                  
-                } catch (error) {
-                  MNUtil.showHUD("删除原评论失败：" + error.message);
-                  MNUtil.addErrorLog(error, "performExtract.deleteOriginal", {noteId: note.noteId});
-                }
-              });
-              
-              // 询问是否制卡
-              this.showMakeNoteDialog(extractResultNote);
-            } else {
-              // 用户选择"保留原评论"
-              // 询问是否制卡
-              this.showMakeNoteDialog(extractResultNote);
-            }
-          }
-        );
-      });
+  static async performExtract(note, indices) {
+    try {
+      await this.extractCommentsWithConfirmation(note, indices, { offerMakeNote: true });
+    } catch (error) {
+      MNUtil.showHUD("提取失败：" + error.message);
+      KnowledgeBaseUtils.addErrorLog(error, "performExtract");
     }
+  }
+
+  static async extractCommentsWithConfirmation(note, indices, options = {}) {
+    const database = MNUtil.dbFolder;
+    const notebook = MNUtil.currentNotebookId, window = MNUtil.currentWindow;
+    const sourceId = note.noteId;
+    const originalFocus = MNNote.focusNote?.noteId;
+    const isCurrent = () => MNUtil.currentWindow === window && MNUtil.dbFolder === database && MNUtil.currentNotebookId === notebook &&
+      (!options.isCurrent || options.isCurrent());
+    if (!isCurrent()) throw new Error("评论面板已切换，已取消提取");
+    const rawIndices = options.rawIndices ? indices : this.getRawCommentIndicesForManagerIndices(note, indices);
+    if (!indices.length || rawIndices.length !== new Set(indices).size) throw new Error("所选评论的位置已变化");
+    const selected = new Set(rawIndices);
+    const before = this.getSafeComments(note, false);
+    const originalState = this.extractionRowsSnapshot(before);
+    let copy;
+    this.runVerifiedCommentEdit(note, source => {
+      if (!isCurrent()) throw new Error("评论面板已切换，已取消提取");
+      copy = this.extractComments(source, rawIndices, { rawIndices: true });
+      copy.refresh();
+    });
+    if (!copy) throw new Error("未能确认提取出的子卡片");
+    const copyId = copy.noteId;
+    const copyState = this.extractionRowsSnapshot(this.getSafeComments(copy, false));
+    if (!options.isCurrent) MNUtil.focusNoteInMindMapById(copyId, 0.5);
+    await MNUtil.delay(0.5);
+    const focus = MNNote.focusNote?.noteId;
+    if (!isCurrent() || (focus && focus !== originalFocus && focus !== copyId && focus !== sourceId)) return copy;
+    this.showCommentManagementDialog(copy, "提取完成", `已提取 ${selected.size} 条评论。是否从原卡片中删除这些评论？`,
+      0, "保留原评论", ["删除原评论"], (_, button) => {
+        if (!isCurrent()) return;
+        try {
+          const currentCopy = this.resolveCommentNoteForEdit(copyId);
+          if (!currentCopy) throw new Error("提取出的子卡片已不存在");
+          if (button === 1) {
+            const source = this.resolveCommentNoteForEdit(sourceId);
+            if (!source) throw new Error("原卡片已不存在");
+            this.runVerifiedCommentEdit(source, current => {
+              const copyAtWrite = this.resolveCommentNoteForEdit(copyId);
+              if (!isCurrent() || !copyAtWrite || this.extractionRowsSnapshot(this.getSafeComments(current, false)) !== originalState ||
+                  this.extractionRowsSnapshot(this.getSafeComments(copyAtWrite, false)) !== copyState) {
+                throw new Error("原卡片或子卡片内容已变化，已取消删除");
+              }
+              this.removeCopiedCommentRows(current, before, rawIndices);
+            });
+          }
+          if (options.isCurrent && isCurrent()) MNUtil.focusNoteInMindMapById(copyId, 0.5);
+          if (options.offerMakeNote) this.showMakeNoteDialog(currentCopy);
+        } catch (error) {
+          MNUtil.showHUD(error.message);
+          KnowledgeBaseUtils.addErrorLog(error, "extractComments.confirm");
+        } finally {
+          if (isCurrent() && options.refresh) options.refresh();
+        }
+      }
+    );
+    return copy;
   }
 
   static extractComments(note, extractCommentIndexArr, options = {}) {
     let clonedNote = null;
-    let addedAsChild = false;
+    let temporaryNote = null;
     try {
-      const rawExtractCommentIndexArr = this.getRawCommentIndicesForManagerIndices(note, extractCommentIndexArr);
-      KnowledgeBaseUtils.log("解析提取评论索引", "extractComments", {
-        selectedIndices: extractCommentIndexArr,
-        rawIndices: rawExtractCommentIndexArr,
-        rawCommentCount: this.getSafeComments(note, false).length,
-        managerCommentCount: this.getSafeComments(note, true).length,
-      });
-      if (rawExtractCommentIndexArr.length === 0) {
-        throw new Error("没有找到可提取的评论");
-      }
-
+      const requested = Array.from(new Set(extractCommentIndexArr));
+      const rawExtractCommentIndexArr = options.rawIndices ? requested : this.getRawCommentIndicesForManagerIndices(note, requested);
       const rawSourceComments = this.getSafeComments(note, false);
-      const sourceComments = rawExtractCommentIndexArr
-        .map(index => rawSourceComments[index])
-        .filter(Boolean);
-      if (sourceComments.length !== rawExtractCommentIndexArr.length) {
+      if (!requested.length || requested.length !== rawExtractCommentIndexArr.length ||
+          rawExtractCommentIndexArr.some(i => !Number.isInteger(i) || i < 0 || i >= rawSourceComments.length || !rawSourceComments[i])) {
         throw new Error("提取评论索引无效");
       }
+      const selectedSignatures = rawExtractCommentIndexArr.slice().sort((a, b) => a - b)
+        .map(i => this.getCommentExtractionSignature(rawSourceComments[i]));
 
-      clonedNote = note.clone(options.cloneChildren === false ? false : undefined);
+      clonedNote = note.clone(false);
+      if (!clonedNote?.noteId || clonedNote.noteId === note.noteId) throw new Error("未能创建独立的评论副本");
+      temporaryNote = clonedNote;
       const clonedHadExcerpt = this.noteHasExtractableExcerpt(clonedNote);
 
       // 删除克隆卡片的所有子卡片
@@ -14197,11 +14155,12 @@ class KnowledgeBaseTemplate {
       // 将克隆的笔记添加为原笔记的子卡片，再用空白卡 + mergeInto 转为非摘要形态。
       // 直接清空摘录字段会留下顶部空白，也会绕过 mergeInto 的链接迁移。
       note.addChild(clonedNote);
-      addedAsChild = true;
       clonedNote = this.toNoExcerptVersion(clonedNote, note, {
         allowTextExcerpt: true,
         createChildUndoGrouping: options.createChildUndoGrouping !== false,
       });
+      if (!clonedNote?.noteId || clonedNote.noteId === note.noteId) throw new Error("未能确认评论副本");
+      temporaryNote = clonedNote;
       this.removeConvertedSourceExcerptComment(clonedNote, clonedHadExcerpt);
       this.clearTitleForCommentExtraction(clonedNote);
 
@@ -14211,55 +14170,73 @@ class KnowledgeBaseTemplate {
         retainIndices,
         clonedCommentCount: clonedNote.comments ? clonedNote.comments.length : undefined,
       });
-      if (retainIndices.some(index => index < 0)) {
-        KnowledgeBaseUtils.log("克隆卡片评论签名匹配失败", "extractComments", {
-          selectedIndices: extractCommentIndexArr,
-          rawIndices: rawExtractCommentIndexArr,
-          retainIndices,
-          sourceCommentTypes: rawExtractCommentIndexArr.map(index => this.getCommentExtractionType(rawSourceComments[index])),
-          sourceCommentTexts: rawExtractCommentIndexArr.map(index => this.getSafeCommentText(rawSourceComments[index]).slice(0, 80)),
-          clonedCommentTypes: this.getSafeComments(clonedNote, false).map(comment => this.getCommentExtractionType(comment)),
-        });
-        throw new Error("克隆卡片中未找到被提取评论");
+      if (retainIndices.some(index => index < 0)) throw new Error("克隆卡片中未找到被提取评论");
+      const keep = new Set(retainIndices);
+      const indicesToDelete = [];
+      for (let i = clonedNote.comments.length - 1; i >= 0; i--) {
+        if (!keep.has(i)) indicesToDelete.push(i);
       }
-      
-      // 获取所有评论的索引，并排除要提取的评论
-      const allIndices = Array.from({length: clonedNote.comments.length}, (_, i) => i);
-      const indicesToDelete = allIndices.filter(i => !retainIndices.includes(i));
-      
-      // 从大到小排序，避免删除时索引变化
-      indicesToDelete.sort((a, b) => b - a);
-      
-      // 删除未选中的评论
-      clonedNote.removeCommentsByIndexArr(indicesToDelete);
-      
+      if (indicesToDelete.length) clonedNote.removeCommentsByIndexArr(indicesToDelete);
+      const copied = this.getSafeComments(clonedNote, false);
+      if (copied.length !== selectedSignatures.length ||
+          copied.some((row, i) => this.getCommentExtractionSignature(row) !== selectedSignatures[i])) {
+        throw new Error("子卡片的评论内容或顺序与所选评论不一致");
+      }
+
       // 处理链接关系继承
       if (options.inheritLinks !== false) this.handleExtractedNoteLinks(note, clonedNote, rawExtractCommentIndexArr);
 
-      addedAsChild = false;
       return clonedNote;
     } catch (error) {
-      if (addedAsChild && clonedNote) {
-        this.cleanupExtractCommentsTempNote(clonedNote);
-      }
+      if (temporaryNote) this.cleanupExtractCommentsTempNote(temporaryNote);
       KnowledgeBaseUtils.addErrorLog(error, "extractComments");
       throw error;
     }
   }
 
-  static extractCommentsAndSeparate(note, extractCommentIndexArr) {
-    MNUtil.undoGrouping(()=>{
+  static extractionRowsSnapshot(rows) {
+    // Convert bridged dictionaries to plain JSON before comparing native state.
+    return KnowledgeBasePlanCore.canonical(JSON.parse(JSON.stringify(rows)));
+  }
+
+  static removeCopiedCommentRows(note, before, indices, inheritLinks) {
+    const removed = new Set(indices);
+    const expected = before.filter((_, i) => !removed.has(i));
+    if (this.extractionRowsSnapshot(this.getSafeComments(note, false)) !== this.extractionRowsSnapshot(before)) throw new Error("来源评论已变化，已取消删除");
+    note.removeCommentsByIndexArr(Array.from(removed).sort((a, b) => b - a));
+    if (this.extractionRowsSnapshot(this.getSafeComments(note, false)) !== this.extractionRowsSnapshot(expected)) throw new Error("原评论删除未能核验，请检查卡片");
+    if (inheritLinks) inheritLinks();
+    this.cleanupExtractedContentLinks(note, indices, before, true);
+  }
+
+  static extractCommentsAndSeparate(note, indices) {
+    return MNUtil.undoGrouping(() => {
+      let pieces, sourceState;
       try {
-        const rawExtractCommentIndexArr = this.getRawCommentIndicesForManagerIndices(note, extractCommentIndexArr);
-        let extractedNote = this.extractComments(note, extractCommentIndexArr);
-        this.cleanupExtractedContentLinks(note, rawExtractCommentIndexArr);
-        note.removeCommentsByIndexArr(rawExtractCommentIndexArr);
-        this.splitComments(extractedNote);
+        const before = this.getSafeComments(note, false);
+        sourceState = this.extractionRowsSnapshot(before);
+        const rawIndices = this.getRawCommentIndicesForManagerIndices(note, indices);
+        if (!rawIndices.length || rawIndices.length !== new Set(indices).size) throw new Error("所选评论的位置已变化");
+        const extracted = this.extractComments(note, rawIndices, { rawIndices: true, cloneChildren: false, inheritLinks: false });
+        pieces = this.splitComments(extracted, { inheritLinks: false, disposableSource: true });
+        if (!pieces) {
+          this.cleanupExtractCommentsTempNote(extracted);
+          return false;
+        }
+        this.removeCopiedCommentRows(note, before, rawIndices, () => {
+          pieces.forEach(piece => this.handleExtractedNoteLinks(note, piece, rawIndices));
+        });
+        note.refresh();
+        return true;
       } catch (error) {
-        MNUtil.showHUD(error);
+        if (pieces && this.extractionRowsSnapshot(this.getSafeComments(note, false)) === sourceState) {
+          pieces.slice().reverse().forEach(piece => this.cleanupExtractCommentsTempNote(piece));
+        }
+        MNUtil.showHUD("提取并拆分失败：" + error.message);
         KnowledgeBaseUtils.addErrorLog(error, "extractCommentsAndSeparate");
+        return false;
       }
-    })
+    });
   }
 
   static clearTitleForCommentExtraction(note) {
@@ -14273,8 +14250,11 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} extractedNote - 提取出的卡片
    */
   static showMakeNoteDialog(extractedNote) {
-    // 延迟显示对话框，确保前面的操作完成
+    const database = MNUtil.dbFolder, notebook = MNUtil.currentNotebookId;
+    const isCurrent = () => database === MNUtil.dbFolder && notebook === MNUtil.currentNotebookId;
+    const id = extractedNote.noteId;
     MNUtil.delay(0.3).then(() => {
+      if (!isCurrent()) return;
       UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
         "制卡确认",
         "是否对提取的卡片进行制卡处理？",
@@ -14282,12 +14262,14 @@ class KnowledgeBaseTemplate {
         "取消",
         ["制卡"],
         (alert, buttonIndex) => {
-          if (buttonIndex === 1) {
+          if (buttonIndex === 1 && isCurrent()) {
             // 用户选择制卡
             MNUtil.undoGrouping(() => {
               try {
                 // 调用 KnowledgeBaseTemplate.makeNote 进行制卡
-                KnowledgeBaseTemplate.makeNote(extractedNote, false);
+                const target = MNNote.new(id, false);
+                if (!target) throw new Error("提取出的子卡片已不存在");
+                KnowledgeBaseTemplate.makeNote(target, false);
                 MNUtil.showHUD("制卡完成");
               } catch (error) {
                 MNUtil.showHUD("制卡失败：" + error.message);
@@ -14320,7 +14302,7 @@ class KnowledgeBaseTemplate {
           // 获取链接到的卡片 C
           const linkedNote = MNNote.new(comment.text);
           
-          if (linkedNote) {
+          if (linkedNote && linkedNote.noteId !== originalNote.noteId) {
             // 3. 检查 C 中是否有 A 的链接
             const linkedNoteComments = linkedNote.MNComments;
             let aLinkIndexInC = -1;
@@ -14368,65 +14350,43 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} originalNote - 原始卡片 A
    * @param {number[]} extractCommentIndexArr - 被提取的评论索引数组
    */
-  static cleanupExtractedContentLinks(originalNote, extractCommentIndexArr) {
+  static cleanupExtractedContentLinks(originalNote, rawIndices, originalComments = this.getSafeComments(originalNote, false), verify = false) {
     try {
-      const originalComments = this.getSafeComments(originalNote, false);
-      
-      // 遍历被提取的评论索引
-      for (const index of extractCommentIndexArr) {
-        const comment = originalComments[index];
-        const commentType = this.getCommentExtractionType(comment);
-        
-        // 检查是否为链接评论
-        if (comment && commentType === "linkComment") {
-          // 获取链接指向的卡片
-          const linkedNote = MNNote.new(this.getSafeCommentText(comment));
-          
-          if (linkedNote) {
-            // 解析链接卡片的结构
-            const commentsObj = this.parseNoteComments(linkedNote);
-            const htmlCommentsArr = commentsObj.htmlCommentsObjArr;
-            
-            if (htmlCommentsArr.length > 0) {
-              // 获取最后一个字段
-              const lastField = htmlCommentsArr[htmlCommentsArr.length - 1];
-              const fieldIndices = lastField.excludingFieldBlockIndexArr;
-              
-              // 准备要删除的索引
-              const indicesToRemove = [];
-              const originalNoteUrl = originalNote.noteId.toNoteURL();
-              
-              // 检查最后字段中的每个评论
-              for (const fieldIndex of fieldIndices) {
-                const fieldComment = linkedNote.MNComments[fieldIndex];
-                
-                if (fieldComment && fieldComment.type === "linkComment") {
-                  // 检查是否指向原卡片 A
-                  const linkedNoteInField = MNNote.new(fieldComment.text);
-                  if (linkedNoteInField && linkedNoteInField.noteId === originalNote.noteId) {
-                    const rawFieldIndex = this.getRawCommentIndexForManagerIndex(linkedNote, fieldIndex);
-                    indicesToRemove.push(rawFieldIndex >= 0 ? rawFieldIndex : fieldIndex);
-                  }
-                }
-              }
-              
-              // 从大到小排序并删除
-              if (indicesToRemove.length > 0) {
-                indicesToRemove.sort((a, b) => b - a);
-                for (const indexToRemove of indicesToRemove) {
-                  linkedNote.removeCommentByIndex(indexToRemove);
-                }
-                linkedNote.refresh();
-              }
-            }
+      const selected = new Set(rawIndices);
+      const counts = new Map();
+      const sourceId = String(originalNote.noteId).toUpperCase();
+      originalComments.forEach((row, index) => {
+        const id = KnowledgeBaseUtils.getStandaloneCommentLinkTarget(row);
+        if (!id || id === sourceId) return;
+        const count = counts.get(id) || { removed: 0, kept: 0 };
+        if (selected.has(index)) count.removed++;
+        else count.kept++;
+        counts.set(id, count);
+      });
+      for (const [id, count] of counts) {
+        if (!count.removed) continue;
+        const target = MNNote.new(id, false);
+        if (!target) continue;
+        const fields = this.parseNoteComments(target).htmlCommentsObjArr;
+        if (!fields.length) continue;
+        const rows = this.getSafeComments(target, false);
+        const indices = this.getRawCommentIndicesForManagerIndices(target, fields[fields.length - 1].excludingFieldBlockIndexArr);
+        const backlinks = indices.filter(i => KnowledgeBaseUtils.getStandaloneCommentLinkTarget(rows[i]) === sourceId)
+          .sort((a, b) => b - a);
+        const toRemove = backlinks.slice(0, Math.min(count.removed, Math.max(0, backlinks.length - count.kept)));
+        if (toRemove.length) {
+          const removing = new Set(toRemove);
+          const expected = verify ? this.extractionRowsSnapshot(rows.filter((_, i) => !removing.has(i))) : null;
+          target.removeCommentsByIndexArr(toRemove);
+          if (verify && this.extractionRowsSnapshot(this.getSafeComments(target, false)) !== expected) {
+            throw new Error("回链删除未生效");
           }
+          target.refresh();
         }
       }
     } catch (error) {
-      MNUtil.addErrorLog(error, "cleanupExtractedContentLinks", {
-        originalNoteId: originalNote.noteId
-      });
-      // 不抛出错误，让主流程继续
+      KnowledgeBaseUtils.addErrorLog(error, "cleanupExtractedContentLinks");
+      if (verify) throw new Error("原评论已删除，回链清理未完成：" + error.message);
     }
   }
 
@@ -14435,83 +14395,60 @@ class KnowledgeBaseTemplate {
    * 将包含多条评论的卡片拆分成多张独立卡片，每张卡片只保留一条评论
    * @param {MNNote} note - 要拆分的卡片
    */
-  static splitComments(note) {
-    // 检查评论数量
-    if (!note || note.comments.length < 2) {
+  static splitComments(note, options = {}) {
+    const before = note && this.getSafeComments(note, false);
+    if (!before || before.length < 2) {
       MNUtil.showHUD("卡片评论少于2条，无需拆分");
-      return;
+      return before?.length === 1 ? [note] : null;
     }
-    
-    const parentNote = note.parentNote;
-    const commentCount = note.comments.length;
-    
-    MNUtil.undoGrouping(() => {
+    const parent = note.parentNote || note;
+    const database = MNUtil.dbFolder, notebook = MNUtil.currentNotebookId;
+    return MNUtil.undoGrouping(() => {
+      const clones = [];
+      let removingOriginal = false;
       try {
-        // 克隆 n-1 张卡片
-        const clonedNotes = [];
-        for (let i = 1; i < commentCount; i++) {
-          const clonedNote = note.clone();
-          this.clearTitleForCommentExtraction(clonedNote);
-          
-          // 删除克隆卡片的子卡片
-          if (clonedNote.childNotes && clonedNote.childNotes.length > 0) {
-            for (let j = clonedNote.childNotes.length - 1; j >= 0; j--) {
-              clonedNote.childNotes[j].removeFromParent();
-            }
+        for (let i = 1; i < before.length; i++) {
+          const clone = note.clone(false);
+          if (!clone || clone.noteId === note.noteId) throw new Error("未能创建独立的评论副本");
+          clones.push(clone);
+          this.clearTitleForCommentExtraction(clone);
+          const expected = this.getCommentExtractionSignature(before[i]);
+          const rows = this.getSafeComments(clone, false);
+          const keep = rows[i] && this.getCommentExtractionSignature(rows[i]) === expected ? i :
+            this.resolveClonedCommentIndicesBySourceIndices(note, [i], clone)[0];
+          if (keep < 0) throw new Error("副本中未找到所选评论");
+          const discard = [];
+          for (let j = rows.length - 1; j >= 0; j--) if (j !== keep) discard.push(j);
+          if (discard.length) clone.removeCommentsByIndexArr(discard);
+          const copied = this.getSafeComments(clone, false);
+          if (copied.length !== 1 || this.getCommentExtractionSignature(copied[0]) !== expected) {
+            throw new Error("拆分副本的评论内容未能核验");
           }
-          
-          // 只保留第 i 条评论
-          const indicesToDelete = [];
-          for (let j = 0; j < clonedNote.comments.length; j++) {
-            if (j !== i) {
-              indicesToDelete.push(j);
-            }
-          }
-          indicesToDelete.sort((a, b) => b - a);
-          clonedNote.removeCommentsByIndexArr(indicesToDelete);
-          
-          // 添加到父卡片（如果有父卡片）或作为原卡片的兄弟节点
-          if (parentNote) {
-            parentNote.addChild(clonedNote);
-          } else {
-            note.addChild(clonedNote);
-          }
-          
-          this.handleExtractedNoteLinks(note, clonedNote, [i]);
-          
-          clonedNotes.push(clonedNote);
+          parent.addChild(clone);
+          if (clone.parentNote?.noteId !== parent.noteId) throw new Error("拆分副本的位置未能核验");
         }
-        
-        // 原卡片只保留第一条评论
-        const originalIndicesToDelete = [];
-        for (let i = 1; i < note.comments.length; i++) {
-          originalIndicesToDelete.push(i);
-        }
-        
-        if (originalIndicesToDelete.length > 0) {
-          this.cleanupExtractedContentLinks(note, originalIndicesToDelete);
-        }
-        
-        originalIndicesToDelete.sort((a, b) => b - a);
-        note.removeCommentsByIndexArr(originalIndicesToDelete);
+        const indices = before.map((_, i) => i).slice(1);
+        removingOriginal = true;
+        this.removeCopiedCommentRows(note, before, indices, () => {
+          if (options.inheritLinks !== false) clones.forEach((clone, i) => this.handleExtractedNoteLinks(note, clone, [i + 1]));
+        });
         this.clearTitleForCommentExtraction(note);
-        
-        // 刷新显示
         note.refresh();
-        clonedNotes.forEach(n => n.refresh());
-        
-        MNUtil.showHUD(`✅ 成功拆分为 ${commentCount} 张卡片`);
-        
-        // 聚焦第一张克隆的卡片（可选）
-        if (clonedNotes.length > 0) {
-          MNUtil.delay(0.3).then(() => {
-            MNUtil.focusNoteInMindMapById(clonedNotes[0].noteId, 0.3);
-          });
-        }
-        
+        clones.forEach(clone => clone.refresh());
+        MNUtil.showHUD(`成功拆分为 ${before.length} 张卡片`);
+        MNUtil.delay(0.3).then(() => {
+          if (database === MNUtil.dbFolder && notebook === MNUtil.currentNotebookId) MNUtil.focusNoteInMindMapById(clones[0].noteId, 0.3);
+        });
+        return [note, ...clones];
       } catch (error) {
+        // Once original rows could have been removed, their verified copies must remain recoverable.
+        if (!removingOriginal || options.disposableSource ||
+            this.extractionRowsSnapshot(this.getSafeComments(note, false)) === this.extractionRowsSnapshot(before)) {
+          clones.forEach(clone => this.cleanupExtractCommentsTempNote(clone));
+        }
         MNUtil.showHUD("拆分失败：" + error.message);
-        MNUtil.addErrorLog(error, "splitComments", {noteId: note.noteId});
+        KnowledgeBaseUtils.addErrorLog(error, "splitComments");
+        return null;
       }
     });
   }
@@ -14523,150 +14460,34 @@ class KnowledgeBaseTemplate {
    * 过滤掉包含"关键词"的字段
    * 包含 HtmlMarkdown 评论作为可展开选项
    */
-  static getHtmlCommentsTextArrForPopup(note) {
-    const parsedComments = this.parseNoteComments(note);
-    const htmlCommentsObjArr = parsedComments.htmlCommentsObjArr;
-    const htmlMarkdownCommentsObjArr = parsedComments.htmlMarkdownCommentsObjArr;
-    
-    let htmlCommentsTextArrForMove = [
-      "🔝🔝🔝🔝卡片最顶端🔝🔝🔝🔝",
-      "----------【摘录区】----------",
+  static getCommentMoveTargetsForPopup(note) {
+    const parsed = this.parseNoteComments(note);
+    const fields = parsed.htmlCommentsObjArr;
+    const excerpt = this.getExcerptBlockIndexArr(note, false, parsed);
+    const targets = [
+      { label: "🔝🔝🔝🔝卡片最顶端🔝🔝🔝🔝", index: 0 },
+      { label: "----------【摘录区】----------", index: excerpt.length ? excerpt[excerpt.length - 1] + 1 : 0 },
     ];
-    
-    // 过滤掉包含"关键词"的字段
-    let filteredHtmlCommentsObjArr = htmlCommentsObjArr.filter(obj => !obj.text.includes("关键词"));
-    
-    // 构建一个包含字段和 HtmlMarkdown 评论的综合数组，按索引排序
-    let allStructuralElements = [];
-    
-    // 添加字段
-    filteredHtmlCommentsObjArr.forEach(field => {
-      allStructuralElements.push({
-        type: 'field',
-        index: field.index,
-        text: field.text,
-        obj: field
-      });
+    // The existing menu reserves the final section for card-end placement.
+    fields.slice(0, -1).forEach((field, i) => {
+      if (field.text.includes("关键词")) return;
+      const bottom = fields[i + 1].index;
+      targets.push(
+        { label: `----------【${field.text.trim()}区】----------`, index: bottom, field },
+        { label: "🔝 Top 🔝", index: field.index + 1 },
+        { label: "⬇️ Bottom ⬇️", index: bottom }
+      );
     });
-    
-    // 添加 HtmlMarkdown 评论
-    htmlMarkdownCommentsObjArr.forEach(mdComment => {
-      allStructuralElements.push({
-        type: 'htmlMarkdown',
-        index: mdComment.index,
-        obj: mdComment
-      });
-    });
-    
-    // 按索引排序
-    allStructuralElements.sort((a, b) => a.index - b.index);
-    
-    // 构建显示选项
-    for (let i = 0; i < allStructuralElements.length; i++) {
-      const element = allStructuralElements[i];
-      
-      if (element.type === 'field') {
-        // 如果是原始列表中的最后一个字段，跳过
-        let originalIndex = htmlCommentsObjArr.findIndex(obj => obj.index === element.obj.index);
-        let lastOriginalIndex = htmlCommentsObjArr.length - 1;
-        if (originalIndex === lastOriginalIndex) continue;
-        
-        let text = element.text.trim();
-        htmlCommentsTextArrForMove.push(
-          "----------【"+ text +"区】----------"
-        );
-        htmlCommentsTextArrForMove.push("🔝 Top 🔝");
-        htmlCommentsTextArrForMove.push("⬇️ Bottom ⬇️");
-        
-      } else if (element.type === 'htmlMarkdown') {
-        // HtmlMarkdown 评论不在第二层显示
-        // 它们会在点击字段区域后的第三层显示
-        continue;
-      }
-    }
-
-    htmlCommentsTextArrForMove.push("⬇️⬇️⬇️⬇️ 卡片最底端 ⬇️⬇️⬇️⬇️");
-
-    return htmlCommentsTextArrForMove;
+    targets.push({ label: "⬇️⬇️⬇️⬇️ 卡片最底端 ⬇️⬇️⬇️⬇️", index: note.comments.length });
+    return targets;
   }
-  /**
-   * 获取 getHtmlCommentsTextArrForPopup 获得的数组所对应要移动的 Index 构成的数组
-   * 
-   * 必须与 getHtmlCommentsTextArrForPopup 的逻辑完全对应
-   */
+
+  static getHtmlCommentsTextArrForPopup(note) {
+    return this.getCommentMoveTargetsForPopup(note).map(target => target.label);
+  }
+
   static getCommentsIndexArrToMoveForPopup(note) {
-    const parsedComments = this.parseNoteComments(note);
-    const htmlCommentsObjArr = parsedComments.htmlCommentsObjArr;
-    const htmlMarkdownCommentsObjArr = parsedComments.htmlMarkdownCommentsObjArr;
-    
-    let commentsIndexArrToMove = [
-      0,  // 对应："🔝🔝🔝🔝卡片最顶端 🔝🔝🔝🔝"
-    ];
-    
-    // 摘录区
-    let excerptBlockIndexArr = this.getExcerptBlockIndexArr(note);
-    if (excerptBlockIndexArr.length == 0) {
-      commentsIndexArrToMove.push(0); // 对应："----------【摘录区】----------"
-    } else {
-      commentsIndexArrToMove.push(excerptBlockIndexArr[excerptBlockIndexArr.length - 1] + 1);
-    }
-    
-    // 过滤掉包含"关键词"的字段
-    let filteredHtmlCommentsObjArr = htmlCommentsObjArr.filter(obj => !obj.text.includes("关键词"));
-    
-    // 构建综合数组（与 getHtmlCommentsTextArrForPopup 保持一致）
-    let allStructuralElements = [];
-    
-    filteredHtmlCommentsObjArr.forEach(field => {
-      allStructuralElements.push({
-        type: 'field',
-        index: field.index,
-        text: field.text,
-        obj: field
-      });
-    });
-    
-    htmlMarkdownCommentsObjArr.forEach(mdComment => {
-      allStructuralElements.push({
-        type: 'htmlMarkdown',
-        index: mdComment.index,
-        obj: mdComment
-      });
-    });
-    
-    allStructuralElements.sort((a, b) => a.index - b.index);
-    
-    // 构建索引数组
-    for (let i = 0; i < allStructuralElements.length; i++) {
-      const element = allStructuralElements[i];
-      
-      if (element.type === 'field') {
-        // 检查是否是最后一个字段
-        let originalIndex = htmlCommentsObjArr.findIndex(obj => obj.index === element.obj.index);
-        let lastOriginalIndex = htmlCommentsObjArr.length - 1;
-        if (originalIndex === lastOriginalIndex) continue;
-        
-        // 找到下一个字段的索引
-        let nextFieldIndex;
-        if (originalIndex + 1 < htmlCommentsObjArr.length) {
-          nextFieldIndex = htmlCommentsObjArr[originalIndex + 1].index;
-        } else {
-          nextFieldIndex = note.comments.length;
-        }
-        
-        commentsIndexArrToMove.push(nextFieldIndex); // 对应："----------【xxx区】----------"
-        commentsIndexArrToMove.push(element.obj.index + 1); // 对应："🔝 Top 🔝"
-        commentsIndexArrToMove.push(nextFieldIndex); // 对应："⬇️ Bottom ⬇️"
-        
-      } else if (element.type === 'htmlMarkdown') {
-        // HtmlMarkdown 评论不在第二层显示，不需要添加索引
-        continue;
-      }
-    }
-
-    commentsIndexArrToMove.push(note.comments.length); // 对应："⬇️⬇️⬇️⬇️ 卡片最底端 ⬇️⬇️⬇️⬇️"
-
-    return commentsIndexArrToMove;
+    return this.getCommentMoveTargetsForPopup(note).map(target => target.index);
   }
 
   /**
@@ -14713,38 +14534,20 @@ class KnowledgeBaseTemplate {
       return [];
     }
     
-    // 检查目标字段是否存在
-    let fieldExists = false;
-    
-    // 特殊处理摘录区
-    if (resolvedField === "摘录" || resolvedField === "摘录区") {
-      fieldExists = true;  // 摘录区始终存在
-    } else {
-      // 检查 HTML 字段
-      let htmlCommentsTextArr = this.parseNoteComments(note).htmlCommentsTextArr;
-      fieldExists = htmlCommentsTextArr.some(text => text.includes(resolvedField));
-    }
-    
-    if (!fieldExists) {
+    if (this.getFieldInsertionIndex(note, resolvedField, toBottom) < 0) {
       MNUtil.showHUD(`未找到字段"${resolvedField}"，请检查字段名称`);
       return [];
     }
 
-    // 在移动之前先提取 markdown 链接
-    let marginNoteLinks = this.extractMarginNoteLinksFromComments(note, indexArr);
-    
-    // 执行移动操作
-    this.moveCommentsArrToField(note, indexArr, field, toBottom);
+    return this.moveCommentsToFieldWithLinks(note, indexArr, field, toBottom, handleInlineLink);
+  }
 
-    if (!["证明", "反例", "原理"].includes(this.normalizeFieldName(resolvedField))) {
-      return indexArr;
-    }
-
-    // 处理之前提取的 MarginNote 链接
-    if (marginNoteLinks.length > 0 && handleInlineLink) {  // 定义类型不处理
-      this.processExtractedMarginNoteLinks(note, marginNoteLinks);
-    }
-    
+  static moveCommentsToFieldWithLinks(note, indexArr, field, toBottom = true, handleInlineLink = true) {
+    const resolvedField = this.resolveFieldName(field, this.getNoteType(note));
+    const updateLinks = handleInlineLink && ["证明", "反例", "原理"].includes(this.normalizeFieldName(resolvedField));
+    const links = updateLinks ? this.extractMarginNoteLinksFromComments(note, indexArr) : [];
+    if (this.moveCommentsArrToField(note, indexArr, field, toBottom) === false) return [];
+    if (links.length) this.ensureApplicationLinksForUrls(note, [...new Set(links.map(link => link.url))], { strict: true });
     return indexArr;
   }
 
@@ -14842,60 +14645,64 @@ class KnowledgeBaseTemplate {
    * KnowledgeBaseTemplate.moveCommentsArrToField(命题Note, "1-3", "证明");  // 实际移动到 "证明" 字段
    */
   static moveCommentsArrToField(note, indexArr, field, toBottom = true, noteType) {
-    // 【新增】根据卡片类型解析实际字段名（支持字段别名）
-    const resolvedNoteType = noteType || this.getNoteType(note);
-    const resolvedField = this.resolveFieldName(field, resolvedNoteType);
+    const resolvedField = this.resolveFieldName(field, noteType || this.getNoteType(note));
+    const target = this.getFieldInsertionIndex(note, resolvedField, toBottom);
+    return this.moveCommentsToInsertionIndex(note, indexArr, target);
+  }
 
-    let getHtmlCommentsTextArrForPopup = this.getHtmlCommentsTextArrForPopup(note);
-    let commentsIndexArrToMove = this.getCommentsIndexArrToMoveForPopup(note);
+  static moveCommentsToInsertionIndex(note, indexArr, target) {
+    const count = note.comments.length;
+    if (!Number.isInteger(target) || target < 0 || target > count) return false;
+    const selected = typeof indexArr === "string" ? indexArr.parseCommentIndices(count) : indexArr;
+    if (!Array.isArray(selected) || !selected.length ||
+        selected.some(index => !Number.isInteger(index) || index < 0 || index >= count)) return false;
+    const indices = Array.from(new Set(selected)).sort((a, b) => a - b);
+    const left = indices.filter(index => index < target);
+    const selectedSet = new Set(indices);
+    const rest = Array.from({ length: count }, (_, index) => index).filter(index => !selectedSet.has(index));
+    const split = target - left.length;
+    const order = rest.slice(0, split).concat(indices, rest.slice(split));
+    const raw = this.getSafeComments(note, false);
+    const expected = order.map(index => this.getLegacyCommentContentSignature(raw[index]));
+    if (typeof note.sortCommentsByNewIndices === "function") {
+      if (order.every((source, dest) => source === dest)) return true;
+      const destinations = new Array(count);
+      order.forEach((source, dest) => { destinations[source] = dest; });
+      note.sortCommentsByNewIndices(destinations);
+    } else {
+      // Older wrappers move only one side of a boundary per call. Moving the
+      // left side first preserves the original indices of the right side.
+      const right = indices.slice(left.length);
+      if (left.length) note.moveCommentsByIndexArr(left, target);
+      const gap = right.findIndex((index, offset) => index !== target + offset);
+      if (gap >= 0) note.moveCommentsByIndexArr(right.slice(gap), target + gap);
+    }
+    const after = this.getSafeComments(note, false);
+    if (after.length !== count || after.some((comment, i) => this.getLegacyCommentContentSignature(comment) !== expected[i])) {
+      throw new Error("评论顺序与所选位置不符，已停止后续操作");
+    }
+    return true;
+  }
 
-    let targetIndex = -1
-
-    // 标准化字段名称，支持"摘录"和"摘录区"的简写
-    let normalizedField = resolvedField;  // 【修改】使用解析后的字段名
+  static getFieldInsertionIndex(note, resolvedField, toBottom = true) {
     if (resolvedField === "摘录" || resolvedField === "摘录区") {
-      normalizedField = "摘录区";  // 统一为"摘录区"以匹配"----------【摘录区】----------"
+      if (!toBottom) return 0;
+      const excerpt = this.getExcerptBlockIndexArr(note);
+      return excerpt.length ? excerpt[excerpt.length - 1] + 1 : 0;
     }
-    
-    getHtmlCommentsTextArrForPopup.forEach((text, index) => {
-      if (text.includes(normalizedField)) {
-        if (normalizedField === "摘录区" && !toBottom) {
-          // 摘录区没有单独的 Top 选项，直接移动到卡片最顶端
-          const excerptIndexArr = this.getExcerptBlockIndexArr(note, true);
-          targetIndex = excerptIndexArr.length > 0 ? excerptIndexArr[0] : 0;
-        } else if (toBottom) {
-          targetIndex = commentsIndexArrToMove[index]
-        } else {
-          targetIndex = commentsIndexArrToMove[index+1]  // 注意这里的 Arr 是因为 commentsIndexArrToMove 里的内容是 xx 区+top+bottom 组合
-        }
-      }
-    })
+    if (typeof resolvedField !== "string" || !resolvedField.trim()) return -1;
+    const parsed = this.parseNoteComments(note);
+    const name = this.normalizeFieldName(resolvedField);
+    const position = parsed.htmlCommentsTextArr.findIndex(text => this.normalizeFieldName(text) === name);
+    if (position < 0) return -1;
+    const fields = parsed.htmlCommentsObjArr;
+    if (!toBottom) return fields[position].index + 1;
+    return fields[position + 1] ? fields[position + 1].index : note.comments.length;
+  }
 
-    if (targetIndex === -1) {
-      // 此时要判断是否是最后一个字段，因为最后一个字段没有弄到弹窗里，所以上面的处理排除了最后一个字段
-      let htmlCommentsTextArr = this.parseNoteComments(note).htmlCommentsTextArr;
-      if (htmlCommentsTextArr.length>0) {
-        if (htmlCommentsTextArr[htmlCommentsTextArr.length - 1].includes(normalizedField)) {  // 【修改】使用 normalizedField 而不是 field
-          if (toBottom) {
-            targetIndex = note.comments.length; // 移动到卡片最底端
-          } else {
-            // 获取最后一个字段的 index
-            let htmlCommentsObjArr = this.parseNoteComments(note).htmlCommentsObjArr;
-            targetIndex = htmlCommentsObjArr[htmlCommentsObjArr.length - 1].index + 1; // 移动到最后一个字段的下方
-          }
-        }
-      }
-    }
-    let arr = []
-    if (targetIndex !== -1) {
-      // 如果是字符串就处理为数组
-      if (typeof indexArr === "string") {
-        arr = indexArr.parseCommentIndices(note.comments.length);
-      } else {
-        arr = indexArr;
-      }
-      note.moveCommentsByIndexArr(arr, targetIndex)
-    }
+  static requireMergeField(note, field) {
+    const resolved = this.resolveFieldName(field, this.getNoteType(note));
+    if (this.getFieldInsertionIndex(note, resolved) < 0) throw new Error(`目标卡片缺少「${resolved}」字段，已停止合并`);
   }
 
 
@@ -15369,10 +15176,9 @@ class KnowledgeBaseTemplate {
    * 
    * all: 是否是所有，包括可能存在的文本评论
    */
-  static getExcerptBlockIndexArr(note, all = false) {
+  static getExcerptBlockIndexArr(note, all = false, parsed = this.parseNoteComments(note)) {
     let indexArr = []
     const safeComments = this.getSafeComments(note, true)
-    const parsed = this.parseNoteComments(note)
     const firstHtmlIndex = parsed && parsed.htmlCommentsObjArr && parsed.htmlCommentsObjArr[0]
       ? parsed.htmlCommentsObjArr[0].index
       : undefined
@@ -18250,123 +18056,70 @@ class KnowledgeBaseTemplate {
     if (!this.searchRootConfigs) {
       this.searchRootConfigs = this.loadSearchConfig();
       
-      // 恢复临时根目录信息
-      if (this.searchRootConfigs.tempRoot) {
-        this.tempRootInfo = this.searchRootConfigs.tempRoot;
-      }
+      this.tempRootInfo = this.searchRootConfigs.tempRoot || null;
     }
     return this.searchRootConfigs;
   }
   
   /**
-   * 加载搜索配置（从 iCloud 或本地）
+   * 校验根目录记录，去重并补全顺序，保留用户创建的空群组。
    */
-  static loadSearchConfig() {
-    try {
-      const parseSaved = (raw, storeName) => {
-        if (!raw) return null;
-        try {
-          const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          if (value && typeof value === 'object' && !Array.isArray(value) &&
-            value.roots && typeof value.roots === 'object' && !Array.isArray(value.roots)) return value;
-        } catch (_) {}
-        KnowledgeBaseUtils.emitRuntimeLog('ERROR', `无法解析${storeName}搜索根目录配置，保留原始存储并尝试其他副本`);
-        return null;
-      };
-      // 先尝试从本地加载
-      const localConfig = NSUserDefaults.standardUserDefaults().objectForKey("KnowledgeBaseTemplate_SearchConfig");
-      let config = parseSaved(localConfig, '本地');
-      
-      // 如果开启了 iCloud 同步，尝试从 iCloud 加载
-      if (typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync) {
-        const cloudStore = NSUbiquitousKeyValueStore.defaultStore();
-        if (cloudStore) {
-          const cloudConfig = cloudStore.objectForKey("KnowledgeBaseTemplate_SearchConfig");
-          if (cloudConfig) {
-            const cloudData = parseSaved(cloudConfig, '云端');
-            // 比较时间戳，使用较新的配置
-            if (cloudData && (!config || (cloudData.lastModified > config.lastModified))) {
-              config = cloudData;
-            }
-          }
-        }
-      }
-      
-      // 如果没有配置，使用默认配置
-      if (!config) {
-        config = {
-          ...this.getDefaultSearchRootSelection(),
-          includeClassification: true,  // 默认包含归类卡片
-          ignorePrefix: false,  // 默认搜索完整标题
-          searchInKeywords: false,  // 默认不搜索关键词字段
-          onlyClassification: false,  // 默认不启用只搜索归类卡片
-          skipEmptyTitle: false,  // 默认不跳过空白标题卡片
-          enableRegexSearch: false,  // 默认不启用正则表达式搜索
-          lastModified: Date.now()
-        };
-      }
-
-      if (Object.keys(config.roots).length === 0 && !config.personalReferenceDefaultsVersion) {
-        Object.assign(config, this.getDefaultSearchRootSelection());
-      }
-      
-      // 确保旧配置有这些字段（向后兼容）
-      if (config && config.includeClassification === undefined) {
-        config.includeClassification = true;
-      }
-      if (config && config.ignorePrefix === undefined) {
-        config.ignorePrefix = false;
-      }
-      if (config && config.searchInKeywords === undefined) {
-        config.searchInKeywords = false;
-      }
-      if (config && config.onlyClassification === undefined) {
-        config.onlyClassification = false;  // 默认不启用只搜索归类卡片
-      }
-      // 添加跳过空白标题字段
-      if (config && config.skipEmptyTitle === undefined) {
-        config.skipEmptyTitle = false;
-      }
-      // 添加正则表达式搜索字段
-      if (config && config.enableRegexSearch === undefined) {
-        config.enableRegexSearch = false;
-      }
-      
-      // 为现有根目录添加 skipEmptyTitleByDefault 字段（向后兼容）
-      if (config && config.roots) {
-        for (const key in config.roots) {
-          if (config.roots[key].skipEmptyTitleByDefault === undefined) {
-            config.roots[key].skipEmptyTitleByDefault = false;
-          }
-        }
-      }
-      
-      // 数据迁移：如果旧版本没有 rootsOrder，自动生成
-      if (config && config.roots && !config.rootsOrder) {
-        config.rootsOrder = Object.keys(config.roots);
-        // 确保 default 在第一位
-        const defaultIndex = config.rootsOrder.indexOf("default");
-        if (defaultIndex > 0) {
-          config.rootsOrder.splice(defaultIndex, 1);
-          config.rootsOrder.unshift("default");
-        }
-      }
-      
-      return config;
-    } catch (error) {
-      KnowledgeBaseUtils.emitRuntimeLog('ERROR', "加载搜索配置失败: " + error.toString());
-      // 返回默认配置
-      return {
-        ...this.getDefaultSearchRootSelection(),
-        includeClassification: true,  // 默认包含归类卡片
-        ignorePrefix: false,  // 默认搜索完整标题
-        searchInKeywords: false,  // 默认不搜索关键词字段
-        onlyClassification: false,  // 默认不启用只搜索归类卡片
-        skipEmptyTitle: false,  // 默认不跳过空白标题卡片
-        enableRegexSearch: false,  // 默认不启用正则表达式搜索
-        lastModified: Date.now()
-      };
+  static normalizeSearchRootConfig(config) {
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const safeKey = key => key && !(key in Object.prototype);
+    const validRoot = root => record(root) && typeof root.id === 'string' && root.id.trim();
+    if (!record(config) || !record(config.roots)) throw new Error('配置缺少根目录列表');
+    const roots = {};
+    for (const [key, root] of Object.entries(config.roots)) {
+      if (!safeKey(key) || !validRoot(root)) throw new Error('根目录记录无效');
+      roots[key] = { skipEmptyTitleByDefault: false, ...root };
     }
+    const rootKeys = Object.keys(roots);
+    const keys = new Set(rootKeys);
+    const rootList = list => {
+      if (list == null) return [];
+      if (!Array.isArray(list)) throw new Error('根目录顺序或选择格式无效');
+      return [...new Set(list.filter(key => keys.has(key)))];
+    };
+    const order = rootList(config.rootsOrder);
+    if (!config.rootsOrder && keys.has('default')) order.push('default');
+    const rootsOrder = [...new Set([...order, ...rootKeys])];
+    const rootGroups = {};
+    if (config.rootGroups != null && !record(config.rootGroups)) throw new Error('根目录群组格式无效');
+    for (const [name, group] of Object.entries(config.rootGroups || {})) {
+      if (!safeKey(name) || !record(group) || !Array.isArray(group.roots)) throw new Error('群组记录无效');
+      rootGroups[name] = { ...group, name, roots: rootList(group.roots) };
+    }
+    if (config.tempRoot != null && !validRoot(config.tempRoot)) throw new Error('临时根目录无效');
+    const lastUsedRoot = keys.has(config.lastUsedRoot) ? config.lastUsedRoot : (keys.has('default') ? 'default' : '');
+    return { ...config, roots, rootsOrder, lastUsedRoot, lastUsedRoots: rootList(config.lastUsedRoots),
+      rootGroups, lastUsedGroup: typeof config.lastUsedGroup === 'string' && Object.prototype.hasOwnProperty.call(rootGroups, config.lastUsedGroup) ?
+        config.lastUsedGroup : null, tempRoot: config.tempRoot || null };
+  }
+
+  static loadSearchConfig() {
+    const read = (getStore, name) => {
+      try {
+        const store = getStore();
+        const raw = store && store.objectForKey('KnowledgeBaseTemplate_SearchConfig');
+        if (raw != null) return this.normalizeSearchRootConfig(typeof raw === 'string' ? JSON.parse(raw) : raw);
+      } catch (error) {
+        KnowledgeBaseUtils.emitRuntimeLog('ERROR', '读取' + name + '搜索配置失败：' + error);
+      }
+      return null;
+    };
+    const local = read(() => NSUserDefaults.standardUserDefaults(), '本地');
+    const cloud = typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync ?
+      read(() => NSUbiquitousKeyValueStore.defaultStore(), '云端') : null;
+    const time = config => Number(config.lastModified) || 0;
+    const config = cloud && (!local || time(cloud) > time(local)) ? cloud : local;
+    const defaults = { includeClassification: true, ignorePrefix: false, searchInKeywords: false,
+      onlyClassification: false, skipEmptyTitle: false, enableRegexSearch: false };
+    if (!config) return { ...defaults, ...this.getDefaultSearchRootSelection(), lastModified: Date.now() };
+    if (!Object.keys(config.roots).length && !config.personalReferenceDefaultsVersion) {
+      Object.assign(config, this.getDefaultSearchRootSelection());
+    }
+    return { ...defaults, ...config };
   }
 
   static getDefaultSearchRootSelection() {
@@ -18379,37 +18132,51 @@ class KnowledgeBaseTemplate {
     };
   }
   
+  static writeLocalPreference(store, key, value) {
+    const previous = store.objectForKey(key) ?? null;
+    const write = data => {
+      if (data == null) store.removeObjectForKey(key);
+      else store.setObjectForKey(data, key);
+    };
+    try {
+      write(value);
+      if ((store.objectForKey(key) ?? null) !== value) throw new Error('本地配置写入后未能读回');
+    } catch (error) {
+      // 原生接口也可能在写入后抛错。此处没有异步等待，可恢复本次写入前的值。
+      write(previous);
+      if ((store.objectForKey(key) ?? null) !== previous) throw new Error('无法恢复写入前的本地配置');
+      throw error;
+    }
+  }
+
   /**
    * 保存搜索配置（到 iCloud 和本地）
    */
-  static saveSearchRootsConfig() {
+  static saveSearchRootsConfig(candidate = this.initSearchConfig()) {
+    const key = 'KnowledgeBaseTemplate_SearchConfig';
     try {
-      if (!this.searchRootConfigs) {
-        this.initSearchConfig();
-      }
-      
-      this.searchRootConfigs.lastModified = Date.now();
-      const configStr = JSON.stringify(this.searchRootConfigs);
-      
-      // 保存到本地
-      NSUserDefaults.standardUserDefaults().setObjectForKey(configStr, "KnowledgeBaseTemplate_SearchConfig");
-      
-      // 如果开启了 iCloud 同步，保存到 iCloud
+      const lastModified = Math.max(Date.now(), (Number(candidate.lastModified) || 0) + 1);
+      const serialized = JSON.stringify({ ...candidate, lastModified });
+      const local = NSUserDefaults.standardUserDefaults();
+      this.writeLocalPreference(local, key, serialized);
+      candidate.lastModified = lastModified;
+      this.searchRootConfigs = candidate;
       if (typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync) {
-        const cloudStore = NSUbiquitousKeyValueStore.defaultStore();
-        if (cloudStore) {
-          cloudStore.setObjectForKey(configStr, "KnowledgeBaseTemplate_SearchConfig");
-          cloudStore.synchronize();
+        try {
+          const cloud = NSUbiquitousKeyValueStore.defaultStore();
+          cloud.setObjectForKey(serialized, key);
+          if (cloud.synchronize() === false) throw new Error('同步暂不可用');
+        } catch (error) {
+          KnowledgeBaseUtils.emitRuntimeLog('ERROR', '搜索配置已保存到本地，iCloud 同步失败：' + error);
         }
       }
-      
       return true;
     } catch (error) {
-      KnowledgeBaseUtils.emitRuntimeLog('ERROR', "保存搜索配置失败: " + error.toString());
+      KnowledgeBaseUtils.emitRuntimeLog('ERROR', '保存搜索配置失败：' + error);
       return false;
     }
   }
-  
+
   /**
    * 获取当前搜索根目录 ID
    */
@@ -18718,7 +18485,8 @@ class KnowledgeBaseTemplate {
     this.initSearchConfig();
     
     return {
-      version: "3.0",  // 升级版本号以支持新功能
+      version: "3.0",
+      type: "fullSearchConfig",
       exportDate: new Date().toISOString(),
       exportFrom: "KnowledgeBaseTemplate",
       searchConfig: {
@@ -18735,8 +18503,11 @@ class KnowledgeBaseTemplate {
         onlyClassification: this.searchRootConfigs.onlyClassification,
         ignorePrefix: this.searchRootConfigs.ignorePrefix,
         searchInKeywords: this.searchRootConfigs.searchInKeywords,
+        enableRegexSearch: this.searchRootConfigs.enableRegexSearch,
+        tempRoot: this.searchRootConfigs.tempRoot || null,
         skipEmptyTitle: this.searchRootConfigs.skipEmptyTitle
       },
+      searchMode: this.getSearchConfig(),
       synonymLibrary: SynonymManager.getUserLibrary(),
     };
   }
@@ -18749,325 +18520,178 @@ class KnowledgeBaseTemplate {
   static async exportSearchConfigTo(type) {
     try {
       const config = this.getFullSearchConfig();
-      const jsonStr = JSON.stringify(config, null, 2);
-      
+      const json = JSON.stringify(config, null, 2);
       switch (type) {
-        case "iCloud":
-          // 使用 iCloud 同步
-          const iCloudKey = "KnowledgeBaseTemplate_SearchConfig";
-          // MNUtil.setByiCloud(iCloudKey, jsonStr);
-          MNUtil.showHUD("✅ 已导出到 iCloud");
+        case 'iCloud': {
+          const key = 'KnowledgeBaseTemplate_FullSearchConfig';
+          const store = NSUbiquitousKeyValueStore.defaultStore();
+          store.setObjectForKey(json, key);
+          if (store.objectForKey(key) !== json || store.synchronize() === false) throw new Error('iCloud 备份写入或同步请求失败');
+          MNUtil.showHUD('已写入 iCloud 备份并请求同步');
           return true;
-          
-        case "clipboard":
-          MNUtil.copy(jsonStr);
-          MNUtil.showHUD("✅ 已导出到剪贴板");
+        }
+        case 'clipboard':
+          MNUtil.copy(json);
+          if (MNUtil.clipboardText !== json) throw new Error('剪贴板写入失败');
           return true;
-          
-        case "currentNote":
-          const focusNote = MNNote.getFocusNote();
-          if (!focusNote) {
-            MNUtil.showHUD("❌ 请先选中一张卡片");
-            return false;
-          }
-          
-          MNUtil.undoGrouping(() => {
-            focusNote.noteTitle = "KnowledgeBaseTemplate_搜索配置";
-            focusNote.excerptText = "```json\n" + jsonStr + "\n```";
-            focusNote.excerptTextMarkdown = true;
-          });
-          MNUtil.showHUD("✅ 已导出到当前笔记");
+        case 'currentNote': {
+          const note = MNNote.getFocusNote();
+          if (!note) throw new Error('请先选中一张卡片');
+          const text = this.formatJsonAsCodeBlock(json);
+          const count = (note.comments || []).length;
+          MNUtil.undoGrouping(() => note.appendTextComment(text));
+          const added = Array.from(note.comments || []).slice(count);
+          if (!added.some(comment => comment.text === text)) throw new Error('未能在当前卡片读回备份');
           return true;
-          
-        case "file":
-          // 导出到文件
-          const dateStr = new Date().toISOString().replace(/:/g, '-').split('.')[0];
-          const fileName = `KnowledgeBaseTemplate_SearchConfig_${dateStr}.json`;
-          const documentsPath = NSSearchPathForDirectoriesInDomains(9, 1, true).firstObject; // NSDocumentDirectory
-          
-          if (documentsPath) {
-            const filePath = documentsPath + "/" + fileName;
-            NSString.stringWithString(jsonStr).writeToFileAtomicallyEncodingError(
-              filePath, true, 4, null // NSUTF8StringEncoding = 4
-            );
-            
-            // 保存文件对话框
-            MNUtil.saveFile(filePath, ["public.json"]);
-            MNUtil.showHUD(`✅ 已导出到文件\n${fileName}`);
-            return true;
-          }
-          MNUtil.showHUD("❌ 文件导出失败");
-          return false;
-          
-        default:
-          MNUtil.showHUD("❌ 不支持的导出类型");
-          return false;
+        }
+        case 'file': {
+          const file = MNUtil.tempFolder + '/KnowledgeBaseTemplate_SearchConfig_' + MNUtil.UUID() + '.json';
+          if (!MNUtil.writeJSON(file, config)) throw new Error('无法写入临时导出文件');
+          MNUtil.saveFile(file, 'public.json');
+          return true;
+        }
+        default: throw new Error('不支持的导出类型');
       }
     } catch (error) {
-      MNUtil.showHUD("❌ 导出失败：" + error.message);
-      KnowledgeBaseUtils.emitRuntimeLog('ERROR', "导出搜索配置失败: " + error.toString());
+      MNUtil.showHUD('导出失败：' + error.message);
       return false;
     }
-  }
-  
-  /**
-   * 导入搜索配置（保留原方法以兼容）
-   * @returns {Promise<boolean>} 是否成功
-   */
-  static async importSearchConfig() {
-    return this.importSearchConfigFrom("clipboard");
   }
 
-  /**
-   * 从指定来源导入搜索配置
-   * @param {string} type - 导入类型: "iCloud", "clipboard", "currentNote", "file"
-   * @returns {Promise<boolean>} 是否成功
-   */
-  static async importSearchConfigFrom(type) {
+  static async importSearchConfig() {
+    return this.importSearchConfigFrom('clipboard');
+  }
+
+  static searchBackupFromNote(note) {
+    if (!note) throw new Error('请先选中一张卡片');
+    const unwrap = text => {
+      const match = String(text || '').trim().match(/^```(?:json)?\s*\n([\s\S]*)\n```$/i);
+      return match ? match[1] : text;
+    };
+    const comments = note.comments || [];
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const comment = comments[i];
+      if (!comment || comment.type !== 'textComment') continue;
+      let value;
+      try { value = JSON.parse(unwrap(comment.text)); } catch (_) { continue; }
+      if (value && value.type === 'fullSearchConfig') return value;
+    }
+    if (!note.excerptText) throw new Error('卡片中没有搜索配置备份');
+    return JSON.parse(unwrap(note.excerptText));
+  }
+
+  static async mergeSearchRootBackup(current, incoming, confirmGroups) {
+    const next = this.normalizeSearchRootConfig(current);
+    const importedKeys = new Map();
+    for (const key of incoming.rootsOrder) {
+      const root = incoming.roots[key];
+      let target = key;
+      if (next.roots[key] && next.roots[key].id !== root.id) {
+        let suffix = 1;
+        do { target = key + '_import_' + suffix++; }
+        while (incoming.roots[target] || (next.roots[target] && next.roots[target].id !== root.id));
+      }
+      importedKeys.set(key, target);
+      if (!next.roots[target]) {
+        next.roots[target] = target === key ? root : { ...root, isDefault: false };
+        next.rootsOrder.push(target);
+      }
+    }
+    for (const [name, group] of Object.entries(incoming.rootGroups)) {
+      const roots = group.roots.map(key => importedKeys.get(key));
+      if (next.rootGroups[name]) {
+        if (!confirmGroups) continue;
+        const choice = await MNUtil.confirm('群组冲突', '是否覆盖已有群组“' + name + '”？', ['跳过', '覆盖']);
+        if (!choice) continue;
+      }
+      next.rootGroups[name] = { ...group, roots };
+    }
+    if (!Object.keys(current.roots).length && !next.tempRoot) {
+      next.lastUsedRoot = importedKeys.get(incoming.lastUsedRoot) || '';
+      next.lastUsedRoots = incoming.lastUsedRoots.map(key => importedKeys.get(key));
+      next.lastUsedGroup = incoming.lastUsedGroup;
+      next.tempRoot = incoming.tempRoot;
+    }
+    return next;
+  }
+
+  static async importSearchConfigFrom(type, confirmGroups = false) {
     try {
-      let jsonStr = null;
-      
+      let raw;
       switch (type) {
-        case "iCloud":
-          // 从 iCloud 导入
-          const iCloudKey = "KnowledgeBaseTemplate_SearchConfig";
-          jsonStr = MNUtil.getByiCloud(iCloudKey);
-          if (!jsonStr) {
-            MNUtil.showHUD("❌ iCloud 中没有配置");
-            return false;
-          }
+        case 'iCloud': {
+          const store = NSUbiquitousKeyValueStore.defaultStore();
+          raw = store.objectForKey('KnowledgeBaseTemplate_FullSearchConfig');
+          if (raw == null) raw = store.objectForKey('KnowledgeBaseTemplate_SearchConfig');
           break;
-          
-        case "clipboard":
-          jsonStr = MNUtil.clipboardText;
-          if (!jsonStr) {
-            MNUtil.showHUD("❌ 剪贴板为空");
-            return false;
-          }
+        }
+        case 'clipboard': raw = MNUtil.clipboardText; break;
+        case 'currentNote': raw = this.searchBackupFromNote(MNNote.getFocusNote()); break;
+        case 'file': {
+          const file = await MNUtil.importFile('public.json');
+          if (!file) return false;
+          raw = MNUtil.readText(file);
           break;
-          
-        case "currentNote":
-          const focusNote = MNNote.getFocusNote();
-          if (!focusNote) {
-            MNUtil.showHUD("❌ 请先选中一张卡片");
-            return false;
-          }
-          
-          // 从笔记内容中提取 JSON
-          const excerptText = focusNote.excerptText || "";
-          // 尝试提取 markdown 代码块中的 JSON
-          const codeBlockMatch = excerptText.match(/```json\s*([\s\S]*?)\s*```/);
-          if (codeBlockMatch) {
-            jsonStr = codeBlockMatch[1];
-          } else {
-            // 尝试直接解析
-            jsonStr = excerptText;
-          }
-          break;
-          
-        case "file":
-          // 从文件导入
-          const filePath = MNUtil.openFile(["public.json"]);
-          if (!filePath) {
-            MNUtil.showHUD("❌ 未选择文件");
-            return false;
-          }
-          
-          jsonStr = NSString.stringWithContentsOfFileEncodingError(filePath, 4, null); // NSUTF8StringEncoding = 4
-          if (!jsonStr) {
-            MNUtil.showHUD("❌ 无法读取文件");
-            return false;
-          }
-          break;
-          
-        default:
-          MNUtil.showHUD("❌ 不支持的导入类型");
-          return false;
+        }
+        default: throw new Error('不支持的导入类型');
       }
-      
-      // 解析 JSON
-      let config;
-      try {
-        config = JSON.parse(jsonStr);
-      } catch (e) {
-        MNUtil.showHUD("❌ 内容不是有效的 JSON 格式");
-        return false;
-      }
-      
-      // 处理新版本格式（包含 searchConfig）
-      let searchConfig;
-      if (config.searchConfig) {
-        // 新格式
-        searchConfig = config.searchConfig;
-      } else if (config.roots) {
-        // 旧格式
-        searchConfig = {
-          roots: config.roots,
-          rootsOrder: config.rootsOrder,
-          lastUsedRoot: config.lastUsedRoot,
-          ...config.settings
-        };
+      if (!raw) throw new Error('所选来源中没有搜索配置');
+      const backup = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const incoming = this.normalizeSearchRootConfig(backup.searchConfig || { ...backup.settings, ...backup });
+      const current = this.initSearchConfig();
+      const before = JSON.stringify(current);
+      const local = NSUserDefaults.standardUserDefaults();
+      const previousMode = local.objectForKey(this.searchModeKey);
+      const mode = await MNUtil.userSelect('导入搜索配置', '替换会恢复搜索选项。合并会保留本机选项。同义词库由电脑端词库工作台维护。', ['替换现有配置', '合并配置']);
+      if (mode !== 1 && mode !== 2) return false;
+      let next;
+      if (mode === 2) {
+        next = await this.mergeSearchRootBackup(current, incoming, confirmGroups);
       } else {
-        MNUtil.showHUD("❌ 配置格式无效");
-        return false;
-      }
-      
-      // 询问导入方式
-      return new Promise((resolve) => {
-        UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-          "导入配置",
-          "选择导入方式：",
-          0,
-          "取消",
-          ["替换现有配置", "合并配置"],
-          (_, buttonIndex) => {
-            if (buttonIndex === 0) {
-              resolve(false);
-              return;
-            }
-            
-            this.initSearchConfig();
-            
-            if (buttonIndex === 1) {
-              // 替换模式
-              if (searchConfig.roots) {
-                this.searchRootConfigs.roots = searchConfig.roots;
-                this.searchRootConfigs.rootsOrder = searchConfig.rootsOrder || Object.keys(searchConfig.roots);
-                this.searchRootConfigs.lastUsedRoot = searchConfig.lastUsedRoot || "default";
-                // 新增：支持多选根目录和根目录群组
-                this.searchRootConfigs.lastUsedRoots = searchConfig.lastUsedRoots || [];
-                this.searchRootConfigs.rootGroups = searchConfig.rootGroups || {};
-                this.searchRootConfigs.lastUsedGroup = searchConfig.lastUsedGroup || null;
-              }
-              
-              // 应用其他设置
-              if (searchConfig.includeClassification !== undefined) {
-                this.searchRootConfigs.includeClassification = searchConfig.includeClassification;
-              }
-              if (searchConfig.onlyClassification !== undefined) {
-                this.searchRootConfigs.onlyClassification = searchConfig.onlyClassification;
-              }
-              if (searchConfig.ignorePrefix !== undefined) {
-                this.searchRootConfigs.ignorePrefix = searchConfig.ignorePrefix;
-              }
-              if (searchConfig.searchInKeywords !== undefined) {
-                this.searchRootConfigs.searchInKeywords = searchConfig.searchInKeywords;
-              }
-              if (searchConfig.skipEmptyTitle !== undefined) {
-                this.searchRootConfigs.skipEmptyTitle = searchConfig.skipEmptyTitle;
-              }
-            } else if (buttonIndex === 2) {
-              // 合并模式
-              // 合并根目录
-              if (searchConfig.roots) {
-                Object.assign(this.searchRootConfigs.roots, searchConfig.roots);
-                
-                // 合并顺序数组
-                if (searchConfig.rootsOrder) {
-                  const existingKeys = new Set(this.searchRootConfigs.rootsOrder || []);
-                  for (const key of searchConfig.rootsOrder) {
-                    if (!existingKeys.has(key) && this.searchRootConfigs.roots[key]) {
-                      this.searchRootConfigs.rootsOrder.push(key);
-                    }
-                  }
-                }
-                
-                // 新增：合并多选根目录
-                if (searchConfig.lastUsedRoots && searchConfig.lastUsedRoots.length > 0) {
-                  // 如果当前没有设置，直接使用导入的
-                  if (!this.searchRootConfigs.lastUsedRoots || this.searchRootConfigs.lastUsedRoots.length === 0) {
-                    this.searchRootConfigs.lastUsedRoots = searchConfig.lastUsedRoots;
-                  }
-                }
-                
-                // 新增：合并根目录群组
-                if (searchConfig.rootGroups) {
-                  if (!this.searchRootConfigs.rootGroups) {
-                    this.searchRootConfigs.rootGroups = {};
-                  }
-                  // 合并群组，避免覆盖现有群组
-                  for (const groupName in searchConfig.rootGroups) {
-                    if (!this.searchRootConfigs.rootGroups[groupName]) {
-                      this.searchRootConfigs.rootGroups[groupName] = searchConfig.rootGroups[groupName];
-                    }
-                  }
-                }
-              }
-            }
-            
-            this.saveSearchConfig();
-            MNUtil.showHUD("✅ 配置导入成功");
-            resolve(true);
+        next = { ...current, roots: incoming.roots, rootsOrder: incoming.rootsOrder, lastUsedRoot: incoming.lastUsedRoot,
+          lastUsedRoots: incoming.lastUsedRoots, rootGroups: incoming.rootGroups, lastUsedGroup: incoming.lastUsedGroup,
+          tempRoot: incoming.tempRoot };
+        for (const key of ['includeClassification', 'onlyClassification', 'ignorePrefix', 'searchInKeywords', 'skipEmptyTitle', 'enableRegexSearch']) {
+          if (incoming[key] !== undefined) {
+            if (typeof incoming[key] !== 'boolean') throw new Error('搜索选项格式无效');
+            next[key] = incoming[key];
           }
-        );
-      });
+        }
+      }
+      if (JSON.stringify(this.searchRootConfigs) !== before) throw new Error('搜索配置已变更，请重新导入');
+      if (!Object.keys(next.roots).length) next.personalReferenceDefaultsVersion = 1;
+      const restoreMode = mode === 1 && backup.searchMode !== undefined;
+      if (restoreMode && local.objectForKey(this.searchModeKey) !== previousMode) throw new Error('搜索模式已变更，请重新导入');
+      try {
+        if (restoreMode) this.saveSearchConfig(this.searchModeOptions(backup.searchMode));
+        if (!this.saveSearchRootsConfig(next)) throw new Error('本地配置未保存');
+      } catch (error) {
+        if (restoreMode && local.objectForKey(this.searchModeKey) !== previousMode) {
+          this.writeLocalPreference(local, this.searchModeKey, previousMode ?? null);
+        }
+        throw error;
+      }
+      this.tempRootInfo = next.tempRoot;
+      MNUtil.showHUD('已导入本地搜索配置');
+      return true;
     } catch (error) {
-      KnowledgeBaseUtils.emitRuntimeLog('ERROR', "导入搜索配置失败: " + error.toString());
-      MNUtil.showHUD("❌ 导入失败：" + error.message);
+      MNUtil.showHUD('导入失败：' + error.message);
       return false;
     }
   }
-  
+
   /**
    * 显示导出配置选择对话框
    * @returns {Promise<boolean>} 是否成功导出
    */
   static async showExportConfigDialog() {
-    return new Promise((resolve) => {
-      UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-        "导出搜索配置",
-        "选择导出方式：",
-        0,
-        "取消",
-        [
-          "☁️ 导出到 iCloud",
-          "📋 导出到剪贴板",
-          "📝 导出到当前笔记",
-          "📁 导出到文件"
-        ],
-        async (_, buttonIndex) => {
-          if (buttonIndex === 0) {
-            resolve(false);
-            return;
-          }
-          
-          const types = ["iCloud", "clipboard", "currentNote", "file"];
-          const success = await this.exportSearchConfigTo(types[buttonIndex - 1]);
-          resolve(success);
-        }
-      );
-    });
+    const choice = await MNUtil.userSelect('导出搜索配置', '选择备份位置', ['iCloud', '剪贴板', '当前卡片', '文件']);
+    return choice ? this.exportSearchConfigTo(['iCloud', 'clipboard', 'currentNote', 'file'][choice - 1]) : false;
   }
 
-  /**
-   * 显示导入配置选择对话框
-   * @returns {Promise<boolean>} 是否成功导入
-   */
-  static async showImportConfigDialog() {
-    return new Promise((resolve) => {
-      UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-        "导入搜索配置",
-        "选择导入来源：",
-        0,
-        "取消",
-        [
-          "☁️ 从 iCloud 导入",
-          "📋 从剪贴板导入",
-          "📝 从当前笔记导入",
-          "📁 从文件导入"
-        ],
-        async (_, buttonIndex) => {
-          if (buttonIndex === 0) {
-            resolve(false);
-            return;
-          }
-          
-          const types = ["iCloud", "clipboard", "currentNote", "file"];
-          const success = await this.importSearchConfigFrom(types[buttonIndex - 1]);
-          resolve(success);
-        }
-      );
-    });
+  static async showImportConfigDialog(confirmGroups = false) {
+    const choice = await MNUtil.userSelect('导入搜索配置', '选择备份来源', ['iCloud', '剪贴板', '当前卡片', '文件']);
+    return choice ? this.importSearchConfigFrom(['iCloud', 'clipboard', 'currentNote', 'file'][choice - 1], confirmGroups) : false;
   }
 
   /**
@@ -19569,38 +19193,26 @@ class KnowledgeBaseTemplate {
    * @param {string} pattern - 包含{{}}占位符的模式
    * @returns {Object} 返回 {regex: RegExp, captureCount: number}
    */
-  static compilePattern(pattern) {
+  static compilePattern(pattern, caseSensitive = false) {
     try {
       // 缓存编译结果
       if (!this._patternCache) {
         this._patternCache = new Map();
       }
       
-      if (this._patternCache.has(pattern)) {
-        return this._patternCache.get(pattern);
+      const key = JSON.stringify([pattern, caseSensitive]);
+      if (this._patternCache.has(key)) {
+        return this._patternCache.get(key);
       }
       
-      // 转义正则表达式特殊字符，但保留{{}}
-      let escapedPattern = pattern.replace(/[.*+?^${}()|[\]\\]/g, (match) => {
-        // 不转义{{和}}
-        if (match === '{' || match === '}') {
-          return match;
-        }
-        return '\\' + match;
-      });
-      
-      // 将{{}}替换为非贪婪捕获组
-      let captureCount = 0;
-      const regexPattern = escapedPattern.replace(/\{\{\}\}/g, () => {
-        captureCount++;
-        return '(.*?)';  // 非贪婪匹配任意内容
-      });
-      
-      const regex = new RegExp('^' + regexPattern + '$', 'i');  // 不区分大小写
+      const parts = pattern.split('{{}}');
+      const captureCount = parts.length - 1;
+      const regexPattern = parts.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.*?)');
+      const regex = new RegExp('^' + regexPattern + '$', caseSensitive ? '' : 'i');
       const result = { regex, captureCount };
       
       // 缓存结果
-      this._patternCache.set(pattern, result);
+      this._patternCache.set(key, result);
       
       return result;
     } catch (error) {
@@ -19615,8 +19227,8 @@ class KnowledgeBaseTemplate {
    * @param {string} pattern - 模式字符串
    * @returns {Object|null} 返回 {matches: boolean, captures: Array<string>} 或 null
    */
-  static matchPattern(text, pattern) {
-    const compiled = this.compilePattern(pattern);
+  static matchPattern(text, pattern, caseSensitive = false) {
+    const compiled = this.compilePattern(pattern, caseSensitive);
     if (!compiled) return null;
     
     const match = text.match(compiled.regex);
@@ -19643,7 +19255,7 @@ class KnowledgeBaseTemplate {
     for (const pattern of group.words) {
       if (!pattern.includes('{{}}')) continue;  // 跳过没有占位符的词
       
-      const matchResult = this.matchPattern(keyword, pattern);
+      const matchResult = this.matchPattern(keyword, pattern, group.caseSensitive === true);
       if (matchResult && matchResult.matches) {
         // 匹配成功，生成其他模式的变体
         const captures = matchResult.captures;
@@ -19787,7 +19399,7 @@ class KnowledgeBaseTemplate {
         
         if (foundInGroup) {
           // 添加组内所有词
-          group.words.forEach(word => keywordGroup.add(word));
+          group.words.filter(word => !group.patternMode || !word.includes('{{}}')).forEach(word => keywordGroup.add(word));
         }
         
         // 2. 局部替换（新功能）
@@ -19860,7 +19472,7 @@ class KnowledgeBaseTemplate {
         
         if (foundInGroup) {
           // 添加组内所有词
-          group.words.forEach(word => expandedKeywords.add(word));
+          group.words.filter(word => !group.patternMode || !word.includes('{{}}')).forEach(word => expandedKeywords.add(word));
         }
 
         // 局部替换（支持 ||x|| → ‖x‖）
@@ -22077,18 +21689,17 @@ class KnowledgeBaseTemplate {
     }
   }
 
-  static getRawCommentIndexForManagerIndex(note, managerIndex) {
-    if (!note || managerIndex === undefined || managerIndex === null) return -1;
-    const normalizedIndex = parseInt(managerIndex, 10);
-    if (isNaN(normalizedIndex) || normalizedIndex < 0) return -1;
-
-    const mnComments = this.getSafeComments(note, true);
-    const rawComments = this.getSafeComments(note, false);
+  static getRawCommentIndexForManagerIndex(note, managerIndex, mnComments, rawComments) {
+    if (!note || (typeof managerIndex !== "number" && !(typeof managerIndex === "string" && /^\d+$/.test(managerIndex)))) return -1;
+    const normalizedIndex = Number(managerIndex);
+    if (!Number.isInteger(normalizedIndex) || normalizedIndex < 0) return -1;
+    mnComments = mnComments || this.getSafeComments(note, true);
+    rawComments = rawComments || this.getSafeComments(note, false);
     const mnComment = mnComments[normalizedIndex];
     if (!mnComment) return -1;
 
-    if (typeof mnComment.index === "number" && mnComment.index >= 0) {
-      return mnComment.index;
+    if (Number.isInteger(mnComment.index) && mnComment.index >= 0) {
+      return mnComment.index < rawComments.length ? mnComment.index : -1;
     }
 
     const detail = mnComment.detail || mnComment.raw || null;
@@ -22111,8 +21722,11 @@ class KnowledgeBaseTemplate {
   static getRawCommentIndicesForManagerIndices(note, managerIndexArr) {
     const indices = [];
     const seen = new Set();
-    (Array.isArray(managerIndexArr) ? managerIndexArr : []).forEach((index) => {
-      const rawIndex = this.getRawCommentIndexForManagerIndex(note, index);
+    if (!Array.isArray(managerIndexArr) || !managerIndexArr.length) return indices;
+    const managed = this.getSafeComments(note, true);
+    const raw = this.getSafeComments(note, false);
+    managerIndexArr.forEach((index) => {
+      const rawIndex = this.getRawCommentIndexForManagerIndex(note, index, managed, raw);
       if (rawIndex < 0 || seen.has(rawIndex)) return;
       seen.add(rawIndex);
       indices.push(rawIndex);
@@ -22122,20 +21736,8 @@ class KnowledgeBaseTemplate {
 
   static getCommentExtractionSignature(comment) {
     if (!comment) return "";
-    const type = this.getCommentExtractionType(comment);
-    const text = this.getSafeCommentText(comment) || String(comment.q_htext || "");
-    const linkedNoteId = comment.noteid || comment.noteId || "";
-    const imageId = (comment.paint)
-      || (comment.q_hpic && comment.q_hpic.paint)
-      || "";
-    const audioId = comment.audio || "";
-    const flags = [
-      comment.markdown ? "markdown" : "",
-      comment.drawing ? "drawing" : "",
-      comment.q_hblank ? "blank" : "",
-      comment.draft ? "draft" : "",
-    ].filter(Boolean).join(",");
-    return [type, text, linkedNoteId, imageId, audioId, flags].join("\u001f");
+    const { commentId, index, ...payload } = comment;
+    return this.getLegacyCommentContentSignature(payload);
   }
 
   static getCommentExtractionType(comment) {
@@ -22154,35 +21756,22 @@ class KnowledgeBaseTemplate {
   static resolveClonedCommentIndicesBySourceIndices(sourceNote, sourceRawIndices, clonedNote) {
     const sourceComments = this.getSafeComments(sourceNote, false);
     const clonedComments = this.getSafeComments(clonedNote, false);
-    const selected = Array.isArray(sourceRawIndices) ? sourceRawIndices : [];
-
-    return selected.map((sourceIndex) => {
-      const sourceComment = sourceComments[sourceIndex];
-      const signature = this.getCommentExtractionSignature(sourceComment);
-      if (!signature) return -1;
-
-      let occurrence = 0;
-      for (let i = 0; i <= sourceIndex && i < sourceComments.length; i++) {
-        if (this.getCommentExtractionSignature(sourceComments[i]) === signature) {
-          occurrence += 1;
-        }
-      }
-
-      let clonedOccurrence = 0;
-      for (let i = 0; i < clonedComments.length; i++) {
-        if (this.getCommentExtractionSignature(clonedComments[i]) !== signature) continue;
-        clonedOccurrence += 1;
-        if (clonedOccurrence === occurrence) return i;
-      }
-
-      if (sourceComments.length === clonedComments.length &&
-        sourceIndex >= 0 &&
-        sourceIndex < clonedComments.length) {
-        return sourceIndex;
-      }
-
-      return -1;
+    const clonePositions = new Map();
+    clonedComments.forEach((row, i) => {
+      const signature = this.getCommentExtractionSignature(row);
+      if (!clonePositions.has(signature)) clonePositions.set(signature, []);
+      clonePositions.get(signature).push(i);
     });
+    const selected = new Set(sourceRawIndices);
+    const occurrences = new Map();
+    const positions = new Map();
+    sourceComments.forEach((row, i) => {
+      const signature = this.getCommentExtractionSignature(row);
+      const occurrence = occurrences.get(signature) || 0;
+      if (selected.has(i)) positions.set(i, clonePositions.get(signature)?.[occurrence] ?? -1);
+      occurrences.set(signature, occurrence + 1);
+    });
+    return sourceRawIndices.map(i => positions.get(i) ?? -1);
   }
 
   static noteHasExtractableExcerpt(note) {
@@ -22417,45 +22006,42 @@ class KnowledgeBaseTemplate {
     await MNUtil.alert("搜索模式说明", helpText);
   }
   
-  /**
-   * 获取搜索配置
-   */
-  static getSearchConfig() {
-    const configKey = "KnowledgeBaseTemplate_SearchModeConfig";
-    const savedConfig = NSUserDefaults.standardUserDefaults().objectForKey(configKey);
-    
-    if (savedConfig) {
-      try {
-        return JSON.parse(savedConfig);
-      } catch (e) {
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', "解析搜索配置失败，使用默认配置");
+  static searchModeKey = 'KnowledgeBaseTemplate_SearchModeConfig';
+
+  static searchModeOptions(value) {
+    if (!value || !['exact', 'synonym', 'exclude', 'full'].includes(value.mode)) throw new Error('搜索模式无效');
+    const { mode } = value;
+    const options = { mode, useSynonyms: mode === 'synonym' || mode === 'full', useExclusion: mode === 'exclude' || mode === 'full' };
+    for (const key of ['useSynonyms', 'useExclusion']) {
+      if (value[key] !== undefined) {
+        if (typeof value[key] !== 'boolean') throw new Error('搜索模式选项无效');
+        options[key] = value[key];
       }
     }
-    
-    // 默认配置
-    return {
-      mode: 'exact',
-      useSynonyms: false,
-      useExclusion: false,
-      lastUpdated: Date.now()
-    };
+    return options;
   }
-  
+
+  static getSearchConfig() {
+    try {
+      const saved = NSUserDefaults.standardUserDefaults().objectForKey(this.searchModeKey);
+      if (saved != null) {
+        const value = typeof saved === 'string' ? JSON.parse(saved) : saved;
+        return { ...value, ...this.searchModeOptions(value) };
+      }
+    } catch (error) {
+      KnowledgeBaseUtils.emitRuntimeLog('INFO', '无法读取搜索模式，使用精确搜索');
+    }
+    return { mode: 'exact', useSynonyms: false, useExclusion: false, lastUpdated: Date.now() };
+  }
+
   /**
    * 保存搜索配置
    */
   static saveSearchConfig(config) {
     if (config === undefined) return this.saveSearchRootsConfig();
-    const configKey = "KnowledgeBaseTemplate_SearchModeConfig";
-    const configToSave = {
-      ...config,
-      lastUpdated: Date.now()
-    };
-    
-    NSUserDefaults.standardUserDefaults().setObjectForKey(
-      JSON.stringify(configToSave),
-      configKey
-    );
+    const local = NSUserDefaults.standardUserDefaults();
+    const serialized = JSON.stringify({ ...config, lastUpdated: Date.now() });
+    this.writeLocalPreference(local, this.searchModeKey, serialized);
   }
 
 
@@ -22517,186 +22103,12 @@ class KnowledgeBaseTemplate {
    * 导出完整搜索配置
    */
   static async exportFullSearchConfig() {
-    try {
-      // 使用统一的配置获取函数
-      const config = this.getFullSearchConfig();
-      // 添加 type 字段用于识别
-      config.type = "fullSearchConfig";
-      
-      const jsonStr = JSON.stringify(config, null, 2);
-      
-      const target = await MNUtil.userSelect(
-        "导出完整配置",
-        "选择导出方式：",
-        ["☁️ 同步到 iCloud", "📋 复制到剪贴板", "📝 保存到当前笔记"]
-      );
-      
-      if (target === null || target === 0) return;
-      
-      switch (target) {
-        case 1: // iCloud
-          // MNUtil.setByiCloud("KnowledgeBaseTemplate_FullSearchConfig", jsonStr);
-          MNUtil.showHUD("☁️ 已同步到 iCloud");
-          break;
-        case 2: // 剪贴板
-          MNUtil.copy(jsonStr);
-          MNUtil.showHUD("📋 已复制到剪贴板");
-          break;
-        case 3: // 当前笔记
-          const focusNote = MNNote.getFocusNote();
-          if (focusNote) {
-            const formattedJson = this.formatJsonAsCodeBlock(jsonStr);
-            focusNote.appendTextComment(formattedJson);
-            MNUtil.showHUD("📝 已保存到当前笔记");
-          } else {
-            MNUtil.showHUD("❌ 未选中笔记");
-          }
-          break;
-      }
-    } catch (error) {
-      MNUtil.showHUD("❌ 导出失败：" + error.message);
-    }
+    return this.showExportConfigDialog();
   }
 
-  /**
-   * 导入完整搜索配置
-   */
   static async importFullSearchConfig() {
-    try {
-      const source = await MNUtil.userSelect(
-        "导入完整配置",
-        "选择导入来源：",
-        ["☁️ 从 iCloud 同步", "📋 从剪贴板导入", "📝 从当前笔记导入"]
-      );
-      
-      if (source === null || source === 0) return;
-      
-      let jsonStr = null;
-      
-      switch (source) {
-        case 1: // iCloud
-          jsonStr = MNUtil.getByiCloud("KnowledgeBaseTemplate_FullSearchConfig", null);
-          if (!jsonStr) {
-            MNUtil.showHUD("❌ iCloud 中未找到配置");
-            return;
-          }
-          break;
-        case 2: // 剪贴板
-          jsonStr = MNUtil.clipboardText;
-          break;
-        case 3: // 当前笔记
-          const focusNote = MNNote.getFocusNote();
-          if (!focusNote) {
-            MNUtil.showHUD("❌ 未选中笔记");
-            return;
-          }
-          // 查找包含完整配置的评论
-          for (const comment of focusNote.comments) {
-            if (comment.type === "textComment" && comment.text.includes('"fullSearchConfig"')) {
-              jsonStr = this.extractJsonFromCodeBlock(comment.text);
-              break;
-            }
-          }
-          if (!jsonStr) {
-            MNUtil.showHUD("❌ 当前笔记中未找到配置");
-            return;
-          }
-          break;
-      }
-      
-      const config = JSON.parse(jsonStr);
-      if (!config.searchConfig) {
-        throw new Error("无效的配置格式");
-      }
-      
-      // 版本兼容性处理
-      if (!config.version || config.version !== "1.0") {
-        // 旧版本配置，自动升级
-        config.searchConfig.rootGroups = config.searchConfig.rootGroups || {};
-        config.searchConfig.lastUsedGroup = config.searchConfig.lastUsedGroup || null;
-        config.searchConfig.lastUsedRoots = config.searchConfig.lastUsedRoots || 
-          (config.searchConfig.lastUsedRoot ? [config.searchConfig.lastUsedRoot] : []);
-      }
-      
-      const importMode = await MNUtil.userSelect(
-        "导入方式",
-        "选择导入方式：",
-        ["替换现有配置", "合并配置"]
-      );
-      
-      if (importMode === null || importMode === 0) return;
-      
-      this.initSearchConfig();
-
-      if (config.synonymLibrary || config.synonymGroups) {
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', '配置导入已跳过同义词库；请在电脑端同义词工作台维护本地 JSON');
-      }
-      
-      if (importMode === 1) {
-        // 替换
-        Object.assign(this.searchRootConfigs, config.searchConfig);
-      } else {
-        // 合并
-        // 合并根目录
-        if (config.searchConfig.roots) {
-          Object.assign(this.searchRootConfigs.roots, config.searchConfig.roots);
-        }
-        
-        // 合并群组
-        if (config.searchConfig.rootGroups) {
-          if (!this.searchRootConfigs.rootGroups) {
-            this.searchRootConfigs.rootGroups = {};
-          }
-          // 合并群组，如果同名则询问用户
-          for (const groupName in config.searchConfig.rootGroups) {
-            if (this.searchRootConfigs.rootGroups[groupName]) {
-              const overwrite = await MNUtil.confirm(
-                "群组冲突",
-                `群组"${groupName}"已存在，是否覆盖？`,
-                ["跳过", "覆盖"]
-              );
-              if (overwrite === 1) {
-                this.searchRootConfigs.rootGroups[groupName] = config.searchConfig.rootGroups[groupName];
-              }
-            } else {
-              this.searchRootConfigs.rootGroups[groupName] = config.searchConfig.rootGroups[groupName];
-            }
-          }
-        }
-        
-      }
-      
-      // 验证导入的群组
-      if (this.searchRootConfigs.rootGroups) {
-        for (const groupName in this.searchRootConfigs.rootGroups) {
-          const group = this.searchRootConfigs.rootGroups[groupName];
-          const validRoots = [];
-          
-          for (const rootKey of group.roots || []) {
-            if (this.searchRootConfigs.roots[rootKey]) {
-              validRoots.push(rootKey);
-            } else {
-              KnowledgeBaseUtils.emitRuntimeLog('INFO', `警告：群组"${groupName}"中的根目录"${rootKey}"不存在`);
-            }
-          }
-          
-          group.roots = validRoots;
-          
-          // 如果群组为空，删除该群组
-          if (validRoots.length === 0) {
-            delete this.searchRootConfigs.rootGroups[groupName];
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', `已移除空群组：${groupName}`);
-          }
-        }
-      }
-      
-      this.saveSearchConfig();
-      MNUtil.showHUD("✅ 配置导入成功");
-    } catch (error) {
-      MNUtil.showHUD("❌ 导入失败：" + error.message);
-    }
+    return this.showImportConfigDialog(true);
   }
-
 
   /**
    * 确认操作对话框
@@ -22717,171 +22129,140 @@ class KnowledgeBaseTemplate {
   }
 
   // ==================== 证明模板管理系统 ====================
-  
+
   static proofTemplates = null;
-  
 
   /**
    * 添加等价证明（集成模板系统和智能空格处理）
    * @param {MNNote} note - 目标笔记
    */
   static async addEquivalenceProof(note) {
-    if (!note) {
-      MNUtil.showHUD("请先选中一张卡片");
-      return;
-    }
-    
     try {
-      // 初始化模板配置
-      this.initProofTemplates();
-      
-      const enabledTemplates = this.getEnabledProofTemplates();
-      
-      if (enabledTemplates.length === 0) {
-        MNUtil.showHUD("❌ 没有可用的证明模板，请先创建模板");
-        return;
-      }
-      
-      // 选择模板
-      const templateOptions = enabledTemplates.map(t => t.name);
-      const selectedTemplateIndex = await MNUtil.userSelect(
-        "选择证明模板",
-        "请选择要使用的证明模板：",
-        templateOptions
-      );
-      
-      if (selectedTemplateIndex === 0) {
-        MNUtil.showHUD("已取消");
-        return;
-      }
-      
-      const selectedTemplate = enabledTemplates[selectedTemplateIndex - 1];
-      
-      // 收集输入数据
+      if (!note) throw new Error('请先选中一张卡片');
+      const notebook = MNUtil.currentNotebookId, database = MNUtil.dbFolder, window = MNUtil.currentWindow;
+      const readNote = id => MNNote.new(MNUtil.getNoteById(id, false), false);
+      const parent = readNote(note.noteId)?.realGroupNoteForTopicId(notebook);
+      if (!notebook || !parent?.noteId || parent.notebookId !== notebook) throw new Error('无法确定当前学习集的目标卡片');
+      const current = () => MNUtil.currentNotebookId === notebook && MNUtil.dbFolder === database && MNUtil.currentWindow === window;
+      const templates = this.getEnabledProofTemplates();
+      if (!templates.length) throw new Error('没有已启用的证明模板');
+      const choice = await MNUtil.userSelect('选择证明模板', '请选择要使用的证明模板', templates.map(t => t.name));
+      if (!choice) return false;
+      const template = templates[choice - 1];
+      const directions = [template.forwardTemplate];
+      if (template.type === 'equivalence' && template.reverseTemplate) directions.push(template.reverseTemplate);
       const inputs = {};
-      
-      // 检查模板是否需要命题A
-      if (selectedTemplate.forwardTemplate && selectedTemplate.forwardTemplate.includes('{A}')) {
-        const propositionA = await this.showInputDialog(
-          "输入命题 A",
-          "请输入第一个命题（例如：A是B的子集）",
-          "下一步"
-        );
-        if (!propositionA) {
-          MNUtil.showHUD("已取消");
-          return;
+      for (const key of ['A', 'B']) {
+        if (directions.some(text => text.includes('{' + key + '}'))) {
+          const value = await this.showInputDialog('输入命题 ' + key, '请输入命题 ' + key, '确定');
+          if (!value || !value.trim()) return false;
+          inputs[key] = Pangu.spacing(value);
         }
-        inputs.A = propositionA;
       }
-      
-      // 检查模板是否需要命题B
-      if ((selectedTemplate.forwardTemplate && selectedTemplate.forwardTemplate.includes('{B}')) ||
-          (selectedTemplate.reverseTemplate && selectedTemplate.reverseTemplate.includes('{B}'))) {
-        const propositionB = await this.showInputDialog(
-          "输入命题 B", 
-          "请输入第二个命题（例如：B包含A）",
-          "确定"
-        );
-        if (!propositionB) {
-          MNUtil.showHUD("已取消");
-          return;
+      // 返回函数的值按字面插入，输入中的 $、{A} 和 {B} 均不再解释。
+      const titles = directions.map(text => text.replace(/\{([AB])\}/g, (_, key) => inputs[key]));
+      if (!current()) throw new Error('窗口或学习集已切换，请重新选择卡片');
+      const selected = this.getEnabledProofTemplates().find(t => t.id === template.id);
+      if (JSON.stringify(selected) !== JSON.stringify(template)) throw new Error('证明模板已变更，请重新选择');
+      const attachedIds = [];
+      const writeCards = () => {
+        const live = current() && readNote(note.noteId)?.realGroupNoteForTopicId(notebook);
+        if (!live || live.noteId !== parent.noteId || live.notebookId !== notebook) throw new Error('目标卡片已不可用');
+        const existing = new Set([note.noteId, live.noteId, ...Array.from(live.childNotes || [], child => child.noteId)]);
+        const created = [];
+        try {
+          for (const title of titles) {
+            if (!current()) throw new Error('学习集已切换');
+            const child = MNNote.new({ title, notebookId: notebook });
+            if (!child?.noteId || existing.has(child.noteId) || child.notebookId !== notebook || child.parentNote) {
+              throw new Error('未能创建独立的证明卡片');
+            }
+            created.push(child);
+            existing.add(child.noteId);
+            live.addChild(child);
+            const attached = child.realGroupNoteForTopicId(notebook);
+            if (attached?.parentNote?.noteId !== live.noteId || attached.noteTitle !== title) throw new Error('证明子卡片的标题或位置未能核验');
+            attachedIds.push(attached.noteId);
+          }
+        } catch (error) {
+          let cleaned = true;
+          for (const child of created.reverse()) {
+            try {
+              if (!current()) { cleaned = false; continue; }
+              const row = readNote(child.noteId);
+              if (!row) continue;
+              const placed = row.realGroupNoteForTopicId(notebook);
+              if (!placed || placed.notebookId !== notebook || placed.childNotes?.length ||
+                  (placed.parentNote && placed.parentNote.noteId !== live.noteId)) { cleaned = false; continue; }
+              MNUtil.db.deleteBookNote(child.noteId);
+              if (MNUtil.getNoteById(child.noteId, false) || (placed.noteId !== child.noteId && MNUtil.getNoteById(placed.noteId, false))) cleaned = false;
+            } catch (_) { cleaned = false; }
+          }
+          if (!cleaned) throw new Error('创建中断，部分新卡片未能回收，请检查后再试');
+          throw error;
         }
-        inputs.B = propositionB;
+      };
+      try {
+        KnowledgeBasePlanRuntime.runSynchronousUndo(notebook, '未能开启证明卡片撤销组', writeCards);
+      } catch (error) {
+        // 宿主刷新可能在所有卡片写入后报错，先核对结果，避免重复添加。
+        if (attachedIds.length !== titles.length) throw error;
       }
-      
-      // 创建子卡片
-      MNUtil.undoGrouping(() => {
-        // 替换占位符，使用 Pangu.spacing 处理中英文间距
-        const replacePlaceholders = (text) => {
-          if (!text) return "";
-          // 使用 Pangu.spacing 处理中英文间距
-          const spacedA = inputs.A ? Pangu.spacing(inputs.A) : "";
-          const spacedB = inputs.B ? Pangu.spacing(inputs.B) : "";
-          return text.replace(/\{A\}/g, spacedA)
-                     .replace(/\{B\}/g, spacedB);
-        };
-        
-        // 正向证明子卡片
-        if (selectedTemplate.forwardTemplate) {
-          const forwardTitle = replacePlaceholders(selectedTemplate.forwardTemplate);
-          const forwardNote = MNNote.new({ title: forwardTitle });
-          if (forwardNote) {
-            note.addChild(forwardNote);
-          }
-        }
-        
-        // 反向证明子卡片（仅等价证明类型）
-        if (selectedTemplate.type === "equivalence" && selectedTemplate.reverseTemplate) {
-          const reverseTitle = replacePlaceholders(selectedTemplate.reverseTemplate);
-          const reverseNote = MNNote.new({ title: reverseTitle });
-          if (reverseNote) {
-            note.addChild(reverseNote);
-          }
-        }
-        
-        note.refresh();
-      });
-      
-      MNUtil.showHUD(`✅ ${selectedTemplate.name}已添加`);
-      
+      if (!current() || !attachedIds.every((id, i) => {
+        const child = readNote(id);
+        return child?.parentNote?.noteId === parent.noteId && child.noteTitle === titles[i];
+      })) throw new Error('撤销组结束后未能确认全部证明卡片，请检查原卡片后再试');
+      try { parent.refresh(); } catch (_) {}
+      MNUtil.showHUD(template.name + '已添加');
+      return true;
     } catch (error) {
-      MNUtil.showHUD(`❌ 错误：${error.message}`);
-      MNUtil.addErrorLog(error, "addEquivalenceProof", {
-        noteId: note?.noteId,
-        noteTitle: note?.noteTitle
-      });
+      MNUtil.showHUD('添加证明失败：' + error.message);
+      return false;
     }
   }
 
-  // ==================== 证明模板管理系统 ====================
-  
-  /**
-   * 初始化证明模板配置
-   */
+  static proofTemplatesKey = 'KnowledgeBaseTemplate_ProofTemplates';
+
   static initProofTemplates() {
-    if (!this.proofTemplates) {
-      this.proofTemplates = this.loadProofTemplates();
-    }
+    this.proofTemplates = this.loadProofTemplates();
     return this.proofTemplates;
   }
 
-  /**
-   * 从存储加载证明模板配置
-   */
+  static normalizeProofTemplates(config) {
+    if (!config || !Array.isArray(config.templates)) throw new Error('配置缺少证明模板列表');
+    const ids = new Set();
+    const templates = config.templates.map(template => {
+      if (!template || typeof template.id !== 'string' || !template.id.trim() || ids.has(template.id)) throw new Error('模板缺少唯一标识');
+      ids.add(template.id);
+      if (typeof template.name !== 'string' || !template.name.trim() ||
+          !['equivalence', 'implication', 'custom'].includes(template.type) ||
+          typeof template.forwardTemplate !== 'string' || !template.forwardTemplate.trim() ||
+          (template.reverseTemplate != null && typeof template.reverseTemplate !== 'string') ||
+          (template.enabled != null && typeof template.enabled !== 'boolean')) throw new Error('模板名称、类型或内容无效');
+      return { ...template, reverseTemplate: template.reverseTemplate || '', enabled: template.enabled ?? true };
+    });
+    const modified = Number(config.lastModified);
+    return { ...config, templates, lastModified: Number.isFinite(modified) ? modified : 0 };
+  }
+
   static loadProofTemplates() {
-    try {
-      // 先尝试从本地加载
-      const localConfig = NSUserDefaults.standardUserDefaults().objectForKey("KnowledgeBaseTemplate_ProofTemplates");
-      let config = localConfig ? JSON.parse(localConfig) : null;
-      
-      // 如果没有本地配置，从 iCloud 加载
-      if (!config) {
-        try {
-          const cloudStore = NSUbiquitousKeyValueStore.defaultStore();
-          if (cloudStore) {
-            const cloudConfig = cloudStore.objectForKey("KnowledgeBaseTemplate_ProofTemplates");
-            if (cloudConfig) {
-              config = JSON.parse(cloudConfig);
-              // 同步到本地
-              NSUserDefaults.standardUserDefaults().setObjectForKey(cloudConfig, "KnowledgeBaseTemplate_ProofTemplates");
-            }
-          }
-        } catch (cloudError) {
-          // iCloud 不可用时忽略错误
-        }
+    const read = getStore => {
+      try {
+        const raw = getStore()?.objectForKey(this.proofTemplatesKey);
+        if (raw != null) return this.normalizeProofTemplates(typeof raw === 'string' ? JSON.parse(raw) : raw);
+      } catch (error) {
+        KnowledgeBaseUtils.emitRuntimeLog('ERROR', '无法读取证明模板副本：' + error.message);
       }
-      
-      // 如果还是没有配置，返回默认配置
-      if (!config) {
-        config = this.getDefaultProofTemplates();
-        this.saveProofTemplates(); // 保存默认配置
-      }
-      
-      return config;
-    } catch (error) {
-      MNUtil.showHUD("加载证明模板失败，使用默认配置");
-      return this.getDefaultProofTemplates();
-    }
+      return null;
+    };
+    const local = read(() => NSUserDefaults.standardUserDefaults());
+    const cloud = typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync ?
+      read(() => NSUbiquitousKeyValueStore.defaultStore()) : null;
+    if (cloud && (!local || cloud.lastModified > local.lastModified)) return cloud;
+    if (local) return local;
+    // 默认模板无需落盘，固定首次生成的时间以便比较尚未保存的草稿。
+    if (!this.proofTemplateDefaults) this.proofTemplateDefaults = this.getDefaultProofTemplates();
+    return this.normalizeProofTemplates(this.proofTemplateDefaults);
   }
 
   /**
@@ -22919,36 +22300,61 @@ class KnowledgeBaseTemplate {
   /**
    * 保存证明模板配置
    */
-  static saveProofTemplates() {
+  static saveProofTemplates(candidate = this.proofTemplates || this.initProofTemplates()) {
+    let json;
     try {
-      if (!this.proofTemplates) {
-        this.initProofTemplates();
-      }
-      
-      this.proofTemplates.lastModified = Date.now();
-      const configStr = JSON.stringify(this.proofTemplates);
-      
-      // 保存到本地
-      NSUserDefaults.standardUserDefaults().setObjectForKey(configStr, "KnowledgeBaseTemplate_ProofTemplates");
-      
-      // 如果开启了 iCloud 同步，保存到 iCloud
-      try {
-        if (typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync) {
-          const cloudStore = NSUbiquitousKeyValueStore.defaultStore();
-          if (cloudStore) {
-            cloudStore.setObjectForKey(configStr, "KnowledgeBaseTemplate_ProofTemplates");
-            cloudStore.synchronize();
-          }
-        }
-      } catch (cloudError) {
-        // iCloud 同步失败不影响本地保存
-      }
-      
-      return true;
+      const config = this.normalizeProofTemplates(candidate);
+      config.lastModified = Math.max(Date.now(), config.lastModified + 1);
+      json = JSON.stringify(config);
+      this.writeLocalPreference(NSUserDefaults.standardUserDefaults(), this.proofTemplatesKey, json);
+      this.proofTemplates = config;
     } catch (error) {
-      MNUtil.showHUD("保存证明模板失败：" + error.message);
+      this.initProofTemplates();
+      MNUtil.showHUD('保存证明模板失败：' + error.message);
       return false;
     }
+    try {
+      if (typeof toolbarConfig !== 'undefined' && toolbarConfig.iCloudSync) {
+        const cloud = NSUbiquitousKeyValueStore.defaultStore();
+        cloud.setObjectForKey(json, this.proofTemplatesKey);
+        if (cloud.synchronize() === false) throw new Error('同步请求未成功');
+      }
+    } catch (error) {
+      KnowledgeBaseUtils.emitRuntimeLog('ERROR', '证明模板已保存到本机，iCloud 同步失败：' + error.message);
+    }
+    return true;
+  }
+
+  static updateProofTemplate(original, replacement) {
+    const current = this.initProofTemplates();
+    const id = (original || replacement).id;
+    const index = current.templates.findIndex(template => template.id === id);
+    if (original ? index < 0 || JSON.stringify(current.templates[index]) !== JSON.stringify(original) : index >= 0) {
+      throw new Error('该模板已变更，请重新选择');
+    }
+    const templates = current.templates.slice();
+    if (!original) templates.push(replacement);
+    else if (!replacement) templates.splice(index, 1);
+    else templates[index] = replacement;
+    return this.saveProofTemplates({ ...current, templates });
+  }
+
+  static async transferProofTemplates(importing) {
+    const initial = this.initProofTemplates();
+    if (!importing) {
+      const file = MNUtil.tempFolder + '/ProofTemplates_' + MNUtil.UUID() + '.json';
+      if (!MNUtil.writeJSON(file, initial) || JSON.stringify(JSON.parse(MNUtil.readText(file))) !== JSON.stringify(initial)) {
+        throw new Error('未能读回完整的模板文件');
+      }
+      MNUtil.saveFile(file, 'public.json');
+      return;
+    }
+    const file = await MNUtil.importFile('public.json');
+    if (!file) return;
+    const imported = this.normalizeProofTemplates(JSON.parse(MNUtil.readText(file)));
+    if (!await MNUtil.confirm('导入证明模板', '用文件中的 ' + imported.templates.length + ' 个模板替换现有 ' + initial.templates.length + ' 个模板？')) return;
+    if (JSON.stringify(this.initProofTemplates()) !== JSON.stringify(initial)) throw new Error('模板已变更，请重新导入');
+    this.saveProofTemplates({ ...initial, templates: imported.templates });
   }
 
   /**
@@ -23001,8 +22407,6 @@ class KnowledgeBaseTemplate {
    */
   static async manageProofTemplates() {
     try {
-      this.initProofTemplates();
-      
       while (true) {
         const templates = this.getProofTemplates();
         const templateList = templates.map(t => 
@@ -23047,10 +22451,10 @@ class KnowledgeBaseTemplate {
             await this.toggleTemplateBySelection();
             break;
           case 5: // 导入模板
-            MNUtil.showHUD("导入功能开发中...");
+            await this.transferProofTemplates(true);
             break;
           case 6: // 导出模板
-            MNUtil.showHUD("导出功能开发中...");
+            await this.transferProofTemplates(false);
             break;
           case 7: // 重置为默认
             await this.resetToDefaultTemplates();
@@ -23105,7 +22509,7 @@ class KnowledgeBaseTemplate {
       }
       
       const newTemplate = {
-        id: "template_" + Date.now(),
+        id: "template_" + MNUtil.UUID(),
         name: name,
         type: type,
         forwardTemplate: forwardTemplate,
@@ -23115,8 +22519,7 @@ class KnowledgeBaseTemplate {
         updatedAt: Date.now()
       };
       
-      this.proofTemplates.templates.push(newTemplate);
-      this.saveProofTemplates();
+      if (!this.updateProofTemplate(null, newTemplate)) return;
       
       MNUtil.showHUD(`✅ 模板"${name}"已添加`);
       
@@ -23156,8 +22559,9 @@ class KnowledgeBaseTemplate {
   /**
    * 编辑单个模板
    */
-  static async editTemplate(template) {
+  static async editTemplate(original) {
     try {
+      const template = { ...original };
       const editOptions = [
         "📝 编辑名称",
         "🔄 编辑类型",
@@ -23179,7 +22583,8 @@ class KnowledgeBaseTemplate {
           editOptions
         );
         
-        if (choice === 0 || choice === 5) break;
+        if (!choice) return;
+        if (choice === 5) break;
         
         switch (choice) {
           case 1: // 编辑名称
@@ -23219,10 +22624,11 @@ class KnowledgeBaseTemplate {
             break;
         }
         
-        template.updatedAt = Date.now();
       }
-      
-      this.saveProofTemplates();
+
+      if (JSON.stringify(template) === JSON.stringify(original)) return;
+      template.updatedAt = Date.now();
+      if (!this.updateProofTemplate(original, template)) return;
       MNUtil.showHUD(`✅ 模板"${template.name}"已更新`);
       
     } catch (error) {
@@ -23257,8 +22663,7 @@ class KnowledgeBaseTemplate {
       );
       
       if (confirmed) {
-        this.proofTemplates.templates = templates.filter(t => t.id !== template.id);
-        this.saveProofTemplates();
+        if (!this.updateProofTemplate(template, null)) return;
         MNUtil.showHUD(`✅ 模板"${template.name}"已删除`);
       }
       
@@ -23290,11 +22695,9 @@ class KnowledgeBaseTemplate {
       if (choice === 0) return;
       
       const template = templates[choice - 1];
-      template.enabled = !template.enabled;
-      template.updatedAt = Date.now();
-      
-      this.saveProofTemplates();
-      MNUtil.showHUD(`✅ 模板"${template.name}"已${template.enabled ? '启用' : '禁用'}`);
+      const updated = { ...template, enabled: !template.enabled, updatedAt: Date.now() };
+      if (!this.updateProofTemplate(template, updated)) return;
+      MNUtil.showHUD(`✅ 模板"${template.name}"已${updated.enabled ? '启用' : '禁用'}`);
       
     } catch (error) {
       MNUtil.showHUD(`❌ 切换模板状态失败：${error.message}`);
@@ -23306,14 +22709,15 @@ class KnowledgeBaseTemplate {
    */
   static async resetToDefaultTemplates() {
     try {
+      const initial = this.initProofTemplates();
       const confirmed = await MNUtil.confirm(
         "重置确认",
         "确定要重置为默认模板吗？这将删除所有自定义模板。"
       );
       
       if (confirmed) {
-        this.proofTemplates = this.getDefaultProofTemplates();
-        this.saveProofTemplates();
+        if (JSON.stringify(this.initProofTemplates()) !== JSON.stringify(initial)) throw new Error('模板已变更，请重新确认');
+        if (!this.saveProofTemplates({ ...this.getDefaultProofTemplates(), lastModified: initial.lastModified })) return;
         MNUtil.showHUD("✅ 已重置为默认模板");
       }
       
@@ -23711,10 +23115,13 @@ class KnowledgeBaseIndexer {
       incrementalIndex.metadata = {}
     }
     const currentRemovedIds = this.getRemovedIdsFromIncrementalIndex(incrementalIndex)
-    const activeKey = activeId ? String(activeId) : ""
-    incrementalIndex.metadata.removedIds = Array.from(new Set(currentRemovedIds.concat(staleIds)))
-      .map(id => id === undefined || id === null ? "" : String(id).trim())
-      .filter(id => id && id !== activeKey)
+    const activeKey = String(activeId || "").trim()
+    const removedIds = Array.from(new Set(currentRemovedIds.concat(staleIds)
+      .map(id => id == null ? "" : String(id).trim())
+      .filter(id => id && id !== activeKey)))
+    incrementalIndex.metadata.removedIds = removedIds
+    // Older readers still consume the top-level list when it is present.
+    if (Array.isArray(incrementalIndex.removedIds)) incrementalIndex.removedIds = removedIds.slice()
   }
 
   static extractSearchableTextFromComment(comment) {
@@ -24075,7 +23482,10 @@ class KnowledgeBaseIndexer {
     };
     const circularNotificationSessionId = KnowledgeBaseUtils.beginCircularReferenceNotificationSession('KnowledgeBaseIndexer.buildSearchIndex')
     
+    let publication;
     try {
+      publication = this.beginShardPublication("kb-search-index-" + mode, MNUtil.dbFolder + "/data/kb-incremental-index.json");
+      manifest.metadata.generation = publication.generation;
       let tempFileCount = 0;
       let currentBatch = [];
       let processedCount = 0;
@@ -24213,14 +23623,15 @@ class KnowledgeBaseIndexer {
           // 检查是否需要保存当前批次到临时文件
           if (currentBatch.length >= BATCH_SIZE) {
             // 保存到临时文件
-            const tempFileName = `${TEMP_FILE_PREFIX}${tempFileCount}.json`;
+            const tempFileName = `${TEMP_FILE_PREFIX}${publication.generation}-${tempFileCount}.json`;
             const tempFilePath = MNUtil.tempFolder + "/" + tempFileName;
             
-            MNUtil.writeJSON(tempFilePath, {
+            publication.assertCurrent();
+            if (!MNUtil.writeJSON(tempFilePath, {
               batchNumber: tempFileCount,
               data: currentBatch,
               count: currentBatch.length
-            });
+            })) throw new Error("索引临时批次写入失败");
             
             manifest.metadata.tempFiles.push(tempFileName);
             tempFileCount++;
@@ -24276,14 +23687,15 @@ class KnowledgeBaseIndexer {
       
       // 保存最后一批到临时文件
       if (currentBatch.length > 0) {
-        const tempFileName = `${TEMP_FILE_PREFIX}${tempFileCount}.json`;
+        const tempFileName = `${TEMP_FILE_PREFIX}${publication.generation}-${tempFileCount}.json`;
         const tempFilePath = MNUtil.tempFolder + "/" + tempFileName;
         
-        MNUtil.writeJSON(tempFilePath, {
+        publication.assertCurrent();
+        if (!MNUtil.writeJSON(tempFilePath, {
           batchNumber: tempFileCount,
           data: currentBatch,
           count: currentBatch.length
-        });
+        })) throw new Error("索引临时批次写入失败");
         
         manifest.metadata.tempFiles.push(tempFileName);
         tempFileCount++;
@@ -24291,7 +23703,7 @@ class KnowledgeBaseIndexer {
       
       // 合并临时文件到最终分片
       MNUtil.showHUD(`正在合并${mode === "full" ? "全量" : "轻量"}索引文件...`);
-      await this.mergeTempFilesToParts(manifest, mode);
+      await this.mergeTempFilesToParts(manifest, mode, publication);
 
       // 清理临时文件
       await this.cleanupTempFiles(manifest.metadata.tempFiles);
@@ -24300,10 +23712,10 @@ class KnowledgeBaseIndexer {
       manifest.metadata.totalCards = validCount;
 
       // 保存主索引文件
-      await this.saveIndexManifest(manifest, mode);
-
-      // 清空增量索引（全局索引已包含所有卡片）
-      this.clearIncrementalIndex();
+      manifest.metadata.mode = mode;
+      manifest.metadata.lastUpdated = new Date().toISOString();
+      manifest.metadata.updateTime = Math.floor(Date.now() / 1000);
+      publication.publish(manifest, () => this.clearIncrementalIndex());
 
       // 🆕 保存当前构建的索引模式到配置（确保 WebView 能正确加载）
       KnowledgeBaseConfig.config.searchIndexMode = mode;
@@ -24320,6 +23732,7 @@ class KnowledgeBaseIndexer {
       MNUtil.showHUD(successMessage);
 
     } catch (error) {
+      publication?.abandon();
       // 清理临时文件
       if (manifest.metadata.tempFiles && manifest.metadata.tempFiles.length > 0) {
         await this.cleanupTempFiles(manifest.metadata.tempFiles);
@@ -24364,6 +23777,51 @@ class KnowledgeBaseIndexer {
   }
   
   /**
+   * 统计挂载在证明类母卡之下、尚未合并的纯粉色证明步骤子卡数量（受限只读 BFS）。
+   * 绝不读取图片/手写字节，也不写入卡片属性。
+   */
+  static extractPendingPinkSummary(note, noteType) {
+    if (!note || !["命题", "例子", "反例", "思想方法"].includes(noteType)) {
+      return { count: 0, rootCount: 0 };
+    }
+    const children = Array.isArray(note.childNotes) ? note.childNotes : [];
+    if (children.length === 0) return { count: 0, rootCount: 0 };
+
+    const visited = new Set([note]);
+    const queue = [];
+    let count = 0;
+    let rootCount = 0;
+    const MAX_VISITED = 100;
+    const MAX_DEPTH = 12;
+
+    for (const ch of children) {
+      if (!ch || visited.has(ch)) continue;
+      if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(ch, { underProofCard: true })) {
+        rootCount += 1;
+        queue.push({ node: ch, depth: 1 });
+      }
+    }
+
+    for (let i = 0; i < queue.length && visited.size < MAX_VISITED; i++) {
+      const item = queue[i];
+      const cur = item.node;
+      if (!cur || visited.has(cur)) continue;
+      visited.add(cur);
+      count += 1;
+      if (item.depth >= MAX_DEPTH) continue;
+      const subChildren = Array.isArray(cur.childNotes) ? cur.childNotes : [];
+      for (const sub of subChildren) {
+        if (!sub || visited.has(sub)) continue;
+        if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(sub, { underProofCard: true })) {
+          queue.push({ node: sub, depth: item.depth + 1 });
+        }
+      }
+    }
+
+    return { count, rootCount };
+  }
+
+  /**
    * 构建单个卡片的索引条目
    * @private
    * @param {MNNote} note - 要建立索引的卡片
@@ -24372,6 +23830,10 @@ class KnowledgeBaseIndexer {
   static buildIndexEntry(note, mode = "light", options = {}) {
     if (KnowledgeBaseTemplate.isRequiredPropositionsClassification && KnowledgeBaseTemplate.isRequiredPropositionsClassification(note)) {
       if (options.diagnostic) options.diagnostic.reason = "workflow-classification";
+      return null;
+    }
+    if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(note, options)) {
+      if (options.diagnostic) options.diagnostic.reason = "unmerged-pink-proof-step";
       return null;
     }
     // 基本防御性检查
@@ -24453,6 +23915,13 @@ class KnowledgeBaseIndexer {
         : [];
       if (definitionComments.length > 0) {
         entry.definitionComments = definitionComments;
+      }
+      const pendingPink = typeof this.extractPendingPinkSummary === "function"
+        ? this.extractPendingPinkSummary(note, noteType)
+        : { count: 0, rootCount: 0 };
+      if (pendingPink.count > 0) {
+        entry.pendingPinkCount = pendingPink.count;
+        entry.pendingPinkRootCount = pendingPink.rootCount;
       }
       entry.searchEvidence = this.buildSearchEvidence(
         entry,
@@ -24621,11 +24090,11 @@ class KnowledgeBaseIndexer {
 
       // 🆕 新逻辑：使用子串匹配而非精确词匹配
       // 遍历所有同义词组，检查文本是否包含该组中的任意词
+      const lowerText = text.toLowerCase();
       groups.forEach(group => {
         if (group.enabled === false || !SynonymManager.isContextAllowed(group, text)) return;
-        const foundWord = group.words.find(word =>
-          text.toLowerCase().includes(word.toLowerCase())
-        );
+        const words = group.patternMode ? group.words.filter(word => !word.includes('{{}}')) : group.words;
+        const foundWord = words.some(word => group.caseSensitive ? text.includes(word) : lowerText.includes(word.toLowerCase()));
         const patternTextVariants = group.patternMode
           ? this.expandPatternTextWithSynonyms(text, group)
           : [];
@@ -24633,7 +24102,7 @@ class KnowledgeBaseIndexer {
         if (foundWord || patternTextVariants.length > 0) {
           // 如果找到匹配，添加该组的所有同义词
           if (foundWord) {
-            group.words.forEach(syn => {
+            words.forEach(syn => {
               if (syn && syn.trim()) {
                 expandedWords.add(syn.toLowerCase());
               }
@@ -24908,7 +24377,7 @@ class KnowledgeBaseIndexer {
    * @param {Object} manifest - 主索引对象
    * @param {string} mode - 索引模式: "light" (轻量) 或 "full" (全量)
    */
-  static async mergeTempFilesToParts(manifest, mode = "light") {
+  static async mergeTempFilesToParts(manifest, mode = "light", publication = null) {
     const PART_SIZE = mode === "full" ? 3000 : 5000;  // 全量模式减少分片大小
     let currentPart = [];
     let partNumber = 1;
@@ -24934,8 +24403,8 @@ class KnowledgeBaseIndexer {
         );
 
         // 读取临时文件
-        const tempData = MNUtil.readJSON(tempFilePath);
-        if (!tempData || !tempData.data) continue;
+        publication?.assertCurrent();
+        const tempData = this.readShardBatch(tempFilePath, i);
 
         // 添加到当前分片
         for (const entry of tempData.data) {
@@ -24943,7 +24412,7 @@ class KnowledgeBaseIndexer {
 
           // 检查是否需要保存分片
           if (currentPart.length >= PART_SIZE) {
-            const { filename, sizeMB } = await this.saveIndexPart(currentPart, partNumber, mode);
+            const { filename, sizeMB } = await this.saveIndexPart(currentPart, partNumber, mode, publication);
             manifest.parts.push({
               partNumber: partNumber,
               filename: filename,
@@ -24962,7 +24431,7 @@ class KnowledgeBaseIndexer {
 
       // 保存最后一个分片
       if (currentPart.length > 0) {
-        const { filename, sizeMB } = await this.saveIndexPart(currentPart, partNumber, mode);
+        const { filename, sizeMB } = await this.saveIndexPart(currentPart, partNumber, mode, publication);
         manifest.parts.push({
           partNumber: partNumber,
           filename: filename,
@@ -24971,7 +24440,7 @@ class KnowledgeBaseIndexer {
         });
       }
 
-      manifest.metadata.totalParts = partNumber;
+      manifest.metadata.totalParts = manifest.parts.length;
 
     } catch (error) {
       MNLog.error(error, "KnowledgeBaseIndexer: mergeTempFilesToParts");
@@ -25007,11 +24476,8 @@ class KnowledgeBaseIndexer {
    * @param {string} mode - 索引模式: "light" (轻量) 或 "full" (全量)
    * @returns {Object} - 返回 { filename, sizeMB }
    */
-  static async saveIndexPart(partData, partNumber, mode = "light") {
+  static async saveIndexPart(partData, partNumber, mode = "light", publication = null) {
     try {
-      const filename = `kb-search-index-${mode}-part-${partNumber}.json`;
-      const filepath = MNUtil.dbFolder + "/data/" + filename;
-
       const partContent = {
         partNumber: partNumber,
         data: partData,
@@ -25027,7 +24493,10 @@ class KnowledgeBaseIndexer {
         MNUtil.showHUD(`⚠️ 警告：分片 ${partNumber} 大小 ${sizeMB.toFixed(2)} MB`);
       }
 
-      MNUtil.writeJSON(filepath, partContent);
+      if (publication) return { filename: publication.writePart(partNumber, partContent, jsonString), sizeMB };
+      const filename = `kb-search-index-${mode}-part-${partNumber}.json`;
+      const filepath = MNUtil.dbFolder + "/data/" + filename;
+      if (!MNUtil.writeJSON(filepath, partContent)) throw new Error("索引分片写入失败");
       return { filename, sizeMB };
     } catch (error) {
       MNUtil.showHUD("保存分片失败：" + error.message);
@@ -25051,7 +24520,7 @@ class KnowledgeBaseIndexer {
       // 更新时间戳为索引完成时间
       manifest.metadata.updateTime = Math.floor(Date.now() / 1000);  // 秒级时间戳
       manifest.metadata.lastUpdated = new Date().toISOString();  // ISO 格式
-      MNUtil.writeJSON(filepath, manifest);
+      if (!MNUtil.writeJSON(filepath, manifest)) throw new Error("索引清单写入失败");
       return filepath;
     } catch (error) {
       MNUtil.showHUD("保存主索引失败：" + error.message);
@@ -25153,6 +24622,90 @@ class KnowledgeBaseIndexer {
     }
   }
   
+  static beginShardPublication(prefix, incrementalPath) {
+    const database = MNUtil.dbFolder;
+    const path = database + '/data/' + prefix + '-manifest.json';
+    const readText = file => {
+      if (!MNUtil.isfileExists(file)) return null;
+      const text = MNUtil.readText(file);
+      if (!text) throw new Error('索引文件无法读取');
+      return text;
+    };
+    const previous = readText(path);
+    const previousManifest = previous === null ? null : JSON.parse(previous);
+    const staged = [];
+    let visible = false;
+    const incremental = readText(incrementalPath);
+    if (incremental !== null) this.validateIncrementalData(JSON.parse(incremental));
+    const generation = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+    const assertCurrent = () => {
+      if (database !== MNUtil.dbFolder) throw new Error('数据库已切换，请重新执行索引');
+    };
+    return {
+      generation, assertCurrent,
+      writePart(number, payload, serialized) {
+        assertCurrent();
+        const oldName = previousManifest?.parts?.[number - 1]?.filename;
+        if (typeof oldName === 'string' && oldName.startsWith(prefix + '-') && !oldName.includes('/')) {
+          // An unchanged shard can serve readers of both manifests.
+          try {
+            const old = readText(database + '/data/' + oldName);
+            if (old && JSON.stringify(JSON.parse(old)) === serialized) return oldName;
+          } catch (_) { /* Rebuild a damaged shard from the collected cards. */ }
+        }
+        const name = prefix + '-' + generation + '-part-' + number + '.json';
+        const file = database + '/data/' + name;
+        if (!MNUtil.writeJSON(file, payload)) throw new Error('索引分片写入失败');
+        staged.push(file);
+        if (JSON.stringify(JSON.parse(readText(file))) !== serialized) throw new Error('索引分片保存校验失败');
+        return name;
+      },
+      abandon() {
+        if (visible) return;
+        for (const file of staged) {
+          try { MNUtil.moveFileToTempFolder(file); } catch (_) {}
+        }
+      },
+      publish(manifest, clearIncremental) {
+        assertCurrent();
+        if (manifest.parts.reduce((sum, part) => sum + part.cardCount, 0) !== manifest.metadata.totalCards) {
+          throw new Error('索引分片卡片总数校验失败');
+        }
+        if (readText(path) !== previous || readText(incrementalPath) !== incremental) {
+          throw new Error('构建期间索引已更新，请重新执行');
+        }
+        // The native writer replaces each file atomically. Keep both writes in the same JS turn.
+        if (!MNUtil.writeJSON(path, manifest)) throw new Error('索引清单写入失败');
+        visible = true;
+        if (incremental !== null && clearIncremental) {
+          try {
+            if (!clearIncremental()) throw new Error('增量索引清空失败');
+          } catch (error) {
+            const restored = previous === null ? MNUtil.moveFileToTempFolder(path) : MNUtil.writeJSON(path, previousManifest);
+            if (restored) visible = false;
+            if (!restored) throw new Error('增量索引清空失败，旧清单恢复失败');
+            throw error;
+          }
+        }
+      },
+    };
+  }
+
+  static checkSearchPart(part, info) {
+    const expected = info.cardCount ?? info.count;
+    if (!Array.isArray(part?.data) || (expected != null && part.data.length !== Number(expected))) {
+      throw new Error('搜索索引分片缺失或不完整，请重试或重建索引');
+    }
+  }
+
+  static readShardBatch(path, number) {
+    const batch = MNUtil.readJSON(path);
+    if (!Array.isArray(batch?.data) || batch.batchNumber !== number || batch.count !== batch.data.length || !batch.count) {
+      throw new Error('索引临时批次缺失或不完整：' + (number + 1));
+    }
+    return batch;
+  }
+
   /**
    * 加载索引（向后兼容）
    */
@@ -25166,19 +24719,28 @@ class KnowledgeBaseIndexer {
     }
   }
 
+  static readIncrementalFile(path) {
+    if (!MNUtil.isfileExists(path)) return null;
+    return this.validateIncrementalData(MNUtil.readJSON(path));
+  }
+
+  static validateIncrementalData(data) {
+    if (!data || !Array.isArray(data.cards) ||
+        (data.metadata != null && (typeof data.metadata !== 'object' || Array.isArray(data.metadata))) ||
+        (data.removedIds != null && !Array.isArray(data.removedIds)) ||
+        (data.metadata?.removedIds != null && !Array.isArray(data.metadata.removedIds)) ||
+        data.cards.some(card => !card || card.id == null || !String(card.id).trim())) {
+      throw new Error('增量索引格式异常，已保留原文件');
+    }
+    return data;
+  }
+
   /**
    * 加载增量索引
-   * @returns {Object|null} 增量索引对象，失败返回 null
+   * @returns {Object|null} 增量索引对象，文件不存在时返回 null；已存在但不可读时抛错
    */
   static loadIncrementalIndex() {
-    try {
-      const filepath = MNUtil.dbFolder + "/data/kb-incremental-index.json";
-      const data = MNUtil.readJSON(filepath);
-      return data || null;
-    } catch (error) {
-      // 文件不存在时返回 null，这是正常情况
-      return null;
-    }
+    return KnowledgeBaseIndexer.readIncrementalFile(MNUtil.dbFolder + "/data/kb-incremental-index.json");
   }
   
   /**
@@ -25669,7 +25231,7 @@ class KnowledgeBaseIndexer {
         cards: []
       };
       
-      MNUtil.writeJSON(filepath, emptyIndex);
+      if (MNUtil.writeJSON(filepath, emptyIndex) === false) return false;
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "增量索引已清空");
       return true;
     } catch (error) {
@@ -25684,28 +25246,23 @@ class KnowledgeBaseIndexer {
  */
 class KnowledgeBaseSearcher {
   constructor(indexOrManifest, incrementalIndex = null) {
-    // 判断是新版分片索引还是旧版单文件索引
-    if (indexOrManifest && indexOrManifest.metadata) {
-      if (indexOrManifest.metadata.version !== "1.0" && indexOrManifest.parts) {
-        // 新版分片索引
-        this.manifest = indexOrManifest;
-        this.index = null;  // 分片模式不预加载数据
-        this.mode = 'sharded';
-      } else {
-        // 旧版单文件索引
-        this.index = indexOrManifest;
-        this.manifest = null;
-        this.mode = 'legacy';
-      }
-    } else {
-      this.index = null;
-      this.manifest = null;
-      this.mode = 'unknown';
-    }
-
-    // 保存增量索引
-    this.incrementalIndex = incrementalIndex;
+    this.database = MNUtil.dbFolder;
+    this.manifest = Array.isArray(indexOrManifest?.parts) ? indexOrManifest : null;
+    this.index = this.manifest ? null : indexOrManifest;
+    this.mode = this.manifest ? 'sharded' : this.index ? 'legacy' : 'incremental';
     this.removedIds = new Set(KnowledgeBaseIndexer.getRemovedIdsFromIncrementalIndex(incrementalIndex));
+    const latestCards = new Map();
+    for (const card of incrementalIndex?.cards || []) {
+      const id = String(card?.id ?? '').trim();
+      if (id && !this.removedIds.has(id)) latestCards.set(id, card);
+    }
+    this.incrementalCards = Array.from(latestCards.values());
+    this.replacedIds = new Set([...this.removedIds, ...latestCards.keys()]);
+  }
+
+  static legacyCards(index) {
+    if (Array.isArray(index?.cards)) return index.cards;
+    return Array.isArray(index?.searchData) ? index.searchData : null;
   }
 
   static lastSearchTypes
@@ -25757,25 +25314,25 @@ class KnowledgeBaseSearcher {
   static async loadFromFile(filename = "kb-search-index.json") {
     // 加载增量索引
     const incrementalIndex = KnowledgeBaseIndexer.loadIncrementalIndex();
-    if (incrementalIndex && incrementalIndex.metadata.cardCount > 0) {
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载增量索引：${incrementalIndex.metadata.cardCount} 张卡片`);
+    if (incrementalIndex?.cards?.length > 0) {
+      KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载增量索引：${incrementalIndex.cards.length} 张卡片`);
     }
 
     // 首先尝试加载新版分片索引
     const manifest = KnowledgeBaseIndexer.loadIndexManifest();
-    if (manifest && manifest.metadata) {
+    if (Array.isArray(manifest?.parts)) {
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "加载分片索引模式");
       return new KnowledgeBaseSearcher(manifest, incrementalIndex);
     }
 
     // 向后兼容：尝试加载旧版单文件索引
     const index = KnowledgeBaseIndexer.loadIndex(filename);
-    if (index) {
+    if (this.legacyCards(index)) {
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "加载单文件索引模式（旧版）");
       return new KnowledgeBaseSearcher(index, incrementalIndex);
     }
 
-    return null;
+    return incrementalIndex?.cards?.length ? new KnowledgeBaseSearcher(null, incrementalIndex) : null;
   }
 
   /**
@@ -25784,18 +25341,20 @@ class KnowledgeBaseSearcher {
   static async loadFromIntermediateKB(indexPrefix = "intermediate-kb-index", label = "中间知识库") {
     // 加载增量索引
     const incrementalIndex = IntermediateKnowledgeIndexer.loadIncrementalIndex(indexPrefix);
-    if (incrementalIndex && incrementalIndex.metadata.cardCount > 0) {
-      KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载${label}增量索引：${incrementalIndex.metadata.cardCount} 张卡片`);
+    if (incrementalIndex?.cards?.length > 0) {
+      KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载${label}增量索引：${incrementalIndex.cards.length} 张卡片`);
     }
 
     // 加载中间知识库的分片索引
     const manifest = IntermediateKnowledgeIndexer.loadIndexManifest(indexPrefix);
-    if (manifest && manifest.metadata) {
+    if (Array.isArray(manifest?.parts)) {
       KnowledgeBaseUtils.emitRuntimeLog('INFO', `加载${label}分片索引`);
       return new KnowledgeBaseSearcher(manifest, incrementalIndex);
     }
 
-    return null;
+    const index = KnowledgeBaseIndexer.loadIndex(indexPrefix + '.json');
+    if (this.legacyCards(index)) return new KnowledgeBaseSearcher(index, incrementalIndex);
+    return incrementalIndex?.cards?.length ? new KnowledgeBaseSearcher(null, incrementalIndex) : null;
   }
   
   /**
@@ -25803,8 +25362,9 @@ class KnowledgeBaseSearcher {
    * @param {string} query - 用户输入的查询字符串
    * @returns {Object} 解析后的查询结构
    */
-  static parseSearchQuery(query) {
+  static parseSearchQuery(query, preserveCase = false) {
     query = (query || '').toString();
+    const term = value => preserveCase ? value.trim() : value.trim().toLowerCase();
     const result = {
       rawQuery: query,
       andGroups: [],    // AND 条件组
@@ -25831,7 +25391,7 @@ class KnowledgeBaseSearcher {
     
     // 3. 处理 OR 运算 ;;
     if (query.includes(';;')) {
-      result.orGroups = query.split(';;').map(s => s.trim().toLowerCase()).filter(s => s);
+      result.orGroups = query.split(';;').map(term).filter(s => s);
       return result; // OR 运算优先级最低，有 OR 就不处理 AND
     }
     
@@ -25846,18 +25406,18 @@ class KnowledgeBaseSearcher {
       ).join('|');
       const regex = new RegExp(regexPattern);
       
-      result.andGroups = query.split(regex).map(s => s.trim().toLowerCase()).filter(s => s);
+      result.andGroups = query.split(regex).map(term).filter(s => s);
     } else {
       // 智能空格分割逻辑
       if (query.includes('  ')) {
         // 有双空格或更多：用双空格及以上分割，单空格保留
-        result.andGroups = query.split(/\s{2,}/).map(s => s.trim().toLowerCase()).filter(s => s);
+        result.andGroups = query.split(/\s{2,}/).map(term).filter(s => s);
       } else if (query.includes(' ')) {
         // 只有单空格：用单空格分割
-        result.andGroups = query.split(' ').map(s => s.trim().toLowerCase()).filter(s => s);
+        result.andGroups = query.split(' ').map(term).filter(s => s);
       } else {
         // 没有空格：整个查询作为一个 AND 组
-        const trimmed = query.trim().toLowerCase();
+        const trimmed = term(query);
         if (trimmed) {
           result.andGroups = [trimmed];
         }
@@ -25878,26 +25438,12 @@ class KnowledgeBaseSearcher {
       return expansionMap;
     }
 
-    const terms = [
-      ...(parsedQuery.andGroups || []),
-      ...(parsedQuery.orGroups || []),
-    ]
-      .map(term => (term || '').toString().trim().toLowerCase())
-      .filter(Boolean);
-
-    const seen = new Set();
-    const rawQuery = String(parsedQuery.rawQuery || '').trim().toLowerCase();
-    const phraseGroups = SynonymManager.getSynonymGroups().filter(group => (
-      group.enabled !== false
-      && SynonymManager.isContextAllowed(group, parsedQuery.rawQuery || '')
-      && group.words.some(word => /\s/.test(word) && rawQuery.includes(word.toLowerCase()))
-    ));
-    for (const term of terms) {
-      if (seen.has(term)) {
-        continue;
-      }
-      seen.add(term);
-
+    const positive = parsedQuery.rawQuery ? this.parseSearchQuery(parsedQuery.rawQuery, true) : parsedQuery;
+    const terms = [...(positive.andGroups || []), ...(positive.orGroups || [])];
+    const phrases = KnowledgeBaseSynonymPhrase.aliasesByTerm([positive.andGroups || []],
+      SynonymManager.getSynonymGroups(), group => SynonymManager.isContextAllowed(group, parsedQuery.rawQuery || ''));
+    for (const term of new Set(terms)) {
+      const key = term.toLowerCase();
       try {
         const expanded = SynonymManager.expandKeyword(term, true, {
           context: parsedQuery.rawQuery || term,
@@ -25905,10 +25451,10 @@ class KnowledgeBaseSearcher {
         const normalized = expanded
           .map(candidate => (candidate || '').toString().trim().toLowerCase())
           .filter(Boolean);
-        phraseGroups.forEach(group => group.words.forEach(word => normalized.push(String(word || '').trim().toLowerCase())));
-        expansionMap.set(term, Array.from(new Set(normalized.length > 0 ? normalized : [term])));
+        for (const alias of phrases.get(term) || []) normalized.push(alias.toLowerCase());
+        expansionMap.set(key, Array.from(new Set([...(expansionMap.get(key) || []), ...normalized])));
       } catch (error) {
-        expansionMap.set(term, [term]);
+        if (!expansionMap.has(key)) expansionMap.set(key, [key]);
       }
     }
 
@@ -25999,6 +25545,7 @@ class KnowledgeBaseSearcher {
     let results = [];
 
     try {
+      if (this.database !== MNUtil.dbFolder) throw new Error("数据库已切换，请重新搜索");
       if (!normalizedKeyword) {
         return [];
       }
@@ -26033,10 +25580,6 @@ class KnowledgeBaseSearcher {
 
         // 分片模式：逐个加载分片进行搜索
         for (const partInfo of parts) {
-          if (results.length >= internalLimit) {
-            break;
-          }
-
           const currentPart = partInfo.partNumber || 1;
 
           // 显示搜索进度
@@ -26046,12 +25589,11 @@ class KnowledgeBaseSearcher {
           
           // 加载分片
           const part = KnowledgeBaseIndexer.loadIndexPart(partInfo.filename);
-          if (!part || !part.data) {
-            continue;
-          }
+          KnowledgeBaseIndexer.checkSearchPart(part, partInfo);
           
           // 在当前分片中搜索
           const partResults = this.searchInData(part.data, parsedQuery, {
+            skipIds: this.replacedIds,
             types,
             classificationSubtypes,
             limit: internalLimit,
@@ -26064,15 +25606,12 @@ class KnowledgeBaseSearcher {
           
           // 让出控制权给 UI（避免卡死）
           await MNUtil.delay(0.005);
+          if (this.database !== MNUtil.dbFolder) throw new Error("数据库已切换，请重新搜索");
         }
       } else if (this.mode === 'legacy') {
         // 旧版模式：直接搜索单文件索引
-        if (!this.index || !this.index.searchData) {
-          MNUtil.showHUD("索引未加载");
-          return [];
-        }
-        
-        results = this.searchInData(this.index.searchData, parsedQuery, {
+        results = this.searchInData(KnowledgeBaseSearcher.legacyCards(this.index) || [], parsedQuery, {
+          skipIds: this.replacedIds,
           types,
           classificationSubtypes,
           limit: internalLimit,
@@ -26080,20 +25619,10 @@ class KnowledgeBaseSearcher {
           hasActiveExclusions,
           synonymExpansionMap,
         });
-      } else {
-        MNUtil.showHUD("索引格式未知");
-        return [];
       }
 
-      if (this.removedIds.size > 0) {
-        results = results.filter(result => !this.removedIds.has(String(result?.id)))
-      }
-
-      // 搜索增量索引（如果存在）
-      if (this.incrementalIndex && this.incrementalIndex.cards && this.incrementalIndex.cards.length > 0) {
-        KnowledgeBaseUtils.emitRuntimeLog('INFO', `搜索增量索引：${this.incrementalIndex.cards.length} 张卡片`);
-
-        const incrementalResults = this.searchInData(this.incrementalIndex.cards, parsedQuery, {
+      if (this.incrementalCards.length) {
+        const incrementalResults = this.searchInData(this.incrementalCards, parsedQuery, {
           types,
           classificationSubtypes,
           limit: internalLimit,
@@ -26105,13 +25634,10 @@ class KnowledgeBaseSearcher {
         results = this.mergeSearchResults(results, incrementalResults, internalLimit);
       }
 
-      if (this.removedIds.size > 0) {
-        results = results.filter(result => !this.removedIds.has(String(result?.id)))
-      }
-
     } catch (error) {
       MNUtil.showHUD("搜索失败：" + error.message);
       MNLog.error(error, "KnowledgeBaseSearcher: search");
+      return [];
     }
 
     results.sort((a, b) => (b.score || 0) - (a.score || 0));
@@ -26164,11 +25690,12 @@ class KnowledgeBaseSearcher {
   searchInData(searchData, parsedQuery, options) {
     const { types, classificationSubtypes, limit, exclusionInfo, hasActiveExclusions, synonymExpansionMap } = options;
     const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 100;
-    const results = [];
+    let results = [];
     
     try {
       // 遍历数据进行搜索
-      for (let entry of searchData) {
+      for (const entry of searchData) {
+        if (!entry || options.skipIds?.has(String(entry.id).trim())) continue;
         // 类型过滤
         if (types && types.length > 0 && !types.includes(entry.type)) {
           continue;
@@ -26224,22 +25751,19 @@ class KnowledgeBaseSearcher {
               keywords: entry.keywords,   // 用于评分
               score: score
             });
-            
-            if (results.length >= safeLimit) {
-              break;
-            }
+            if (results.length >= safeLimit * 2) results = this.mergeSearchResults([], results, safeLimit);
           }
         }
       }
       
       // 按相关性排序
-      results.sort((a, b) => b.score - a.score);
+      return this.mergeSearchResults([], results, safeLimit);
       
     } catch (error) {
       MNLog.error(error, "KnowledgeBaseSearcher: searchInData");
     }
     
-    return results.slice(0, safeLimit);
+    return [];
   }
   
   /**
@@ -27001,8 +26525,12 @@ class SynonymManager {
       }
     });
 
+    const groups = Array.from(uniqueGroups.values());
     this._libraryState = {
-      groups: Array.from(uniqueGroups.values()),
+      userPath: this.getUserLibraryPath(),
+      bundledPath: this.getBundledLibraryPath(),
+      groups,
+      patterns: groups.filter(group => group.enabled && group.patternMode),
       revision: [
         `builtin-1`,
         `bundled-${bundled.revision}-${this.makeLibraryFingerprint(bundled.groups)}`,
@@ -27021,14 +26549,18 @@ class SynonymManager {
     return this.loadLibrary();
   }
 
+  static currentLibrary() {
+    const state = this._libraryState;
+    if (state && state.userPath === this.getUserLibraryPath() && state.bundledPath === this.getBundledLibraryPath()) return state;
+    return this.loadLibrary();
+  }
+
   static getSynonymGroups() {
-    if (!this._libraryState) this.loadLibrary();
-    return this._libraryState.groups;
+    return this.currentLibrary().groups;
   }
 
   static getSynonymRevision() {
-    if (!this._libraryState) this.loadLibrary();
-    return this._libraryState.revision;
+    return this.currentLibrary().revision;
   }
 
   static getUserLibrary() {
@@ -27064,47 +26596,43 @@ class SynonymManager {
   }
 
   static buildSynonymIndex() {
+    const library = this.currentLibrary();
     if (this._synonymIndex) return this._synonymIndex;
-    this._synonymIndex = new Map();
-    this.getSynonymGroups().forEach(group => {
-      if (group.enabled === false) return;
-      group.words.forEach(word => {
+    const index = new Map();
+    for (const group of library.groups) {
+      if (!group.enabled) continue;
+      for (const word of group.words) {
+        if (group.patternMode && word.includes('{{}}')) continue;
         const key = group.caseSensitive ? word : word.toLowerCase();
-        const groups = this._synonymIndex.get(key) || [];
-        groups.push(group);
-        this._synonymIndex.set(key, groups);
-      });
-    });
-    return this._synonymIndex;
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(group);
+      }
+    }
+    this._synonymIndex = index;
+    return index;
   }
 
   static expandKeyword(keyword, includeSelf = true, options = {}) {
     const original = this.normalizeWord(keyword);
     if (!original) return includeSelf ? [''] : [];
-    const output = new Map();
-    if (includeSelf) output.set(original.toLowerCase(), original);
-    const exactKey = original;
-    const normalizedKey = original.toLowerCase();
+    const lower = original.toLowerCase();
+    const output = new Set(includeSelf ? [original] : []);
     const index = this.buildSynonymIndex();
-    const groups = (index.get(exactKey) || []).concat(index.get(normalizedKey) || [])
-      .concat(this.getSynonymGroups().filter(group => group.patternMode === true))
-      .filter((group, index, all) => all.indexOf(group) === index);
-    groups.forEach(group => {
-      if (!this.isContextAllowed(group, options.context || '')) return;
-      const patternVariants = this.getPatternVariants(original, group);
-      if (!group.patternMode || patternVariants.length > 0) {
-        group.words.forEach(word => {
-          const isSelf = group.caseSensitive ? word === original : word.toLowerCase() === normalizedKey;
-          if (!includeSelf && isSelf) return;
-          output.set(word.toLowerCase(), word);
-        });
+    const groups = new Set([...(index.get(original) || []), ...(index.get(lower) || []), ...this._libraryState.patterns]);
+    for (const group of groups) {
+      if (!this.isContextAllowed(group, options.context || '')) continue;
+      const isSelf = word => group.caseSensitive ? word === original : word.toLowerCase() === lower;
+      const literalWords = group.patternMode ? group.words.filter(word => !word.includes('{{}}')) : group.words;
+      if (literalWords.some(isSelf)) {
+        for (const word of literalWords) if (!isSelf(word)) output.add(word);
       }
-      patternVariants.forEach(variant => {
-        const normalized = this.normalizeWord(variant);
-        if (normalized) output.set(normalized.toLowerCase(), normalized);
-      });
-    });
-    return Array.from(output.values());
+      if (group.patternMode) {
+        for (const word of this.getPatternVariants(original, group)) {
+          if (word && !isSelf(word)) output.add(word);
+        }
+      }
+    }
+    return Array.from(output);
   }
 }
 
@@ -27282,13 +26810,15 @@ class IntermediateKnowledgeIndexer {
       `IntermediateKnowledgeIndexer.buildSearchIndex.${indexType}`
     )
 
+    let processedCount = 0;
+    let validCount = 0;
+    let totalEstimatedCount = 0;
+    let errorCount = 0;
+    let publication;
+    let writeCheckpoint;
     try {
       let tempFileCount = 0;
       let currentBatch = [];
-      let processedCount = 0;
-      let validCount = 0;
-      let totalEstimatedCount = 0;
-      let errorCount = 0;  // 添加错误计数
       const processedIds = new Set();
       const mergedBranchRootIds = new Set();
       const traceEnabled = KnowledgeBaseConfig.getConfig('intermediateIndexTrace') === true;
@@ -27347,7 +26877,7 @@ class IntermediateKnowledgeIndexer {
           // 忽略写入失败，避免影响索引流程
         }
       };
-      const writeCheckpoint = (noteId, stage, detail = {}) => {
+      writeCheckpoint = (noteId, stage, detail = {}) => {
         const stageText = String(stage || "");
         const forcePersistent = (detail && detail.force === true)
           || stageText.indexOf("Error") >= 0
@@ -27375,6 +26905,8 @@ class IntermediateKnowledgeIndexer {
         }
         writeCheckpointPayload(checkpointPath, noteId, stage, detail, "debug");
       };
+      publication = KnowledgeBaseIndexer.beginShardPublication(indexPrefix, this.getIndexIncrementalPath(indexPrefix));
+      manifest.metadata.generation = publication.generation;
       const isBudgetExceeded = (startAt) => slowThresholdMs > 0 && Date.now() - startAt >= slowThresholdMs;
       const createDiagnostic = (noteId, note, item = {}) => {
         const mnComments = Array.isArray(note?.MNComments) ? note.MNComments : [];
@@ -27645,14 +27177,15 @@ class IntermediateKnowledgeIndexer {
         while (queueIndex < queue.length) {
           // 保存当前批次
           if (currentBatch.length >= BATCH_SIZE) {
-            const tempFileName = `${TEMP_FILE_PREFIX}${tempFileCount}.json`;
+            const tempFileName = `${TEMP_FILE_PREFIX}${publication.generation}-${tempFileCount}.json`;
             const tempFilePath = MNUtil.tempFolder + "/" + tempFileName;
 
-            MNUtil.writeJSON(tempFilePath, {
+            publication.assertCurrent();
+            if (!MNUtil.writeJSON(tempFilePath, {
               batchNumber: tempFileCount,
               data: currentBatch,
               count: currentBatch.length
-            });
+            })) throw new Error("索引临时批次写入失败");
 
             manifest.metadata.tempFiles.push(tempFileName);
             tempFileCount++;
@@ -27981,14 +27514,15 @@ class IntermediateKnowledgeIndexer {
 
             // 保存当前批次
             if (currentBatch.length >= BATCH_SIZE) {
-              const tempFileName = `${TEMP_FILE_PREFIX}${tempFileCount}.json`;
+              const tempFileName = `${TEMP_FILE_PREFIX}${publication.generation}-${tempFileCount}.json`;
               const tempFilePath = MNUtil.tempFolder + "/" + tempFileName;
 
-              MNUtil.writeJSON(tempFilePath, {
+              publication.assertCurrent();
+              if (!MNUtil.writeJSON(tempFilePath, {
                 batchNumber: tempFileCount,
                 data: currentBatch,
                 count: currentBatch.length
-              });
+              })) throw new Error("索引临时批次写入失败");
 
               manifest.metadata.tempFiles.push(tempFileName);
               tempFileCount++;
@@ -28115,14 +27649,15 @@ class IntermediateKnowledgeIndexer {
 
       // 保存最后一批
       if (currentBatch.length > 0) {
-        const tempFileName = `${TEMP_FILE_PREFIX}${tempFileCount}.json`;
+        const tempFileName = `${TEMP_FILE_PREFIX}${publication.generation}-${tempFileCount}.json`;
         const tempFilePath = MNUtil.tempFolder + "/" + tempFileName;
 
-        MNUtil.writeJSON(tempFilePath, {
+        publication.assertCurrent();
+        if (!MNUtil.writeJSON(tempFilePath, {
           batchNumber: tempFileCount,
           data: currentBatch,
           count: currentBatch.length
-        });
+        })) throw new Error("索引临时批次写入失败");
 
         manifest.metadata.tempFiles.push(tempFileName);
         tempFileCount++;
@@ -28134,7 +27669,7 @@ class IntermediateKnowledgeIndexer {
         progressNotification: progressNotificationEnabled,
         progressKey: indexPrefix,
         source: `${displayName}索引`,
-      });
+      }, publication);
 
       // 清理临时文件
       await this.cleanupTempFiles(manifest.metadata.tempFiles);
@@ -28145,12 +27680,9 @@ class IntermediateKnowledgeIndexer {
       KnowledgeBaseUtils.emitRuntimeLog('INFO', `[${displayName}] 索引构建统计: 处理=${processedCount}, 有效=${validCount}, 跳过=${processedCount - validCount}`);
 
       // 保存主索引文件
-      await this.saveIndexManifest(manifest);
-
-      // 清空增量索引（全局索引已包含所有卡片）
-      if (options.clearIncrementalIndex !== false) {
-        this.clearIncrementalIndex(indexPrefix);
-      }
+      manifest.metadata.lastUpdated = new Date().toISOString();
+      manifest.metadata.updateTime = Math.floor(Date.now() / 1000);
+      publication.publish(manifest, options.clearIncrementalIndex === false ? null : () => this.clearIncrementalIndex(indexPrefix));
 
       const successMessage = `${displayName}索引构建完成：共 ${validCount} 张卡片，${manifest.metadata.totalParts} 个分片`;
       writeCheckpoint(
@@ -28176,7 +27708,8 @@ class IntermediateKnowledgeIndexer {
       KnowledgeBaseUtils.emitRuntimeLog('INFO', `[${displayName}] ✅ 索引构建完成: ${validCount} 张卡片，${manifest.metadata.totalParts} 个分片`);
 
     } catch (error) {
-      writeCheckpoint(
+      publication?.abandon();
+      writeCheckpoint?.(
         checkpointRootIds[0] || indexPrefix,
         'failed',
         {
@@ -28869,7 +28402,7 @@ class IntermediateKnowledgeIndexer {
   /**
    * 合并临时文件到分片
    */
-  static async mergeTempFilesToParts(manifest, progressOptions = {}) {
+  static async mergeTempFilesToParts(manifest, progressOptions = {}, publication = null) {
     try {
       const PART_SIZE = manifest.metadata.partSize || 5000;
       let currentPart = [];
@@ -28895,16 +28428,14 @@ class IntermediateKnowledgeIndexer {
           );
         }
 
-        const tempData = MNUtil.readJSON(tempFilePath);
-        if (!tempData || !tempData.data) {
-          continue;
-        }
+        publication?.assertCurrent();
+        const tempData = KnowledgeBaseIndexer.readShardBatch(tempFilePath, i);
 
         for (const entry of tempData.data) {
           currentPart.push(entry);
 
           if (currentPart.length >= PART_SIZE) {
-            const { filename, sizeMB } = await this.saveIndexPart(partNumber, currentPart, manifest);
+            const { filename, sizeMB } = await this.saveIndexPart(partNumber, currentPart, manifest, publication);
             manifest.parts.push({
               partNumber: partNumber,
               filename: filename,
@@ -28919,7 +28450,7 @@ class IntermediateKnowledgeIndexer {
       }
 
       if (currentPart.length > 0) {
-        const { filename, sizeMB } = await this.saveIndexPart(partNumber, currentPart, manifest);
+        const { filename, sizeMB } = await this.saveIndexPart(partNumber, currentPart, manifest, publication);
         manifest.parts.push({
           partNumber: partNumber,
           filename: filename,
@@ -28961,10 +28492,8 @@ class IntermediateKnowledgeIndexer {
     return `${MNUtil.dbFolder}/data/${normalized}-incremental-index.json`;
   }
 
-  static async saveIndexPart(partNumber, partData, manifest = null) {
+  static async saveIndexPart(partNumber, partData, manifest = null, publication = null) {
     try {
-      const filename = this.getIndexPartFilename(partNumber, manifest?.metadata?.indexPrefix);
-      const filepath = MNUtil.dbFolder + "/data/" + filename;
       const payload = {
         partNumber: partNumber,
         data: partData,
@@ -28978,7 +28507,10 @@ class IntermediateKnowledgeIndexer {
         MNUtil.showHUD(`⚠️ 警告：中间知识库分片 ${partNumber} 大小 ${sizeMB.toFixed(2)} MB`);
       }
 
-      MNUtil.writeJSON(filepath, payload);
+      if (publication) return { filename: publication.writePart(partNumber, payload, jsonString), sizeMB };
+      const filename = this.getIndexPartFilename(partNumber, manifest?.metadata?.indexPrefix);
+      const filepath = MNUtil.dbFolder + "/data/" + filename;
+      if (!MNUtil.writeJSON(filepath, payload)) throw new Error("索引分片写入失败");
       return { filename, sizeMB };
     } catch (error) {
       MNLog.error(error, "IntermediateKnowledgeIndexer: saveIndexPart");
@@ -28996,7 +28528,7 @@ class IntermediateKnowledgeIndexer {
       manifest.metadata = manifest.metadata || {};
       manifest.metadata.updateTime = Math.floor(Date.now() / 1000);  // 秒级时间戳
       manifest.metadata.lastUpdated = new Date().toISOString();  // ISO 格式
-      MNUtil.writeJSON(filepath, manifest);
+      if (!MNUtil.writeJSON(filepath, manifest)) throw new Error("索引清单写入失败");
     } catch (error) {
       MNLog.error(error, "IntermediateKnowledgeIndexer: saveIndexManifest");
       throw error;
@@ -29040,17 +28572,10 @@ class IntermediateKnowledgeIndexer {
 
   /**
    * 加载增量索引
-   * @returns {Object|null} 增量索引对象，失败返回 null
+   * @returns {Object|null} 增量索引对象，文件不存在时返回 null；已存在但不可读时抛错
    */
   static loadIncrementalIndex(indexPrefix = "intermediate-kb-index") {
-    try {
-      const filepath = this.getIndexIncrementalPath(indexPrefix);
-      const data = MNUtil.readJSON(filepath);
-      return data || null;
-    } catch (error) {
-      // 文件不存在时返回 null，这是正常情况
-      return null;
-    }
+    return KnowledgeBaseIndexer.readIncrementalFile(this.getIndexIncrementalPath(indexPrefix));
   }
 
   static getPersistedUsageScoreMap(indexPrefix = "intermediate-kb-index") {
@@ -29081,7 +28606,7 @@ class IntermediateKnowledgeIndexer {
   static saveIncrementalIndex(data, indexPrefix = "intermediate-kb-index") {
     try {
       const filepath = this.getIndexIncrementalPath(indexPrefix);
-      MNUtil.writeJSON(filepath, data);
+      if (MNUtil.writeJSON(filepath, data) === false) throw new Error('无法写入增量索引文件');
       return true;
     } catch (error) {
       MNUtil.showHUD("保存中间知识库增量索引失败：" + error.message);
@@ -29449,7 +28974,7 @@ class IntermediateKnowledgeIndexer {
         cards: []
       };
 
-      MNUtil.writeJSON(filepath, emptyIndex);
+      if (MNUtil.writeJSON(filepath, emptyIndex) === false) return false;
       KnowledgeBaseUtils.emitRuntimeLog('INFO', "中间知识库增量索引已清空");
       return true;
     } catch (error) {
@@ -29461,6 +28986,23 @@ class IntermediateKnowledgeIndexer {
 
 
 class KnowledgeBaseUtils {
+  static getSearchSelectionText(util = MNUtil, fallbackText = "") {
+    try {
+      const selection = typeof util.getCurrentSelection === "function" ? util.getCurrentSelection() : util.currentSelection;
+      if (selection) {
+        const rawText = selection.text;
+        const text = typeof rawText === "string" ? rawText.trim() : "";
+        if (String(selection.source || "").trim().toLowerCase() === "textview") return text;
+        // MNUtils includes an image preview even for a PDF text selection.
+        if (text && (selection.isText === true || !selection.image)) return text;
+      }
+    } catch (_) { /* Older hosts can still expose selectionText. */ }
+    try {
+      const fallback = fallbackText || util.selectionText;
+      return typeof fallback === "string" ? fallback.trim() : "";
+    } catch (_) { return ""; }
+  }
+
   static errorLog = []
   static webViewController = null  // 存储控制器实例
   static commentWebViewController = null  // 评论管理器专用控制器实例
@@ -33241,16 +32783,27 @@ ${this.OCRNumberingRules}
 
   static ocrTransientFailures = {}
 
+  static getBrokerOCRConfig(source) {
+    const model = ocrConfig.modelSource(source) || {}
+    const subscription = typeof subscriptionConfig !== 'undefined' && subscriptionConfig ? subscriptionConfig.config || {} : {}
+    const normalize = value => String(value || '').trim().replace(/\/+$/, '')
+      .replace(/\/(?:v1\/)?chat\/completions$/i, '').replace(/\/v1$/i, '')
+    const modelEndpoint = normalize(model.url || model.URL)
+    const modelKey = String(model.apiKey || model.apikey || '').trim()
+    const subscriptionEndpoint = normalize(subscription.url)
+    const endpoint = modelEndpoint || subscriptionEndpoint
+    const key = modelKey ? (modelEndpoint ? modelKey : '') :
+      (endpoint === subscriptionEndpoint ? String(subscription.apikey || '').trim() : '')
+    return { model: model.model, endpoint, key }
+  }
+
   static getOCRCredentialScope(source) {
     if (source === 'deepseek-flash') return 'official-deepseek'
     if (/^(?:doc2x(?:pdf)?|simpletex)$/i.test(source)) return source.toLowerCase()
     try {
-      const model = ocrConfig.modelSource(source) || {}, subscription = subscriptionConfig.config || {}
-      const endpoint = value => String(value || '').trim().replace(/\/+$/, '').replace(/\/(?:v1\/)?chat\/completions$/i, '').replace(/\/v1$/i, '')
-      const url = endpoint(model.url || model.URL || subscription.url)
-      const key = model.apiKey || model.apikey || (url === endpoint(subscription.url) ? subscription.apikey : '') || ''
+      const { endpoint, key } = this.getBrokerOCRConfig(source)
       // Request-local comparison only; never log or persist this value.
-      return url + '\n' + key
+      return endpoint + '\n' + key
     } catch (_) { return 'broker-unknown' }
   }
 
@@ -33403,16 +32956,7 @@ ${this.OCRNumberingRules}
           return undefined
         }
       }
-      const modelConfig = ocrConfig.modelSource(source) || {}
-      const subscription = typeof subscriptionConfig !== 'undefined' && subscriptionConfig
-        ? subscriptionConfig.config || {} : {}
-      const normalizeEndpoint = value => String(value || '').trim()
-        .replace(/\/+$|\/(?:v1\/)?chat\/completions\/?$/gi, '')
-        .replace(/\/v1$/i, '')
-      const endpoint = normalizeEndpoint(modelConfig.url || modelConfig.URL || subscription.url)
-      const subscriptionEndpoint = normalizeEndpoint(subscription.url)
-      const key = String(modelConfig.apiKey || modelConfig.apikey ||
-        (endpoint && endpoint === subscriptionEndpoint ? subscription.apikey || '' : '')).trim()
+      const { model: modelName, endpoint, key } = this.getBrokerOCRConfig(source)
       if (!endpoint || !key) {
         updateAttemptDiagnostic({ success: false, timedOut: false, errorCategory: 'missing-api-key' })
         this.logOCRStage('network.skipped', { reason: 'missing-api-key', provider: source })
@@ -33423,12 +32967,8 @@ ${this.OCRNumberingRules}
         MNUtil.waitHUD("OCR By "+source)
       }
       let url = endpoint + "/v1/chat/completions"
-      let imageUrl = "data:image/jpeg;base64,"
-      if (typeof imageData === "string") {
-        imageUrl = imageUrl+imageData
-      } else {
-        imageUrl = imageUrl+imageData.base64Encoding()
-      }
+      const base64 = typeof imageData === 'string' ? imageData : imageData.base64Encoding()
+      const imageUrl = /^data:image\//i.test(base64) ? base64 : 'data:image/jpeg;base64,' + base64
       ocrNetwork.history = [
         {
           role:"system",
@@ -33447,7 +32987,6 @@ ${this.OCRNumberingRules}
         }
       ]
 
-      let modelName = ocrConfig.modelSource(source).model
       updateAttemptDiagnostic({ providerModel: String(modelName || '') })
       let request = ocrNetwork.initRequestForChatGPT(key, url, modelName, 0.1)
       const requestTimeoutSeconds = Math.max(0, Number(options && options.requestTimeoutSeconds) || 0)
@@ -34336,9 +33875,11 @@ class KnowledgeBaseConfig {
       const configString = this.configToDefaultsString(this.config)
       NSUserDefaults.standardUserDefaults().setObjectForKey(configString, "MNKnowledgeBase_config")
       this.config = this.normalizePlainConfigValue(configString, this.defaultConfig)
+      return true
     } catch (error) {
       MNLog.error(error, "KnowledgeBaseConfig.save")
       MNUtil.showHUD("保存知识库配置失败")
+      return false
     }
   }
 
@@ -34452,6 +33993,8 @@ class ProofMergeCheckFoldSession {
         keys: comments.map(comment => this.key(comment)),
       });
     });
+    this.proofRecord = sourceNotes.length && typeof KnowledgeBaseProofMergeRecord !== "undefined"
+      ? KnowledgeBaseProofMergeRecord.create(this, sourceNotes) : null;
     this.enabled = Array.from(this.records.values()).some(record => record.excerptFold);
     if (this.enabled) this.destinationNotes.forEach(note => this.readFoldState(note));
   }
@@ -34537,6 +34080,7 @@ class ProofMergeCheckFoldSession {
           (!record.tokens[source].commentId || !record.tokens[index].commentId))) {
       throw new Error("重复评论缺少稳定标识，无法确认移动后的折叠范围，已停止处理");
     }
+    if (this.proofRecord) return this.proofRecord.guardMove(record, order);
   }
 
   check(record) {
@@ -34563,9 +34107,28 @@ class ProofMergeCheckFoldSession {
   }
 
   observe(record, name, original, args, receiver) {
+    // The single-card Toolbar action lets MNUtils.mergeInto emit its own
+    // unstyled heading. Attribute the actual append only inside that call.
+    if (name === "mergeInto") {
+      const previous = this.nativeHeading;
+      const title = receiver.title;
+      const plain = title && typeof title.toNoBracketPrefixContent === "function"
+        ? title.toNoBracketPrefixContent() : title;
+      this.nativeHeading = title ? { source: receiver, target: this.noteId(args[0]),
+        text: HtmlMarkdownUtils.createHtmlMarkdownText(plain, args[1] || "none") } : null;
+      try { return original.apply(receiver, args); }
+      finally { this.nativeHeading = previous; }
+    }
+    if (this.proofRecord && !this.proofRecordStarted) {
+      // The merge operation snapshots the original tail in its callback. Stage the
+      // marker only at the first actual mutation, after that snapshot.
+      this.proofRecordStarted = true;
+      this.proofRecord.begin();
+    }
     if (record.busy) return original.apply(receiver, args);
     const before = this.check(record);
-    if (name === "moveComment" || name === "sortCommentsByNewIndices") this.requireUnambiguousMove(record, name, args);
+    const verifyMove = name === "moveComment" || name === "sortCommentsByNewIndices"
+      ? this.requireUnambiguousMove(record, name, args) : null;
     let tokens = record.tokens.slice();
     let keys = record.keys.slice();
     const length = tokens.length;
@@ -34593,9 +34156,11 @@ class ProofMergeCheckFoldSession {
     finally { record.busy = false; }
     const after = this.comments(record.note);
     const afterKeys = after.map(comment => this.key(comment));
+    if (verifyMove) verifyMove(after);
 
     if (name === "merge") {
       this.mergedCount++;
+      if (this.proofRecord) this.proofRecord.merged(this.noteId(sourceRecord.note));
       const extra = after.length - before.length - sourceComments.length;
       if (extra !== 0 && extra !== 1) throw new Error("合并摘录的实际评论数量异常，已停止自动折叠");
       if (extra === 1) {
@@ -34604,7 +34169,9 @@ class ProofMergeCheckFoldSession {
             String(excerpt.noteid || excerpt.noteId || "").toUpperCase() !== this.noteId(sourceRecord.note).toUpperCase()) {
           throw new Error("合并摘录的来源无法验证，已停止自动折叠");
         }
-        tokens.push({ originNoteId: this.noteId(sourceRecord.note), originalIndex: "excerpt", fold: sourceRecord.excerptFold });
+        const excerptToken = { originNoteId: this.noteId(sourceRecord.note), originalIndex: "excerpt", fold: sourceRecord.excerptFold };
+        if (this.proofRecord) this.proofRecord.excerpt(excerptToken, excerptToken.originNoteId, this.hasExcerpt(sourceRecord.note));
+        tokens.push(excerptToken);
         keys.push(afterKeys[before.length]);
       } else if (sourceRecord.excerptFold && this.hasExcerpt(sourceRecord.note)) {
         throw new Error("原卡片摘录没有出现在合并结果中，已停止自动折叠");
@@ -34679,6 +34246,12 @@ class ProofMergeCheckFoldSession {
       }
     }
     this.commit(record, tokens, keys);
+    const heading = this.nativeHeading;
+    if (heading && name === "appendMarkdownComment" && after.length === before.length + 1 &&
+        heading.target === this.noteId(receiver) && String(args[0]) === heading.text) {
+      this.proofRecord.heading(receiver, heading.source);
+      this.nativeHeading = null;
+    }
     return result;
   }
 
@@ -34690,6 +34263,7 @@ class ProofMergeCheckFoldSession {
     const names = ["appendMarkdownComment", "appendTextComment", "appendNoteLink", "removeCommentByIndex",
       "removeCommentsByIndices", "moveComment", "sortCommentsByNewIndices", "replaceWithMarkdownComment",
       "replaceWithTextComment", "convertLinksToNewVersion", "merge"];
+    if (this.proofRecord) names.push("mergeInto");
     const installed = new Map();
     this.records.forEach(record => names.forEach(name => {
       let owner = record.note;
@@ -34757,17 +34331,39 @@ class ProofMergeCheckFoldSession {
     this.check(record);
   }
 
-  run(operation) {
-    if (!this.enabled) return operation();
+  // Original indices distinguish equal text and drawings on either side of a field boundary.
+  indicesForProofField(originalTail) {
+    const rootId = this.noteId(this.rootNote);
+    const record = this.records.get(rootId);
+    const raw = this.check(record);
+    const comments = KnowledgeBaseTemplate.getSafeComments(this.rootNote, true);
+    if (comments.length !== raw.length) throw new Error("无法核对证明字段的评论位置");
+    const indices = [];
+    record.tokens.forEach((token, index) => {
+      if (token.originNoteId === rootId && !originalTail.has(token.originalIndex)) return;
+      const comment = comments[index];
+      if (KnowledgeBaseTemplate.getSafeCommentType(comment) === "markdownComment" &&
+          KnowledgeBaseTemplate.isStandaloneMarkdownMarginNoteLinkText(KnowledgeBaseTemplate.getSafeCommentText(comment))) return;
+      indices.push(index);
+    });
+    return indices;
+  }
+
+  run(operation, trackFieldPositions = false) {
+    if (!this.enabled && !this.proofRecord && !trackFieldPositions) return operation();
+    const previous = ProofMergeCheckFoldSession.current;
     try {
       this.install();
+      ProofMergeCheckFoldSession.current = this.proofRecord;
       const result = operation();
       if (result && typeof result.then === "function") throw new Error("证明合并必须同步完成，已停止自动折叠");
-      this.destinationNotes.forEach(note => this.finish(note));
+      if (this.enabled) this.destinationNotes.forEach(note => this.finish(note));
+      if (this.proofRecordStarted) this.proofRecord.save();
       return result;
     } catch (error) {
       throw new Error(`${error.message || error}；已合并 ${this.mergedCount} 张卡片，已核对折叠 ${this.foldedCount} 条评论`);
     } finally {
+      ProofMergeCheckFoldSession.current = previous;
       this.restores.reverse().forEach(restore => restore());
     }
   }
@@ -34801,15 +34397,51 @@ class HtmlMarkdownUtils {
     if (Array.isArray(sourceNotes) && candidates.length !== sourceNotes.length) {
       throw new Error("所选证明步骤包含受保护的知识或归类分支，已停止合并");
     }
-    sourceNotes = candidates;
+    return this.createProofMergeSession(rootNote, candidates).run(operation);
+  }
+
+  static createProofMergeSession(rootNote, sourceNotes) {
     const candidateIds = new Set(sourceNotes.map(note => String(note.noteId)));
     const destinations = new Map([[String(rootNote.noteId), rootNote]]);
     sourceNotes.forEach(note => {
       const parent = note.parentNote;
       if (parent && !candidateIds.has(String(parent.noteId))) destinations.set(String(parent.noteId), parent);
     });
-    return new ProofMergeCheckFoldSession(rootNote, sourceNotes, Array.from(destinations.values())).run(operation);
+    return new ProofMergeCheckFoldSession(rootNote, sourceNotes, Array.from(destinations.values()));
   }
+
+  // Called synchronously inside the menu's undo group, including after a style choice.
+  static mergeDescendantsIntoProof(rootNote, firstLevelType) {
+    const sources = this.getProofMergeCandidates(rootNote);
+    if (!sources.length) return false;
+    return this.mergeSourcesIntoProof(rootNote, sources, true, () => {
+      this.upwardMergeWithStyledComments(rootNote, firstLevelType);
+    });
+  }
+
+  static mergeChildIntoProof(rootNote, child) {
+    const sources = this.getProofMergeCandidates(rootNote, [child]);
+    if (!sources.length || String(child.parentNote?.noteId) !== String(rootNote.noteId)) return false;
+    return this.mergeSourcesIntoProof(rootNote, sources, false, () => child.mergeInto(rootNote));
+  }
+
+  static mergeSourcesIntoProof(rootNote, sources, includeOriginalTail, merge) {
+    KnowledgeBaseTemplate.requireMergeField(rootNote, "证明");
+    const session = this.createProofMergeSession(rootNote, sources);
+    return session.run(() => {
+      const previousLinks = KnowledgeBaseTemplate.getLinkCommentUrls(rootNote);
+      const originalTail = new Set(includeOriginalTail ? KnowledgeBaseTemplate.autoGetNewContentToMoveIndexArr(rootNote) : []);
+      merge();
+      if (session.mergedCount !== sources.length) throw new Error("部分来源卡尚未完成合并");
+      const indices = session.indicesForProofField(originalTail);
+      if (indices.length && !KnowledgeBaseTemplate.moveCommentsToFieldWithLinks(rootNote, indices, "证明").length) {
+        throw new Error("合并评论未能移入证明字段");
+      }
+      KnowledgeBaseTemplate.dedupeApplicationLinksForNewLinkComments(rootNote, previousLinks);
+      return true;
+    }, true);
+  }
+
   static icons = {
     // step: '🚩',
     // point: '▸',
@@ -35498,8 +35130,8 @@ class HtmlMarkdownUtils {
    * @param {MNNote} rootFocusNote 要检查的根笔记
    * @returns {boolean} 如果有任何后代包含标题返回 true，否则返回 false
    */
-  static hasDescendantWithTitle(rootFocusNote) {
-    return this.getProofMergeCandidates(rootFocusNote).some(note => String(note.title || note.noteTitle || "").trim());
+  static hasDescendantWithTitle(rootFocusNote, candidates = this.getProofMergeCandidates(rootFocusNote)) {
+    return candidates.some(note => String(note.title || note.noteTitle || "").trim());
   }
 
   /**
@@ -35706,10 +35338,13 @@ class HtmlMarkdownUtils {
               if (collected.length !== run.count) return;
               const orderedTexts = collected.slice().reverse().map(entry => entry.text);
               const joinedText = orderedTexts.join(' ');
+              const recorder = ProofMergeCheckFoldSession.current;
+              const parts = recorder && recorder.beforeJoin(p, collected.slice().reverse().map(entry => entry.index));
               for (const entry of collected) {
                   p.removeCommentByIndex(entry.index);
               }
               p.appendMarkdownComment(joinedText);
+              if (recorder) recorder.afterJoin(p, parts);
           };
 
           for (const item of nodesAtThisLevel) {
@@ -35786,6 +35421,8 @@ class HtmlMarkdownUtils {
                           }
 
                           parentNode.appendMarkdownComment(commentHtml);
+                          const recorder = ProofMergeCheckFoldSession.current;
+                          if (recorder) recorder.heading(parentNode, currentNode);
                       } else {
                           MNUtil.warn(`parentNode ${parentNode.id} 上未找到 appendMarkdownComment 方法。`);
                       }

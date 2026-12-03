@@ -180,7 +180,7 @@ function harness(options = {}) {
     try { return fn(); }
     finally { insideNativeGroup = false; flushNativeCommits(); }
   };
-  return { Note, Template, merge, run, flushNativeCommits, withNativeGroup, api: context.merge, registry, calls, pins };
+  return { context, Note, Template, merge, run, flushNativeCommits, withNativeGroup, api: context.merge, registry, calls, pins };
 }
 function base(h, config = {}) {
   const a = new h.Note('A', [txt('new excerpt'), link('C')], config);
@@ -785,6 +785,64 @@ test('Mac transport-ship definition card splits definition body and intuition in
     assert.equal(thoughtField.index, 2, 'both comments kept before 相关思考 when keepOnlyExcerpt=true');
     assert.equal(thoughtField.excludingFieldBlockIndexArr.length, 0);
   }
+});
+
+test('deep merge preparation reads each descendant once and still detects changes', () => {
+  const h = harness(); const { a, b } = base(h);
+  let parent = a;
+  for (let i = 0; i < 6500; i++) {
+    const child = new h.Note('DEEP-' + i); parent.addChild(child); parent = child;
+  }
+  const originalRead = h.context.MNUtil.getNoteById; let reads = 0;
+  h.context.MNUtil.getNoteById = id => { if (id.startsWith('DEEP-')) reads++; return originalRead(id); };
+  const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+  assert.equal(reads, 6500);
+  parent.addChild(new h.Note('LAST'));
+  assert.throws(() => h.run(b, a, { _preparedMerge: prepared }), /过期/);
+  assert.equal(h.calls.merges.length, 0);
+});
+test('editing after undo is not a redo and receipts resume only in their original library', () => {
+  const h = harness(); const { a, b, required } = base(h); const originalB = cp(b.comments);
+  const env = h.context.MNUtil; env.dbFolder = '/fixture/one';
+  const result = h.merge(b, a);
+  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseMergeHistory.js'), 'utf8'), h.context);
+  const history = h.context.KnowledgeBaseMergeHistory;
+  a.groupNoteId = undefined; required.addChild(a); b.comments = cp(originalB);
+  const before = h.calls.indexes.length;
+  env.dbFolder = '/fixture/two'; history.reconcile(); assert.equal(h.calls.indexes.length, before, 'another database uses independent undo state');
+  env.dbFolder = '/fixture/one'; env.currentNotebookId = 'OTHER'; history.reconcile(); assert.equal(h.calls.indexes.length, before);
+  env.currentNotebookId = 'TOPIC'; history.reconcile(); assert.equal(h.pins[0].noteId, 'A');
+  a.comments.push(txt('new edit after undo')); const restored = h.calls.indexes.length;
+  history.reconcile(); assert.equal(h.pins[0].noteId, 'A'); assert.equal(h.calls.indexes.length, restored);
+  a.groupNoteId = 'B'; a.removeFromParent(); history.reconcile(); assert.equal(h.pins[0].noteId, 'B');
+  assert.equal(result.success, true);
+});
+test('a consumed source needs matching target evidence to distinguish redo from manual deletion', () => {
+  const h = harness({ nativeRemovesSourceLinks: true }); const { a, b, required } = base(h); const originalB = cp(b.comments);
+  const result = h.merge(b, a); assert.equal(result.success, true, result.error);
+  const receipt = result._undoReceipt, mergedB = cp(b.comments); assert.equal(receipt.getMergeState(), 'merged');
+  h.registry.set('A', a); a.groupNoteId = undefined; required.addChild(a); b.comments = cp(originalB);
+  assert.equal(receipt.isSourceActive(), true); h.registry.delete('A');
+  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseMergeHistory.js'), 'utf8'), h.context);
+  h.registry.set('A', a); h.context.KnowledgeBaseMergeHistory.reconcile(); h.registry.delete('A');
+  h.context.KnowledgeBaseMergeHistory.reconcile(); assert.equal(h.pins[0].noteId, 'A');
+  b.comments = mergedB; h.context.KnowledgeBaseMergeHistory.reconcile(); assert.equal(h.pins[0].noteId, 'B');
+});
+test('remerging a restored source replaces its old undo branch', () => {
+  const h = harness(); const make = (from, to) => ({ sourceNoteId: from, targetNoteId: to, isSourceActive: () => true,
+    pinMigration: Object.fromEntries(['rollback', 'apply', 'verify', 'commit'].map(method => [method, () => ({ success: true })])) });
+  const old = make('A', 'B'), replacement = make('A', 'C');
+  h.api.registerExternalUndoReceipt(old); h.api.registerExternalUndoReceipt(replacement); h.api.forgetUndoReceipt(old);
+  assert.equal(h.api.getUndoReceipts().length, 1); assert.equal(h.api.getUndoReceipts()[0], replacement);
+});
+test('preparation and delayed retirement verification stay in the original database', () => {
+  const h = harness({ deferRetirement: true, retireRemovesParent: true }); const { a, b } = base(h);
+  h.context.MNUtil.dbFolder = '/fixture/one'; const prepared = h.api.prepareBeforeUndoGroup(h.Template, b, a);
+  h.context.MNUtil.dbFolder = '/fixture/two'; assert.throws(() => h.run(b, a, { _preparedMerge: prepared }), /数据库|学习集/);
+  assert.equal(h.calls.merges.length, 0); h.context.MNUtil.dbFolder = '/fixture/one';
+  const result = h.withNativeGroup(() => h.run(b, a));
+  h.context.MNUtil.dbFolder = '/fixture/two'; h.api.finalizeSourceRemoval(result); assert.equal(result.pendingVerification, true);
+  h.context.MNUtil.dbFolder = '/fixture/one'; assert.equal(h.api.finalizeSourceRemoval(result).success, true);
 });
 
 console.log(`intermediate knowledge merge regression: ${passed} scenarios passed`);

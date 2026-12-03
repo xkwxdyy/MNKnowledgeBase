@@ -199,6 +199,16 @@ assert.strictEqual(context.actualPangu.spacing('(x)2'), '(x) 2', 'numeric bracke
 assert.strictEqual(context.actualPangu.spacing('条件(x)成立'), '条件 (x) 成立', 'CJK bracket spacing remains unchanged');
 assert.strictEqual(context.actualPangu.spacing('{ x }'), '{x}', 'ordinary set padding remains removable');
 assert.strictEqual(context.actualPangu.spacing('{ { { x } } }'), '{ { {x} } }', 'padding between matching braces prevents title-link syntax');
+for (const [title, expected] of [
+  ['⟨·, ·⟩', '⟨·, ·⟩'],
+  ['⟨·,·⟩', '⟨·, ·⟩'],
+  ['⟨x, ·⟩', '⟨x, ·⟩'],
+  ['f(·, ·, z)', 'f(·, ·, z)'],
+  ['⟨x, a · b⟩', '⟨x, a·b⟩'],
+]) {
+  assert.strictEqual(KBT.normalizeTitleSpaces(title), expected, 'dot spacing must follow its role: ' + title);
+  assert.strictEqual(KBT.normalizeTitleSpaces(expected), expected, 'dot spacing must be stable: ' + expected);
+}
 madeNote.title = 'cyc(σ)';
 KBT.getNoteType = () => '作者';
 KBT.changeTitle(madeNote);
@@ -208,6 +218,46 @@ assert.strictEqual(madeNote.title, 'cyc(σ)', 'the actual make-card title path m
 KBT.getNoteType = note => note.type;
 KBT.getReadingClassificationParentNote = () => null;
 KBT.getFirstClassificationParentNote = note => note.parentNote;
+
+const innerProductParent = {
+  noteId: 'INNER-PRODUCT-PARENT',
+  type: '归类',
+  title: '“复内积空间 H 上复内积 ⟨·, ·⟩ 的基本性质”相关命题',
+  comments: [{ type: 'HtmlComment', text: '包含' }],
+  replaceWithMarkdownComment(text, index) {
+    this.comments[index] = { type: 'markdownComment', text };
+  },
+};
+const innerProductChild = {
+  noteId: 'INNER-PRODUCT-CHILD',
+  noteURL: 'marginnote4app://note/INNER-PRODUCT-CHILD',
+  type: '命题',
+  title: '共轭对称性',
+  parentNote: innerProductParent,
+};
+innerProductParent.comments.push({
+  type: 'markdownComment',
+  text: `- [·⟩ 的基本性质｜共轭对称性](${innerProductChild.noteURL})`,
+});
+KBT.changeTitle(innerProductChild);
+const innerProductPrefix = '复内积空间 H 上复内积 ⟨·, ·⟩ 的基本性质';
+assert.strictEqual(innerProductChild.title, `【命题 >> ${innerProductPrefix}】共轭对称性`);
+assert.strictEqual(
+  innerProductParent.comments[1].text,
+  `- [共轭对称性](${innerProductChild.noteURL})`,
+  'making a child card must repair a previously truncated contain link',
+);
+const repairedInnerProductLink = innerProductParent.comments[1];
+KBT.changeTitle(innerProductChild);
+assert.strictEqual(innerProductParent.comments.length, 2);
+assert.strictEqual(innerProductParent.comments[1], repairedInnerProductLink, 'repeated make must not rewrite the correct link');
+
+innerProductChild.title = `【命题 >> ${innerProductPrefix.replace(', ·', ',·')}｜额外条件】共轭对称性`;
+KBT.changeTitle(innerProductChild);
+assert.strictEqual(innerProductChild.title, `【命题 >> ${innerProductPrefix}｜额外条件】共轭对称性`);
+assert.strictEqual(innerProductParent.comments.length, 2);
+assert.strictEqual(innerProductParent.comments[1].text, `- [额外条件｜共轭对称性](${innerProductChild.noteURL})`);
+
 KBT.syncClassificationContainInlineLinksForNote = () => {};
 const borelPrefix = '广义实数系 ℝ̄ 上的广义 Borel σ 代数 ℬ(ℝ̄)=σ(ℬ∪{±∞}) 的生成集';
 const borelParent = { type: '归类', title: `“${borelPrefix}”相关命题` };

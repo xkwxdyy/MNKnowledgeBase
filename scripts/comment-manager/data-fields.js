@@ -63,7 +63,8 @@
     function sliceCommentsByPosition(comments, startIndex, endIndex) {
       if (!Array.isArray(comments) || comments.length === 0) return [];
       if (startIndex > endIndex) return [];
-      return comments.slice(Math.max(0, startIndex), Math.min(comments.length, endIndex + 1));
+      return comments.slice(Math.max(0, startIndex), Math.min(comments.length, endIndex + 1))
+        .filter(comment => !comment || !comment.proofMetadata);
     }
 
     function createExcerptField(comments, endIndex) {

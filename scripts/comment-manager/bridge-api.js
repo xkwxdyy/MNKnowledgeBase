@@ -28,9 +28,9 @@
 
     function normalizeIndexArrayForNative(indexArr) {
       if (!Array.isArray(indexArr)) return [];
-      return indexArr
-        .map((index) => parseInt(index, 10))
-        .filter((index) => !Number.isNaN(index));
+      if (!indexArr.every(index => Number.isSafeInteger(index) && index >= 0 ||
+        typeof index === 'string' && /^\d+$/.test(index.trim()) && Number.isSafeInteger(Number(index)))) return [];
+      return indexArr.map(Number);
     }
 
     function parseIncomingIndexArray(indexArr) {

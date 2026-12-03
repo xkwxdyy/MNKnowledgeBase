@@ -115,28 +115,24 @@ var KnowledgeBaseScopedPlan = (function () {
       for (const id of prepared.affectedIds) for (const source of membership.get(id) || []) if (plan.indexSources.includes(source)) jobs.push({ id, source });
       need(jobs.length <= 64, 'scoped-index-job-budget');
       Runtime.writeJSON(path + '.before.json', { plan, prepared }); persist();
-      let ran = false, finished = false, failure = null, current = prepared.before;
-      MNUtil.undoGrouping(() => {
-        ran = true;
-        try {
-          for (let i = 0; i < prepared.steps.length; i++) {
-            context(owner, prepared.context); need(prepared.epoch === epoch(owner), 'scoped-scene-changed'); need(same(capture(owner, Object.keys(current)), current), 'scoped-state-changed-before-write');
-            const step = prepared.steps[i], op = step.operation;
-            if (step.changed) {
-              record.nativeAttempted = true; record.active = i; persist();
-              const source = MNUtil.getNoteById(op.noteId, false);
-              if (op.op === 'rename') source.noteTitle = op.title;
-              else MNNote.new(MNUtil.getNoteById(op.targetParentId, false), false).addChild(MNNote.new(source, false));
-            }
-            need(same(capture(owner, Object.keys(current)), step.after), 'scoped-native-result-mismatch');
-            current = step.after; record.completed.push({ index: i, changed: step.changed, operation: op, restore: step.restore }); record.active = null; persist();
+      let current = prepared.before;
+      Runtime.runSynchronousUndo(prepared.context.studySetId, 'scoped-undo-group-not-synchronous', () => {
+        for (let i = 0; i < prepared.steps.length; i++) {
+          context(owner, prepared.context); need(prepared.epoch === epoch(owner), 'scoped-scene-changed'); need(same(capture(owner, Object.keys(current)), current), 'scoped-state-changed-before-write');
+          const step = prepared.steps[i], op = step.operation;
+          if (step.changed) {
+            record.nativeAttempted = true; record.active = i; persist();
+            const source = MNUtil.getNoteById(op.noteId, false);
+            if (op.op === 'rename') source.noteTitle = op.title;
+            else MNNote.new(MNUtil.getNoteById(op.targetParentId, false), false).addChild(MNNote.new(source, false));
           }
-          finished = true;
-        } catch (error) { failure = error; }
-      }, prepared.context.studySetId);
-      need(ran && finished && !failure, failure ? String(failure.message || failure) : 'scoped-undo-group-not-synchronous');
+          need(same(capture(owner, Object.keys(current)), step.after), 'scoped-native-result-mismatch');
+          current = step.after; record.completed.push({ index: i, changed: step.changed, operation: op, restore: step.restore }); record.active = null; persist();
+        }
+      });
       record.status = 'complete'; record.after = prepared.after; record.index.jobs = jobs; persist();
-      Application.sharedInstance().refreshAfterDBChanged(prepared.context.studySetId);
+      try { Application.sharedInstance().refreshAfterDBChanged(prepared.context.studySetId); }
+      catch (error) { record.refreshError = String(error.message || error); }
       try {
         for (const job of jobs) {
           await MNUtil.delay(.01); context(owner, prepared.context); need(prepared.epoch === epoch(owner), 'scoped-scene-changed');
@@ -151,6 +147,9 @@ var KnowledgeBaseScopedPlan = (function () {
       } catch (error) { record.index.status = 'failed'; record.index.error = String(error.message || error); }
       persist(); return clone(record);
     } catch (error) {
+      if (record.status === 'complete') {
+        throw Error('卡片整理已完成，写入执行回执失败，请核对卡片与回执。' + String(error.message || error));
+      }
       record.status = 'failed'; record.error = String(error.message || error); record.requiresUndo = record.nativeAttempted;
       try { persist(); } catch (_) {}
       throw Error(record.error + (record.requiresUndo ? '；请执行原生撤销，不要重复导入。' : ''));

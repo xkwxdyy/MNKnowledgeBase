@@ -41,6 +41,80 @@ function fixture() {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 (async function () {
+  {
+    const f = fixture(), urls = [];
+    const panel = { view: { hidden: true }, webViewLoaded: false,
+      webView: { loading: false, loadRequest(url) { urls.push(new URL(url)); this.loading = true; } },
+      canReplaceCommentSurface: async () => true, show() { this.view.hidden = false; },
+      updateBookReadingPanel() {} };
+    f.context.KnowledgeBaseUtils.checkCommentWebViewController = () => {};
+    f.context.KnowledgeBaseUtils.commentWebViewController = panel;
+    f.context.KnowledgeBaseChapterPrep = { loadBookReadingLibrary() {} };
+    f.context.KnowledgeBaseConfig = { mainPath: '/addon root/#顺读' };
+    f.context.NSURL = { URLWithString: url => url };
+    f.context.NSURLRequest = { requestWithURL: url => url };
+    f.files.set('/addon root/#顺读/book-reading-library.html', 'runtime page');
+    const open = () => f.entry.openBookReadingLibrary(f.owner);
+    let allowReplacement;
+    panel.canReplaceCommentSurface = () => new Promise(resolve => { allowReplacement = resolve; });
+    const interrupted = open();
+    f.entry.dismissBookReadingLibrary(f.owner, 'book');
+    allowReplacement(true);
+    assert.equal(await interrupted, null, 'A closed notebook cannot be resurrected by a late replacement decision');
+    assert.equal(urls.length, 0);
+    const superseded = open();
+    const allowOldRequest = allowReplacement;
+    const latest = open();
+    allowReplacement(true);
+    assert.equal(await latest, true);
+    allowOldRequest(true);
+    assert.equal(await superseded, null);
+    panel.canReplaceCommentSurface = async () => true;
+    assert.equal(await open(), true);
+    const original = panel.bookReadingContext;
+    assert.equal(decodeURIComponent(urls[0].pathname), '/addon root/#顺读/book-reading-library.html');
+    assert.equal(urls[0].searchParams.get('session'), original.id);
+    const secondWindow = { window: {} };
+    f.context.MNUtil.currentWindow = secondWindow.window;
+    let mounts = 0;
+    f.context.KnowledgeBaseUtils.checkCommentWebViewController = () => { mounts++; };
+    panel.canReplaceCommentSurface = async () => false;
+    assert.equal(await f.entry.openBookReadingLibrary(secondWindow), null);
+    assert.equal(mounts, 0, 'A refused replacement must leave the draft mounted in its original window');
+    assert.equal(panel.bookReadingContext, original);
+    assert.equal(urls.length, 1);
+    f.context.MNUtil.currentWindow = f.owner.window;
+    panel.canReplaceCommentSurface = async () => true;
+    panel.miniMode = true;
+    panel.fromMinimode = function () { this.miniMode = false; };
+    assert.equal(await open(), true);
+    assert.equal(panel.miniMode, false);
+    assert.equal(urls.length, 1, 'Reopening a loading page in the same scope does not start a second load');
+    f.context.MNUtil.currentNotebookId = 'other';
+    panel.webViewLoaded = true;
+    assert.equal(await open(), true);
+    assert.notEqual(panel.bookReadingContext.id, original.id);
+    f.entry.dismissBookReadingLibrary(f.owner, 'book');
+    f.entry.dismissBookReadingLibrary({ window: {} }, 'other');
+    assert.equal(panel.view.hidden, false, 'Stale close events preserve the active surface');
+    f.entry.dismissBookReadingLibrary(f.owner, 'other');
+    assert.equal(panel.view.hidden, true);
+    assert.equal(panel.bookReadingContext, null);
+    assert.equal(await open(), true);
+    assert.equal(urls.length, 3);
+    let refreshed = 0;
+    const otherOwner = { window: {} };
+    panel.updateBookReadingPanel = async () => { refreshed++; };
+    panel.bookReadingImports = new Map([['/db', { owner: otherOwner }]]);
+    f.entry.dismissBookReadingLibrary(otherOwner, null, true);
+    assert.equal(refreshed, 1, 'Disconnect unlocks the visible panel even when the picker never returns');
+    assert.equal(panel.view.hidden, false);
+    panel.webView.loadRequest = () => { throw Error('load failure'); };
+    panel.view.hidden = true;
+    assert.equal(await open(), null);
+    assert.equal(panel.bookReadingContext, null);
+    assert.equal(panel.view.hidden, true);
+  }
   const codecVectors = [
     ['00'.repeat(32), 'A'.repeat(52)],
     ['ff'.repeat(32), '7'.repeat(51) + 'Q'],
@@ -207,6 +281,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   let staleNotice = ''; menu.context.Application.sharedInstance = () => ({showHUD: message => {staleNotice = message;}});
   menu.entry.cancelPending(menu.owner); menu.dialog[5](null, 1); await flush(); assert.equal(menu.applies, 1);
   assert.match(staleNotice, /预览已失效/);
+  menu.context.KnowledgeBaseScopedPlan.apply=async()=>({status:'complete',refreshError:'view-failed',index:{status:'failed',error:'index-failed'}});
+  await menu.entry.importPlan(menu.owner);await flush();menu.dialog[5](null,1);await flush();
+  assert.match(staleNotice,/卡片整理已完成.*view-failed.*index-failed/);
   const recovery = fixture(); let captures = 0, reconciles = 0;
   recovery.context.KnowledgeBasePlanIndexRecovery = {
     capture(owner, id, hash) { captures++; return { status: 'complete', requestId: id, bindingHash: hash }; },

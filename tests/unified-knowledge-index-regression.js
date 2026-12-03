@@ -108,7 +108,7 @@ async function run() {
   assert(h.events.length > 0, 'scanning and entry building must yield');
   const math = note('MATH', '', { MNComments: [{ type: 'textComment', text: '⟨Tx,y⟩ <Tx,y> a < b > c' }] });
   assert(unified.cardText(math, deps).includes('<Tx,y> a < b > c'), 'plain mathematical text must not be treated as HTML');
-  Object.assign(h.context.MNUtil, { dbFolder: '', readJSON: deps.read, writeJSON: deps.write });
+  Object.assign(h.context.MNUtil, { dbFolder: '', isfileExists: file => h.files.has(file), readJSON: deps.read, writeJSON: deps.write });
   Object.assign(h.context.T, { _beginMakeCardPerf: () => null, _finishMakeCardPerf() {}, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {} });
   for (const body of [
     note('BODY', '', { text: '仅有正文仍可刷新' }),
@@ -118,6 +118,11 @@ async function run() {
     assert.equal(result.success, true, JSON.stringify(result));
     assert(result.entry.searchText.includes('仍可刷新'));
   }
+  const merged = note('MERGED-MD', '', { comments: [{ type: 'LinkNote', markdown: true, q_htext: '合并摘录独有正文' }] });
+  assert.ok(unified.cardText(merged, deps).includes('合并摘录独有正文'));
+  const skipped = note('SKIP-CHILDREN', '', { project: true });
+  Object.defineProperty(skipped, 'childNotes', { get() { throw Error('skipChildIds must skip the native getter'); } });
+  await unified.collect([skipped], 'intermediate', { ...deps, skipChildIds: new Set([skipped.noteId]) });
   const previous = h.copy([...files]);
   await unified.build([project, project], 'intermediate', 'light', deps);
   assert.equal(cards('intermediate-kb-index').length, researchCards.length);
@@ -541,4 +546,119 @@ async function nativeStorageRegression() {
   await assert.rejects(unified.build([project], 'intermediate', 'light', deps), /保存校验失败/);
   assert.equal(h.files.get(stablePath), stable, 'corrupt writes must retain the previous manifest');
 }
-run().catch(error => { console.error(error); process.exitCode = 1; });
+
+async function pinkStepMainIndexExclusionAndSummaryRegression() {
+  const files = new Map(), notes = new Map();
+  const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const context = vm.createContext({
+    console, Map, Set, Promise,
+    KnowledgeBaseConfig: { config: {}, getConfig: () => false, getSearchIndexMode: () => 'light' },
+    MNUtil: { showHUD() {}, log() {} },
+    MNLog: { error() {} },
+    KnowledgeBaseUnifiedIndex: unified,
+  });
+  vm.runInContext(
+    utils.slice(0, utils.indexOf('\nclass KnowledgeBaseNetwork'))
+      + '\nthis.T=KnowledgeBaseTemplate;this.Main=KnowledgeBaseIndexer;this.Secondary=IntermediateKnowledgeIndexer;this.U=KnowledgeBaseUtils;',
+    context
+  );
+  vm.runInContext('function MNKnowledgeBaseClass() {}\n' + method('shouldIndexMainKnowledgeBaseNote') + '\nthis.Owner=MNKnowledgeBaseClass;', context);
+  context.ROOT_NOTE_IDS = { defaultKnowledgeBase: 'MAIN_ROOT', supplementaryKnowledgeBase: 'SUPP_ROOT' };
+  const { T, Main, U } = context;
+  Object.assign(U, { log() {}, addErrorLog() {}, emitRuntimeLog() {} });
+  T.normalizeNoteIdForCompare = v => String(v || '').trim().toUpperCase();
+  T.getExclusionGroups = () => [];
+  Main.extractSupplementalSearchText = () => '';
+  Main.extractProofLinks = () => [];
+  Main.extractProofComments = () => [];
+  Main.extractDefinitionComments = () => [];
+  Main.getPersistedUsageScoreMap = () => new Map();
+  const owner = new context.Owner();
+
+  function mk(id, title, colorIndex, opts = {}) {
+    const n = {
+      noteId: id,
+      title,
+      noteTitle: title,
+      colorIndex,
+      excerptText: opts.excerptText || '',
+      childNotes: [],
+      comments: opts.comments || [],
+      notebookId: 'BOOK',
+      parentNote: null,
+      parentNoteId: null,
+    };
+    notes.set(id, n);
+    return n;
+  }
+  function attach(p, c) {
+    p.childNotes.push(c);
+    c.parentNote = p;
+    c.parentNoteId = p.noteId;
+    return c;
+  }
+
+  const mainRoot = mk('MAIN_ROOT', '“总览”相关归类', 0);
+  const cls = attach(mainRoot, mk('CLS_PROP', '“全纯函数演算”相关命题', 0));
+  const propWithPink = attach(cls, mk('PROP_WITH_PINK', '【命题 >> 全纯函数演算】复合法则成立', 10, {
+    comments: [{ type: 'HtmlNote', text: '证明' }, { type: 'HtmlNote', text: '应用' }]
+  }));
+  const propClean = attach(cls, mk('PROP_CLEAN', '【命题 >> 全纯函数演算】线性性成立', 10, {
+    comments: [{ type: 'HtmlNote', text: '证明' }, { type: 'HtmlNote', text: '应用' }]
+  }));
+
+  // 1) Titled & untitled pure pink proof steps under PROP_WITH_PINK -> MUST be excluded from main index
+  const pinkTitled = attach(propWithPink, mk('PINK_TITLED', '第一步：验证积分交换次序', 3, {
+    comments: [{ type: 'TextNote', text: '应用 Fubini 定理。' }]
+  }));
+  attach(pinkTitled, mk('PINK_SUB_LEAF', '', 3, {
+    comments: [{ type: 'TextNote', text: '子步骤纯正文。' }]
+  }));
+  attach(propWithPink, mk('PINK_UNTITLED', '', 3, {
+    comments: [{ type: 'TextNote', text: '无标题叶卡正文。' }]
+  }));
+
+  // 2) Formal pink counterexample & excerpt pink card -> MUST remain indexed in main index
+  attach(propWithPink, mk('FORMAL_PINK_CE', '【反例 >> 全纯函数演算】不成立的反例', 3, {
+    comments: [{ type: 'HtmlNote', text: '反例' }, { type: 'TextNote', text: '具体反例。' }]
+  }));
+  attach(propWithPink, mk('EXCERPT_PINK', '带摘录的旧卡', 3, {
+    excerptText: '原书摘录内容'
+  }));
+
+  const deps = {
+    template: T,
+    main: Main,
+    secondary: context.Secondary,
+    folder: '/data',
+    assertCurrent() {},
+    read: file => copy(files.get(file)),
+    write: (file, data) => { files.set(file, copy(data)); return true; },
+    yield: async () => {},
+    shouldIndexMain: (n, ctx) => owner.shouldIndexMainKnowledgeBaseNote(n, ctx),
+    isLiterature: () => false,
+    isProject: () => false,
+    relatedClassifications: () => [],
+    mergedNotes: () => [],
+  };
+
+  const manifest = await unified.build([mainRoot], 'main', 'light', deps);
+  const indexedCards = manifest.parts.flatMap(part => files.get('/data/' + part.filename).data);
+  const indexedIds = new Set(indexedCards.map(c => c.id));
+
+  assert.equal(indexedIds.has('PINK_TITLED'), false, 'titled pure pink proof step must not enter main index');
+  assert.equal(indexedIds.has('PINK_SUB_LEAF'), false, 'nested pure pink proof step must not enter main index');
+  assert.equal(indexedIds.has('PINK_UNTITLED'), false, 'untitled pure pink proof step must not enter main index');
+  assert.equal(indexedIds.has('FORMAL_PINK_CE'), true, 'formal pink counterexample card must remain indexed');
+  assert.equal(indexedIds.has('EXCERPT_PINK'), true, 'pink card with excerptText must remain indexed');
+
+  const propWithPinkEntry = indexedCards.find(c => c.id === 'PROP_WITH_PINK');
+  const propCleanEntry = indexedCards.find(c => c.id === 'PROP_CLEAN');
+  assert.equal(propWithPinkEntry.pendingPinkCount, 3, '母命题应统计所有层级的未合并纯粉步骤子卡总数');
+  assert.equal(propWithPinkEntry.pendingPinkRootCount, 2, '母命题应统计直接纯粉根卡数');
+  assert.equal('pendingPinkCount' in propCleanEntry, false, '无未合并粉卡的命题不应输出 pendingPinkCount');
+  assert.equal(Main.buildIndexEntry(pinkTitled, 'light'), null, 'buildIndexEntry 直接调用也应过滤纯粉步骤子卡');
+}
+
+run().then(() => pinkStepMainIndexExclusionAndSummaryRegression()).catch(error => { console.error(error); process.exitCode = 1; });

@@ -105,4 +105,17 @@ assert.ok(!/executeUpdate\(|executeStatements\(|loadHistoryArchive|valueForKey|\
 {
   const h = harness(); assert.throws(() => h.api.withScope(h.owner, scope => { h.c.MNUtil.currentWindow = {}; return scope.getInfo('ROOT'); }), /context-changed/); assert.ok([...h.files.values()].every(value => value === '')); checks++;
 }
+{
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ ...DEFAULT_ROWS[0], id: 'CARD-' + i }));
+  const h = harness({ rows }); let reads = 0;
+  h.c.MNUtil.getNoteById = id => { reads++; return h.native.get(id); };
+  const facts = h.api.withScope(h.owner, scope => scope.capture(rows.map(row => row.id)));
+  assert.equal(facts.length, rows.length); assert.equal(reads, rows.length, 'one native identity check per requested card');
+  checks++;
+}
+{
+  const h = harness(); const info = h.api.withScope(h.owner, scope => scope.getInfo('ROOT'));
+  assert.equal(info.state, 'known');
+  assert.equal(h.calls.filter(call => call[0] === 'export').length, 1, 'a single-card read should not export an unrelated notebook'); checks++;
+}
 console.log(`native reference scope: ${checks} checks passed`);

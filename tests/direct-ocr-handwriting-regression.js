@@ -306,8 +306,9 @@ async function run() {
       height: 480,
     }));
   };
+  let decodeReads = 0;
   const rasterService = loadHandwritingService(
-    { drawing: { base64Encoding: () => validDrawing } },
+    { drawing: { base64Encoding: () => { decodeReads++; return validDrawing; } } },
     {
       MNUtil: {
         studyView: { addSubview() {} },
@@ -331,17 +332,59 @@ async function run() {
       },
     },
   );
-  const firstRaster = await rasterService.resolveManualImageInput({
-    comments: [{ type: 'PaintNote', drawing: 'drawing' }],
-  });
-  const cachedRaster = await rasterService.resolveManualImageInput({
-    comments: [{ type: 'PaintNote', drawing: 'drawing' }],
-  });
+  const inkNote = { comments: [{ type: 'PaintNote', drawing: 'drawing' }] };
+  const [firstRaster, parallelRaster] = await Promise.all([
+    rasterService.resolveManualImageInput(inkNote), rasterService.resolveManualImageInput(inkNote),
+  ]);
+  const cachedRaster = await rasterService.resolveManualImageInput(inkNote);
+  assert.strictEqual(decodeReads, 1);
+  assert.strictEqual(parallelRaster.data, firstRaster.data);
+  assert.strictEqual(cachedRaster.pointCount, firstRaster.pointCount);
   assert.strictEqual(firstRaster.mimeType, 'image/jpeg', 'drawing rasterization must return a JPEG');
   assert.strictEqual(firstRaster.width, 640, 'raster dimensions must be retained for diagnostics');
   assert.strictEqual(cachedRaster.cacheHit, true, 'the second OCR of the same drawing must hit the cache');
   assert.strictEqual(cachedRaster.data, firstRaster.data, 'the cached native JPEG must be reused');
   assert.strictEqual(webViewCreates, 1, 'a cache hit must not create another UIWebView');
+
+  let now = 0, created = 0, removed = 0, invalidated = 0, lateCallback;
+  const ticks = [];
+  function HangingFirstWebView() {
+    FakeUIWebView.call(this);
+    if (++created === 1) this.evaluateJavaScript = (_, callback) => { lateCallback = callback; };
+  }
+  HangingFirstWebView.prototype = Object.create(FakeUIWebView.prototype);
+  HangingFirstWebView.prototype.removeFromSuperview = () => { removed++; };
+  const media = { base64Encoding: () => validDrawing };
+  const timedService = loadHandwritingService({ drawing: media, other: media }, {
+    MNUtil: { studyView: { addSubview() {} } },
+    globals: {
+      Date: { now: () => now }, UIWebView: HangingFirstWebView, NSURL: { URLWithString: v => v },
+      NSData: { dataWithContentsOfURL: v => ({ encodedURL: v }) },
+      NSTimer: { scheduledTimerWithTimeInterval(_, __, callback) {
+        ticks.push(callback);
+        return { isValid: true, invalidate() { invalidated++; this.isValid = false; } };
+      } },
+    },
+  });
+  const failed = timedService.resolveManualImageInput(inkNote).catch(e => e.code);
+  const queued = timedService.resolveManualImageInput({ comments: [{type: 'PaintNote', drawing: 'other'}] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  ticks[0]();
+  now = 15001;
+  ticks[0]();
+  await flush();
+  assert.equal(invalidated, 1, 'a missing WebView callback must not defeat the timeout');
+  assert.equal(removed, 1);
+  assert.equal(await failed, 'raster-timeout');
+  assert.equal(ticks.length, 2, 'the next distinct drawing must leave the serial queue');
+  lateCallback('{"status":"done"}');
+  ticks[1](); ticks[1]();
+  assert.equal((await queued).width, 640);
+  const retried = timedService.resolveManualImageInput(inkNote);
+  await flush(); ticks[2](); ticks[2]();
+  assert.equal((await retried).width, 640, 'failed hashes must be retryable');
+  assert.equal(removed, 3);
 
   let legacyImageCalls = 0;
   let handwritingCalls = 0;

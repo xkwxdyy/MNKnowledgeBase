@@ -308,6 +308,87 @@ function createHarness(options = {}) {
 (async () => {
   let checks = 0;
 
+  for (const deliveryMode of ['immediate', 'push-first-section']) {
+    for (const change of ['database', 'notebook', 'reopen']) {
+      const h = createHarness(), prepared = h.api.preview(h.owner, h.plan);
+      await h.api.apply(h.owner, h.plan, prepared, { deliveryMode: 'archive-only' });
+      const replay = h.api.preview(h.owner, h.plan);
+      const path = '/db/org/chapter-prep/prep-4-1.json', receipt = copy(h.files.get(path));
+      h.ctx.MNUtil.delay = async seconds => {
+        if (seconds !== 0.12) return;
+        if (change === 'database') h.ctx.MNUtil.dbFolder = '/other';
+        if (change === 'notebook') h.ctx.MNUtil.currentNotebookId = 'OTHER';
+        if (change === 'reopen') h.api.invalidate(h.owner);
+      };
+      await assert.rejects(h.api.apply(h.owner, h.plan, replay, { deliveryMode }), /chapter-prep-(context|scene)-changed/);
+      assert.equal(h.broadcasts.length, 0);
+      assert.equal(h.calls.some(call => call[0] === 'copy'), false);
+      assert.deepEqual(h.files.get(path), receipt);
+      checks++;
+    }
+  }
+  for (const deliveryMode of ['immediate', 'push-first-section']) {
+    const h = createHarness(), path = '/db/org/chapter-prep/prep-4-1.json';
+    const send = () => h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode });
+    const latest = () => new URL('https://local/' + h.broadcasts.at(-1)[1].message).searchParams;
+    const reply = (params, values = {}) => h.api.handlePinnerReply(h.owner, { userInfo: {
+      action: 'importPinJSON', requestId: params.get('requestId'), result: { ok: true, status: 'completed',
+        packageId: params.get('packageId'), imported: 3, targetNodeId: 'DEST', ...values }
+    } });
+    await send();
+    const first = latest();
+    await send();
+    const second = latest();
+    assert.equal(reply(first), false, 'A late receipt from a superseded send must leave the new request pending');
+    for (const invalid of [{ imported: 1 }, { imported: -1, verifiedExisting: 4 }, { imported: 2.5, verifiedExisting: 0.5 }, { targetNodeId: '' }]) {
+      assert.equal(reply(second, invalid), false, 'Partial counts and missing destinations cannot confirm an import');
+    }
+    assert.equal(h.files.get(path).pinnerDelivery.status, 'unconfirmed');
+    h.files.get(path).index.completed.push('index-updated-after-send');
+    if (deliveryMode === 'push-first-section') {
+      const write = h.ctx.MNUtil.writeJSON;
+      h.ctx.MNUtil.writeJSON = (p, record) => p === path ? false : write(p, record);
+      assert.equal(reply(second), false, 'A journal write error keeps the receipt retryable');
+      assert.equal(h.api.loadBookReadingLibrary().books[0].sections[0].delivery.status, 'complete');
+      h.ctx.MNUtil.writeJSON = write;
+      h.owner._mnkbPinnerDeliveries.clear(); // Simulate reopening the addon between the two writes.
+    }
+    assert.equal(reply(second), true);
+    assert.equal(h.files.get(path).pinnerDelivery.status, 'complete');
+    assert.ok(h.files.get(path).index.completed.includes('index-updated-after-send'));
+    assert.equal(reply(second), false);
+    const post = h.ctx.MNUtil.postNotification;
+    h.ctx.MNUtil.postNotification = (name, info) => {
+      post(name, info);
+      assert.equal(reply(latest(), { imported: 0, verifiedExisting: 3 }), true);
+    };
+    await send();
+    assert.equal(h.files.get(path).pinnerDelivery.status, 'complete', 'A synchronous callback survives the final send write');
+    assert.equal(h.files.get(path).pinnerDelivery.verifiedExisting, 3);
+    checks++;
+  }
+
+  // An unreadable archive must never turn an incoming PDF locator into a replacement library.
+  for (const failure of ['schema', 'bucket', 'record', 'read']) {
+    const h = createHarness();
+    const path = '/db/org/card-source-locators.json';
+    h.plan.newLeafShells[0].sourceLocator = {itemRef: 'A', pdfPage: 3};
+    const prepared = h.api.preview(h.owner, h.plan);
+    const archive = {schema: 'mnkb.card-source-locators.v1', byCardId: {OLD: [{pdfPage: 11}]}};
+    if (failure === 'schema') archive.schema = 'future-version';
+    if (failure === 'bucket') archive.byCardId.OTHER = {};
+    if (failure === 'record') archive.byCardId.OTHER = [null];
+    h.files.set(path, copy(archive));
+    const read = h.ctx.MNUtil.readText;
+    if (failure === 'read') h.ctx.MNUtil.readText = file => file === path ? '{' : read(file);
+    assert.throws(() => h.api.preview(h.owner, h.plan), /出处归档/);
+    await assert.rejects(h.api.apply(h.owner, h.plan, prepared), /出处归档/);
+    assert.deepEqual(h.files.get(path), archive);
+    assert.deepEqual(Array.from(h.files.keys()), [path], 'stop before saving receipts or dispatching imports');
+    assert(!h.calls.some(call => ['create', 'undoGroup', 'broadcast'].includes(call[0])));
+    checks++;
+  }
+
   // Semicolons inside mathematical notation are not title alias separators.
   {
     const unavailable = createHarness();
@@ -1260,7 +1341,10 @@ function createHarness(options = {}) {
     callerPartial1.comments = [
       { type: 'HtmlNote', text: '证明' },
       { type: 'TextNote', markdown: true, text: '🚩 是线性子空间' },
+      { type: 'TextNote', text: 'marginnote4app://note/STEP_ANCHOR_10' },
+      { type: 'TextNote', markdown: true, text: '🚩 另一段' },
       { type: 'TextNote', text: 'marginnote4app://note/STEP_ANCHOR_1' },
+      { type: 'TextNote', text: '这里只写名称 PROP_BASE_A，没有链接' },
       { type: 'TextNote', markdown: true, text: '🚩 乘法封闭' },
       { type: 'TextNote', text: 'marginnote3app://note/ALREADY_GONE_SRC' },
       { type: 'TextNote', text: 'marginnote3app://note/ALREADY_GONE_SRC' }
@@ -1286,7 +1370,7 @@ function createHarness(options = {}) {
           sourceId: 'ALREADY_GONE_SRC',
           targetId: 'PROP_BASE_A',
           optional: true,
-          incomingCallerIds: ['CALLER_PARTIAL_1', 'CALLER_PARTIAL_2'],
+          incomingCallerIds: ['CALLER_PARTIAL_2'],
           restoreCallerLinksAfter: [
             { callerId: 'CALLER_PARTIAL_1', afterNoteId: 'STEP_ANCHOR_1' }
           ],
@@ -1294,14 +1378,30 @@ function createHarness(options = {}) {
         }
       ]
     };
+    for (const [callerId, afterNoteId, error] of [
+      ['CALLER_PARTIAL_1', 'STEP_ANCHOR', /restore-caller-anchor-not-found/],
+      ['ABSENT_CALLER', 'STEP_ANCHOR_1', /not-found/]
+    ]) {
+      const bad = JSON.parse(JSON.stringify(contPlan));
+      bad.duplicateMerges[0].restoreCallerLinksAfter = [{ callerId, afterNoteId }];
+      assert.throws(() => hTm.api.preview(hTm.owner, bad), error);
+    }
     const contPrev = hTm.api.preview(hTm.owner, contPlan);
     const contRec = await hTm.api.apply(hTm.owner, contPlan, contPrev);
     assert.equal(contRec.status, 'complete');
     assert.equal(
-      callerPartial1.comments.filter(c => c.text && c.text.includes('PROP_BASE_A')).length,
+      callerPartial1.comments.filter(c => c.text === 'marginnote4app://note/PROP_BASE_A').length,
       3,
       'Both dangling MN3 links rewritten and step-1 link restored after STEP_ANCHOR_1'
     );
+    const anchorPos = callerPartial1.comments.findIndex(c => c.text === 'marginnote4app://note/STEP_ANCHOR_1');
+    assert.equal(callerPartial1.comments[anchorPos + 1].text, 'marginnote4app://note/PROP_BASE_A');
+    const savedRows = JSON.stringify(callerPartial1.comments);
+    assert.equal(hTm.api.preview(hTm.owner, contPlan).replayed, true);
+    const retry = {...contPlan, requestId:'tm-continuation-repair-r3'};
+    delete retry.duplicateMerges[0].incomingCallerIds;
+    assert.equal((await hTm.api.apply(hTm.owner, retry, hTm.api.preview(hTm.owner, retry))).status, 'complete');
+    assert.equal(JSON.stringify(callerPartial1.comments), savedRows);
     assert.ok(
       callerPartial2.comments.some(c => c.text && c.text.includes('PROP_BASE_A')),
       'Caller that lost its sole native link regains link to PROP_BASE_A'
@@ -1712,12 +1812,14 @@ function createHarness(options = {}) {
     vm.runInContext(view.slice(begin, end), h.ctx);
     const panel = new h.ctx.knowledgebaseWebController();
     panel.currentHTMLType = 'book-reading-library';
-    panel.bookReadingContext = { owner: h.owner, studySetId: h.ctx.MNUtil.currentNotebookId, folder: h.ctx.MNUtil.dbFolder };
+    panel.view = { hidden: false };
+    panel.bookReadingContext = { owner: h.owner, studySetId: h.ctx.MNUtil.currentNotebookId, folder: h.ctx.MNUtil.dbFolder, id: 'first', sequence: 0 };
     let model;
     panel.runJavaScript = script => { model = JSON.parse(script.slice(script.indexOf('window.renderBookLibrary(') + 25, -1)); };
     h.ctx.KnowledgeBaseUtils = { addErrorLog() {} };
     const args = { book: book.bookKey, section: section.sectionId };
-    const select = () => panel.updateBookReadingPanel('bookreadingpreview', args);
+    const select = () => panel.updateBookReadingPanel('bookreadingpreview', { ...args, session: panel.bookReadingContext.id,
+      revision: String(h.api.loadBookReadingLibrary().updatedAt), request: 'picker' });
     const delivery = () => h.api.loadBookReadingLibrary().books[0].sections[0].delivery;
     await select();
     assert.match(model.error, /无法连接 MN Pinner/);
@@ -1757,6 +1859,9 @@ function createHarness(options = {}) {
     assert.equal(saved.status, 'complete');
     assert.equal(saved.targetNodeId, 'folder-picked-in-pinner');
     assert.equal(model.books[0].sections[0].status, 'complete');
+    await panel.updateBookReadingPanel('bookreadingpreview', { ...args, session: 'first', revision: 'obsolete' });
+    assert.match(model.error, /顺读库已更新/);
+    assert.equal(requests.length, 2);
     assert.equal(h.broadcasts.length, 0);
 
     for (const forged of [{ requestId: 'old-request' }, { packageId: 'another-package' }, { imported: 0 }]) {
@@ -1773,6 +1878,44 @@ function createHarness(options = {}) {
     assert.deepEqual(delivery(), saved, 'Cancellation preserves a previous successful import');
 
     selection = select();
+    const oldSession = panel.bookReadingContext;
+    panel.bookReadingContext = { ...oldSession, id: 'reopened', sequence: 0 };
+    await panel.updateBookReadingPanel();
+    assert.equal(model.busy, true);
+    const reopened = model;
+    await panel.updateBookReadingPanel('bookreadingremove', { ...args, session: oldSession.id, revision: reopened.revision });
+    assert.equal(model, reopened, 'An old page cannot mutate or repaint the replacement');
+    finishImport({ ok: false, status: 'cancelled', requestId: requests.at(-1).requestId });
+    await selection;
+    assert.equal(model.session, 'reopened');
+    assert.equal(model.busy, false, 'A reopened panel unlocks when the old picker settles');
+    assert.equal(model.request, '', 'A background refresh cannot acknowledge an edit');
+    assert.deepEqual(delivery(), saved);
+
+    const renamedLibrary = h.api.bookReadingOperation(h.owner, { studySetId: panel.bookReadingContext.studySetId,
+      databaseFolder: panel.bookReadingContext.folder }, 'rename', { ...args, title: '已改名的章节', revision: model.revision });
+    assert.equal(renamedLibrary.books[0].sections[0].displayTitle, '已改名的章节');
+    selection = select();
+    assert.equal(requests.at(-1).fileName, '已改名的章节', 'The picker shows the same section title as the library');
+    panel.bookReadingContext = { ...panel.bookReadingContext, id: 'again', sequence: 0 };
+    finishImport({ ok: false, error: '目标文件夹不可用' });
+    await selection;
+    assert.match(model.error, /已改名的章节.*目标文件夹不可用/);
+    assert.equal(model.busy, false);
+    assert.equal(model.request, '');
+    assert.deepEqual(delivery(), saved);
+    selection = select();
+    const originalStudy = h.ctx.MNUtil.currentNotebookId;
+    h.ctx.MNUtil.currentNotebookId = 'different-study';
+    panel.bookReadingContext = { ...panel.bookReadingContext, id: 'different-scope', studySetId: 'different-study', sequence: 0 };
+    finishImport({ ok: false, error: '来自上一个学习集的错误' });
+    await selection;
+    assert.equal(model.error, '', 'An unrelated study set only gets its own snapshot');
+    assert.equal(model.busy, false);
+    h.ctx.MNUtil.currentNotebookId = originalStudy;
+    panel.bookReadingContext = { ...panel.bookReadingContext, id: 'back', studySetId: originalStudy, sequence: 0 };
+
+    selection = select();
     h.ctx.MNUtil.dbFolder = '/other-db';
     finishImport(complete());
     await selection;
@@ -1782,6 +1925,37 @@ function createHarness(options = {}) {
 
     const archivePath = h.ctx.KnowledgeBasePlanRuntime.paths().directory + '/book-reading-library.json';
     const archive = h.files.get(archivePath);
+    const originalBook = archive.books[0];
+    const sendCount = requests.length;
+    const legacyArchive = copy(archive);
+    const legacySection = legacyArchive.books[0].sections[0];
+    delete legacySection.pinCount;
+    h.files.set(archivePath, legacyArchive);
+    await panel.updateBookReadingPanel();
+    assert.equal(model.books[0].sections[0].pinCount, section.pinCount, 'Display the actual number of archived pins');
+    selection = select();
+    finishImport(complete({ imported: 0, verifiedExisting: section.pinCount }));
+    await selection;
+    assert.equal(model.error, '', 'A verified repeat import also works for sections without a cached count');
+    for (const bad of [{ ...section.pinExportPayload, pins: [] }, { pins: section.pinExportPayload.pins }]) {
+      legacySection.pinExportPayload = bad;
+      h.files.set(archivePath, legacyArchive);
+      await select();
+      assert.equal(requests.length, sendCount + 1, 'Reject incomplete archives before opening an external picker');
+      assert.match(model.error, /清单/);
+      assert.equal(model.books[0].sections[0].pinCount, null);
+    }
+    h.files.set(archivePath, archive);
+    for (const duplicate of [[originalBook, originalBook], [{ ...originalBook, sections: [...originalBook.sections, originalBook.sections[0]] }]]) {
+      const damaged = { ...archive, books: duplicate };
+      h.files.set(archivePath, damaged);
+      await panel.updateBookReadingPanel('bookreadingremove', { ...args, session: panel.bookReadingContext.id, revision: String(archive.updatedAt) });
+      assert.equal(model.archiveUnavailable, true);
+      assert.match(model.error, /重复/);
+      assert.equal(h.files.get(archivePath), damaged, 'Ambiguous IDs must never write to the first matching item');
+    }
+    h.files.set(archivePath, { ...archive, books: [originalBook, { ...originalBook, bookKey: 'another-book' }] });
+    assert.equal(h.api.loadBookReadingLibrary().books.length, 2, 'Section IDs are scoped to each book');
     const invalidArchive = { schema: archive.schema, books: [{ bookKey: book.bookKey, sections: null }] };
     h.files.set(archivePath, invalidArchive);
     await panel.updateBookReadingPanel('bookreadingrefresh');
@@ -2113,6 +2287,145 @@ function createHarness(options = {}) {
     assert.equal(stored[0].pageFraction, 1);
     stored = await saveLocator('other-edition', 'b'.repeat(64), { pageFraction: 0.2 });
     assert.equal(stored.length, 2);
+    const path = '/db/org/card-source-locators.json';
+    const beforeReplay = copy(hCross.files.get(path));
+    const replay = await hCross.api.apply(hCross.owner, bookAPlan, hCross.api.preview(hCross.owner, bookAPlan));
+    assert.equal(replay.replayed, true);
+    assert.deepEqual(hCross.files.get(path), beforeReplay, 'replaying an older plan must preserve revised document ids and registration dates');
+    checks++;
+  }
+
+  // 8e. Incremental section upgrade via importPlan: nested 1-root folder_4_3 with 3 children must not fail duplicate-section check,
+  // and pending scopedCleanups / new $slot: shells / proofTrees must run full native import before updating the matched section.
+  {
+    const hInc = createHarness();
+    const initialR5 = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'sample-s43-r5-initial',
+      meta: {
+        mode: 'book-prep',
+        bookId: 'fixture_volume_b',
+        bookTitle: '示例教材乙',
+        docMd5: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+        section: '4.3 全纯函数演算',
+        pinnerDelivery: 'archive-only',
+      },
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      pinPlan: {
+        packageId: 'pkg-s43-r5',
+        folderDisplayName: '《示例教材乙》第四章',
+        folders: [
+          { id: 'folder_4_3', name: '4.3 全纯函数演算 (pp.139-148)', order: 1 },
+          { id: 'folder_4_3_text', name: '正文 (pp.139-146)', parentFolderId: 'folder_4_3', order: 1 },
+          { id: 'folder_4_3_ex', name: '习题 (pp.146-148)', parentFolderId: 'folder_4_3', order: 2 },
+        ],
+        groups: [
+          { id: 'g_text', name: '正文', folderId: 'folder_4_3_text', order: 1 },
+          { id: 'g_ex', name: '习题', folderId: 'folder_4_3_ex', order: 2 },
+        ],
+        items: [
+          { itemId: 'r5_1', type: 'card', cardRef: 'PREBUILT_DEF', groupId: 'g_text' },
+          { itemId: 'r5_2', type: 'card', cardRef: 'LEGACY_CARD', groupId: 'g_ex' },
+        ],
+      },
+    };
+    const r5Prev = hInc.api.preview(hInc.owner, initialR5);
+    await hInc.api.apply(hInc.owner, initialR5, r5Prev, { deliveryMode: 'archive-only' });
+    assert.equal(hInc.api.loadBookReadingLibrary().books[0].sections.length, 1);
+
+    const upgradePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'sample-s43-v2-upgrade',
+      meta: {
+        mode: 'chapter-prep',
+        bookId: 'fixture_volume_b',
+        bookTitle: '示例教材乙',
+        docMd5: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+        section: '§4.3 Riesz 函数演算正文与课后习题全集',
+        pinnerDelivery: 'archive-only',
+      },
+      indexSources: ['main'],
+      scopedCleanups: [
+        {
+          op: 'rename',
+          noteId: 'LEGACY_CARD',
+          newTitle: '【命题 >> 复单位 Banach 代数 𝒜】Riesz 函数演算良定义',
+          reason: 'incremental cleanup rename test',
+        },
+      ],
+      newClassifications: [],
+      newLeafShells: [
+        {
+          slotId: '$slot:s43_new_slit_arc',
+          role: '命题',
+          parentId: 'ROOT_CLS',
+          title: '【命题 >> 复单位 Banach 代数】存在裂平面简单无界弧',
+          reason: 'incremental new leaf test',
+        },
+      ],
+      proofTrees: [
+        {
+          targetRef: 'LEGACY_CARD',
+          mode: 'full',
+          replaceExistingPinkSteps: true,
+          steps: [
+            { title: '', paragraphs: ['> 目标 证明良定义。\n>\n> 思路 取公共围道。'] },
+          ],
+        },
+      ],
+      pinPlan: {
+        packageId: 'pkg-s43-v2',
+        folderDisplayName: '《示例教材乙》§4.3 模型卡重构版',
+        folders: [
+          { id: 'folder_4_3', name: '4.3 全纯函数演算 (pp.139-148 · 3 卡)', order: 1 },
+          { id: 'folder_s43_text', name: 'Riesz 函数演算正文顺读（pp.139-146 · 2 卡）', parentFolderId: 'folder_4_3', order: 1 },
+          { id: 'folder_s43_exercises', name: '课后习题顺读（pp.146-148 · 1 卡）', parentFolderId: 'folder_4_3', order: 2 },
+          { id: 'folder_s43_manual_cleanup', name: '端上手工清理清单（pp.139-148 · 0 卡）', parentFolderId: 'folder_4_3', order: 3 },
+        ],
+        groups: [
+          { id: 'gs_text', name: '正文', folderId: 'folder_s43_text', order: 1 },
+          { id: 'gs_ex', name: '习题', folderId: 'folder_s43_exercises', order: 1 },
+          { id: 'gs_clean', name: '清理', folderId: 'folder_s43_manual_cleanup', order: 1 },
+        ],
+        items: [
+          { itemId: 'v2_1', type: 'card', cardRef: 'PREBUILT_DEF', groupId: 'gs_text' },
+          { itemId: 'v2_2', type: 'card', cardRef: '$slot:s43_new_slit_arc', groupId: 'gs_text' },
+          { itemId: 'v2_3', type: 'card', cardRef: 'LEGACY_CARD', groupId: 'gs_ex' },
+        ],
+      },
+    };
+    hInc.files.set('/upgrade-s43.json', upgradePlan);
+    hInc.ctx.MNUtil.importFile = async () => '/upgrade-s43.json';
+    const startCalls = hInc.calls.length;
+    await hInc.entry.importPlan(hInc.owner);
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+    const upgAlert = hInc.calls.slice(startCalls).find(c => c[0] === 'alert')[1];
+    assert.equal(upgAlert[0], '章节预备建壳与 Pin 回填', 'Incremental upgrade with pending native mutations must not short-circuit to archiveOnly');
+    upgAlert[5](null, 1);
+    for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+    assert.ok(hInc.nodes.get('LEGACY_CARD').noteTitle.includes('Riesz 函数演算良定义'), 'scopedCleanups must run');
+    assert.equal(hInc.nodes.get('LEGACY_CARD').childNotes.length, 1, 'proofTree must attach on matched section upgrade');
+    const libAfterUpgrade = hInc.api.loadBookReadingLibrary();
+    assert.equal(libAfterUpgrade.books[0].sections.length, 1, 'BookReadingLibrary updates section:4.3 in place');
+    assert.equal(libAfterUpgrade.books[0].sections[0].pinCount, 3);
+
+    // Pure Pin-only change after native mutations settled must still use archiveOnly fast path.
+    const pinOnlyReexport = copy(upgradePlan);
+    pinOnlyReexport.requestId = 'sample-s43-v2-pin-only';
+    pinOnlyReexport.pinPlan.packageId = 'pkg-s43-v2-pin-only';
+    pinOnlyReexport.newLeafShells = [];
+    pinOnlyReexport.pinPlan.items[1] = {
+      itemId: 'v2_2',
+      type: 'card',
+      cardRef: hInc.nodes.get('ROOT_CLS').childNotes.find(n => n.noteTitle.includes('裂平面')).noteId,
+      groupId: 'gs_text',
+    };
+    pinOnlyReexport.pinPlan.items.push({ itemId: 'v2_hint', type: 'text', text: '纯 Pin 微调', groupId: 'gs_ex' });
+    const pinOnlyPreview = hInc.api.previewBookReadingImport(hInc.owner, pinOnlyReexport);
+    assert.equal(pinOnlyPreview && pinOnlyPreview.archiveOnly, true, 'Settled native state + pin tweak should keep archiveOnly fast path');
     checks++;
   }
 

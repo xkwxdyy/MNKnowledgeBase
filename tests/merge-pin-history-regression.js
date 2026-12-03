@@ -11,14 +11,14 @@ function fixture(chain = false) {
     pinMigration: {
       rollback() { assert.equal(pins[0].noteId, newId); pins[0].noteId = oldId; calls.push('undo:' + oldId); return { success: true }; },
       apply() { assert.equal(pins[0].noteId, oldId); pins[0].noteId = newId; calls.push('redo:' + oldId); return { success: true }; },
-      verify() { assert.equal(pins[0].noteId, newId); }, commit() { calls.push('commit:' + newId); },
+      verify() { assert.equal(pins[0].noteId, newId); return { success: true }; }, commit() { calls.push('commit:' + newId); return { success: true }; },
     } });
   add('A', 'B'); if (chain) add('B', 'C');
   const context = vm.createContext({ module: { exports: {} }, KnowledgeBaseMergeTransaction: { getUndoReceipts: () => receipts },
     MNUtil: { getNoteById: id => live.has(id) ? { noteId: id } : null, showHUD: message => errors.push(message) },
     KnowledgeBaseUtils: { addErrorLog() {} }, Date, WeakMap, Set });
   vm.runInContext(source, context);
-  return { api: context.module.exports, live, pins, calls, errors, receipts };
+  return { api: context.module.exports, context, live, pins, calls, errors, receipts };
 }
 {
   const h = fixture(); h.api.reconcile(); assert.deepEqual(h.calls, []);
@@ -67,8 +67,54 @@ function fixture(chain = false) {
   h.live.add('A');h.api.reconcile();h.live.delete('A');h.api.reconcile();
   assert.deepEqual(sync,['restored','merged']);
 }
+{
+  const h = fixture(), receipt = h.receipts[0]; let failIndex = true;
+  receipt.onStateReconciled = () => { if (failIndex) throw Error('temporary index failure'); };
+  h.live.add('A'); h.api.reconcile(); failIndex = false; h.api.reconcile();
+  assert.deepEqual(h.calls, ['undo:A']);
+  let verified = false, commits = 0, indexed = 0;
+  receipt.pinMigration.verify = () => ({ success: verified });
+  receipt.pinMigration.commit = () => ({ success: ++commits >= 2 });
+  receipt.onStateReconciled = () => { indexed++; };
+  h.live.delete('A'); h.api.reconcile(); assert.equal(commits, 0); assert.equal(indexed, 0);
+  verified = true; h.api.reconcile(); assert.equal(indexed, 0);
+  h.api.reconcile(); h.api.reconcile(); assert.equal(commits, 2); assert.equal(indexed, 1);
+  assert.deepEqual(h.calls, ['undo:A', 'redo:A']);
+}
+{
+  const h = fixture(true), first = h.receipts[0], second = h.receipts[1];
+  h.live.add('A'); h.live.add('B');
+  const rollback = second.pinMigration.rollback; second.pinMigration.rollback = () => ({ success: false });
+  let attempts = 0; const original = first.pinMigration.rollback;
+  first.pinMigration.rollback = () => { attempts++; return original(); };
+  h.api.reconcile(); assert.equal(attempts, 0, 'dependent undo waits until the later merge is restored');
+  second.pinMigration.rollback = rollback; h.api.reconcile(); assert.equal(h.pins[0].noteId, 'A');
+  h.live.delete('A'); h.live.delete('B'); const apply = first.pinMigration.apply;
+  first.pinMigration.apply = () => ({ success: false }); let later = 0; const next = second.pinMigration.apply;
+  second.pinMigration.apply = () => { later++; return next(); };
+  h.api.reconcile(); assert.equal(later, 0); first.pinMigration.apply = apply; h.api.reconcile();
+  assert.equal(h.pins[0].noteId, 'C'); assert.equal(later, 1);
+}
+{
+  const h = fixture(true); h.live.add('A'); h.live.add('B'); h.api.reconcile();
+  h.live.delete('A'); h.live.delete('C');
+  // B remains readable as an excerpt backing, but the actual destination C is gone.
+  h.receipts[1].isSourceActive = () => false; h.api.reconcile();
+  assert.equal(h.pins[0].noteId, 'A');
+  let refreshed; h.receipts[0].onStateReconciled = (direction, target) => { refreshed = target; };
+  h.live.add('C'); h.api.reconcile(); assert.equal(refreshed, 'C'); assert.equal(h.pins[0].noteId, 'C');
+}
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 assert.match(main, /controllerWillLayoutSubviews:[\s\S]*?KnowledgeBaseMergeHistory\.schedule\(\)/);
 assert.match(main, /onPopupMenuOnNote:[\s\S]*?KnowledgeBaseMergeHistory\.schedule\(\)/);
 assert.doesNotMatch(source, /MNUtil\.(?:undo|redo)\(/);
-console.log('merge Pin history: native-state reconciliation, chain undo/redo, existing pins and failure guards passed');
+(async () => {
+  const h = fixture(), env = h.context.MNUtil; h.live.add('A');
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  env.delay = () => { throw Error('timer unavailable'); }; h.api.schedule(); await turn();
+  let resume; env.delay = () => new Promise(resolve => { resume = resolve; });
+  env._undoGroupingDepth = 1; h.api.schedule(); await turn(); resume(); await turn();
+  assert.equal(h.calls.length, 0); env._undoGroupingDepth = 0; resume(); await turn();
+  assert.deepEqual(h.calls, ['undo:A']);
+  console.log('merge Pin history: context, chain ordering, phase retries, terminal targets and deferred reconciliation passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -11,29 +11,35 @@
   function nodes(model) { return new Map([...(model.sourceNodes || []), ...(model.targetNodes || [])].map(n => [id(n), n])); }
   function descendants(map, rootId, stopAtClassification) {
     const result = [], seen = new Set([rootId]);
-    const visit = parent => (map.get(parent)?.children || []).forEach(childId => {
+    const root = map.get(rootId);
+    if (!root) throw new Error('子树数据不完整，请刷新');
+    const pending = (root.children || []).slice().reverse();
+    while (pending.length) {
+      const childId = pending.pop();
       if (seen.has(childId)) throw new Error('卡片结构存在循环或重复归属');
       seen.add(childId);
       const child = map.get(childId);
       if (!child) throw new Error('子树数据不完整，请刷新');
       result.push(child);
-      if (!stopAtClassification || !isClass(child)) visit(childId);
-    });
-    visit(rootId);
+      if (!stopAtClassification || !isClass(child)) {
+        const children = child.children || [];
+        for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+      }
+    }
     return result;
   }
   function review(model, choices = {}) {
     const map = nodes(model), pairs = [{ sourceId: model.sourceId, targetId: model.targetId }];
-    const rows = [], visited = new Set();
+    const rows = [], visited = new Set(), sourceIds = new Set((model.sourceNodes || []).map(id));
     for (let index = 0; index < pairs.length; index++) {
       const pair = pairs[index];
       if (visited.has(pair.sourceId)) throw new Error('来源归类重复配对');
       visited.add(pair.sourceId);
-      const candidates = descendants(map, pair.targetId, false).filter(isClass)
-        .filter(n => !(model.sourceNodes || []).some(source => id(source) === id(n)));
+      const candidates = descendants(map, pair.targetId, false).filter(n => isClass(n) && !sourceIds.has(id(n)));
+      const candidateIds = new Set(candidates.map(id));
       for (const source of descendants(map, pair.sourceId, true).filter(isClass)) {
         const chosen = choices[id(source)];
-        if (chosen && chosen !== 'move' && !candidates.some(n => id(n) === chosen)) throw new Error('归类配对超出当前目标子树');
+        if (chosen && chosen !== 'move' && !candidateIds.has(chosen)) throw new Error('归类配对超出当前目标子树');
         rows.push({ source, targetParentId: pair.targetId, candidates, choice: chosen || '', level: index });
         if (chosen && chosen !== 'move') pairs.push({ sourceId: id(source), targetId: chosen });
       }

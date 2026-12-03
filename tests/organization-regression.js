@@ -10,6 +10,7 @@ const model = { revision: 'v1', sourceId: 'B', targetId: 'A',
   sourceNodes: [node('B', ['B1', 'BX']), node('B1', ['B2']), node('B2', ['K']), node('K', [], '命题'), node('BX')],
   targetNodes: [node('A', ['A1']), node('A1', ['A2']), node('A2')] };
 assert.deepEqual(Core.review(model).pending.map(row => row.source.id), ['B1', 'BX']);
+for (const key of ['sourceId','targetId']) assert.throws(()=>Core.review({...model,[key]:'missing'}), /子树数据不完整/);
 assert.deepEqual(Core.review(model, { B1: 'A1', BX: 'move' }).pending.map(row => row.source.id), ['B2']);
 const choices = { B1: 'A1', B2: 'A2', BX: 'move' };
 const plan = Core.buildPlan(model, 'classification', choices);
@@ -29,6 +30,12 @@ for (const rows of [[{ id: 'outside', relation: 'equivalent' }], [{ id: 'A', rel
 }
 assert.throws(() => Core.parseRelations({ ranked: [{ id: 'K', relation: 'container' }] }, [node('K', [], '命题')], 'container'));
 assert.match(Core.prompt(node('B'), [node('A')], 'equivalent'), /逆命题/);
+{
+  const deep = Array.from({length: 4800}, (_, i) => node('N'+i, i === 4799 ? [] : ['N'+(i+1)], '命题'));
+  const m = {sourceId:'N0',targetId:'T',sourceNodes:deep,targetNodes:[node('T')]};
+  assert.equal(Core.buildPlan(m,'move').moves[0].sourceId,'N0');
+  deep.at(-1).children=['N0'];assert.throws(()=>Core.buildPlan(m,'move'),/循环或重复归属/);
+}
 
 function runtime() {
   const notes = new Map(), events = [], payloads = new Map(), replies = new Map(); let focused;
@@ -112,6 +119,17 @@ function runtime() {
 const field = text => ({ type: 'HtmlComment', text });
 const text = text => ({ type: 'markdownComment', text });
 (async () => {
+  {
+    const h=runtime(), source=new h.Note('N0','命题'), target=new h.Note('T','归类');
+    let tip=source;
+    for(let i=1;i<3600;i++){const child=new h.Note('N'+i,'命题');child.title=child.noteTitle='x';tip.addChild(child);tip=child;}
+    h.setFocus(source);
+    const selected=h.R.context(h.controller);
+    const m=h.R.model(h.controller,{sourceId:'N0',sourceRevision:selected.revision,targetId:'T',intent:'move'});
+    assert.equal(m.sourceNodes.length,3600);assert.equal(m.sourceNodes.at(-1).id,'N3599');
+    h.setFocus(tip);const leaf=h.R.context(h.controller);
+    assert.equal(leaf.path.split(' / ').length,3600);assert.equal(leaf.path.split(' / ')[0],'N0');
+  }
   {
     const large = runtime(), a = new large.Note('A','归类'), b = new large.Note('B','命题');
     for (let i = 0; i < 5000; i++) a.addChild(new large.Note('TARGET-' + i,'命题'));
@@ -298,7 +316,13 @@ const text = text => ({ type: 'markdownComment', text });
       assert.equal(receipts[0].nativeRetirementRequested,true);
     }
     else if (pinFailure) { assert.equal(pr.requiresUndo,true); assert.equal(pinId,'PIN-B'); assert.ok(pinned.notes.has('PIN-B')); }
-    else { assert.equal(pr.success,true,pr.error); assert.equal(pinId,'PIN-A'); assert.equal(receipts.length,1); assert.equal(receipts[0].isSourceActive({noteid:'PIN-B',groupNoteId:'PIN-A'}),false); assert.equal(receipts[0].isSourceActive({noteid:'PIN-B'}),true); }
+    else {
+      assert.equal(pr.success,true,pr.error); assert.equal(pinId,'PIN-A'); assert.equal(receipts.length,1);
+      const receipt = receipts[0]; assert.equal(receipt.isSourceActive({noteid:'PIN-B',groupNoteId:'PIN-A'}),false);
+      assert.equal(receipt.isSourceActive({noteid:'PIN-B'}),true); assert.equal(receipt.getMergeState(), 'merged');
+      pinned.notes.set('PIN-B', pb); pb.groupNoteId = 'UNRELATED'; pb.realGroupNoteIdForTopicId = () => 'UNRELATED';
+      assert.equal(receipt.getMergeState(), 'unknown');
+    }
   }
   const unsupportedPin = runtime();
   const upa = new unsupportedPin.Note('UPA','命题'), upb = new unsupportedPin.Note('UPB','命题');
@@ -525,6 +549,17 @@ const text = text => ({ type: 'markdownComment', text });
   releaseSelection(); assert.equal((await heldInFlight).success,true);
   assert.equal(held.controller._searchMutationInFlight,null,'a completed action releases only its own token');
 
+  for (const duringWait of [true, false]) {
+    const h = runtime(), source = new h.Note('B', '命题', [text('kept')]), target = new h.Note('A', '命题');
+    const env = h.context.MNUtil; env.dbFolder = '/fixture/first';
+    const plan = await h.prepare(source, target, 'merge');
+    if (duringWait) h.T.prepareCardMigrationSelection = async () => { env.dbFolder = '/fixture/second'; };
+    else env.dbFolder = '/fixture/second';
+    const result = await h.call('organizationexecute', plan);
+    assert.equal(result.success, false); assert.match(result.error, /数据库|学习集|窗口/);
+    assert.equal(h.events.includes('undo'), false);
+    assert.ok(!h.events.some(event => Array.isArray(event) && ['index', 'unindex'].includes(event[0])));
+  }
   const tail = runtime(), tailTarget = new tail.Note('A','命题',[field('证明'),text('target proof')]);
   const tailSource = new tail.Note('B','命题',[field('自定义字段'),text('unknown body'),field('证明'),text('source proof')]);
   tailSource.excerptText='primary';

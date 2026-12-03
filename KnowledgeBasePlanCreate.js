@@ -267,49 +267,44 @@ var KnowledgeBasePlanCreate = (function () {
     if (options.recoverySnapshotId !== undefined) record.recoverySnapshotId = id(options.recoverySnapshotId);
     busy = true; owner._searchMutationInFlight = true;
     try {
-      write(record.backupPath, prepared.before); save(record); let expected = tree(), started = false, finished = false, failure = null;
+      write(record.backupPath, prepared.before); save(record); let expected = tree();
       const originalRoots = expected.roots.slice();
-      MNUtil.undoGrouping(() => {
-        started = true;
-        try {
-          for (const step of prepared.steps) {
-            scope(owner, plan.studySetId, databaseFolder);
-            const parent = parentId(step, record.aliases); record.active = { index: step.index, alias: step.alias, parentId: parent, stage: 'before-create', invoked: false }; save(record);
-            record.active.invoked = true; save(record);
-            const raw = Database.sharedInstance().createNoteWithTitleTopicid(step.title, plan.studySetId), nodeId = id(text(raw && raw.noteId));
-            need(!expected.nodes.some(n => n.id === nodeId) && !Object.values(record.aliases).includes(nodeId), 'create-returned-existing-identity');
-            record.aliases[step.alias] = nodeId; record.active.id = nodeId; record.active.stage = 'created'; save(record);
-            const n = getNode(nodeId, plan.studySetId); cleanNative(n, prepared.profile.nativeCarrier); need(T.getSafeComments(n, false).length === 0 && Array.from(n.childNotes || []).length === 0 && !n.parentNote, 'create-native-card-not-empty');
-            n.note.colorIndex = step.colorIndex;
+      Runtime.runSynchronousUndo(plan.studySetId, 'create-native-group-not-synchronous', () => {
+        for (const step of prepared.steps) {
+          scope(owner, plan.studySetId, databaseFolder);
+          const parent = parentId(step, record.aliases); record.active = { index: step.index, alias: step.alias, parentId: parent, stage: 'before-create', invoked: false }; save(record);
+          record.active.invoked = true; save(record);
+          const raw = Database.sharedInstance().createNoteWithTitleTopicid(step.title, plan.studySetId), nodeId = id(text(raw && raw.noteId));
+          need(!expected.nodes.some(n => n.id === nodeId) && !Object.values(record.aliases).includes(nodeId), 'create-returned-existing-identity');
+          record.aliases[step.alias] = nodeId; record.active.id = nodeId; record.active.stage = 'created'; save(record);
+          const n = getNode(nodeId, plan.studySetId); cleanNative(n, prepared.profile.nativeCarrier); need(T.getSafeComments(n, false).length === 0 && Array.from(n.childNotes || []).length === 0 && !n.parentNote, 'create-native-card-not-empty');
+          n.note.colorIndex = step.colorIndex;
 
-            record.active.stage = 'attaching'; save(record); if (parent) getNode(parent, plan.studySetId).addChild(n);
-            expected = expectedTree(expected, nodeId, parent);
-            const actualParent = n.parentNote ? text(n.parentNote.noteId) || null : null;
-            need(actualParent === parent && Array.from(n.childNotes || []).length === 0, 'create-parent-order-or-extra-children-mismatch');
-            if (parent) need(same(Array.from(getNode(parent, plan.studySetId).childNotes || []).map(child => text(child.noteId)), expected.nodes.find(node => node.id === parent).children), 'create-parent-order-or-extra-children-mismatch');
-            if (step.type !== 'plain') {
-              need(same(T.getEmptyCardTemplateSpec(step.type), step.templateSpec), 'create-template-changed');
-              record.active.stage = 'make-card'; save(record);
-              if (prepared.profile.syncRelations) {
-                const maker = Object.create(T);
-                maker.getQuickReadingMakeCardPolicy = () => ({ mode: 'normal', noteType: step.type, colorIndex: n.colorIndex });
-                const made = maker.makeCard(n, false, false, { noteType: step.type, undoGrouping: false, requireSynchronous: true, deferFinalIndexSync: true, silent: true });
-                need(made && typeof made.then !== 'function' && text(made.noteId) === nodeId, 'create-template-card-identity-changed');
-                // Standard make owns title normalization; preserve the requested
-                // title for plan binding and persist its actual result separately.
-                step.madeTitle = nativeText(text(n.noteTitle));
-                need(step.madeTitle.trim() && T.getNoteType(n, true, false) === step.type, 'create-standard-title-role-mismatch');
-                save(record);
-              } else T.mergeTemplate(n, step.type);
-            }
-            labelsAndEmptyBody(n, step, new Set(expected.nodes.map(n => n.id)), prepared.profile.nativeCarrier);
-            T.setNewImportedCardWidth(n);
-            record.completed.push({ index: step.index, alias: step.alias, id: nodeId, parentId: parent, title: step.madeTitle === undefined ? step.title : step.madeTitle, type: step.type }); record.active = null; record.stage = 'verified'; save(record);
+          record.active.stage = 'attaching'; save(record); if (parent) getNode(parent, plan.studySetId).addChild(n);
+          expected = expectedTree(expected, nodeId, parent);
+          const actualParent = n.parentNote ? text(n.parentNote.noteId) || null : null;
+          need(actualParent === parent && Array.from(n.childNotes || []).length === 0, 'create-parent-order-or-extra-children-mismatch');
+          if (parent) need(same(Array.from(getNode(parent, plan.studySetId).childNotes || []).map(child => text(child.noteId)), expected.nodes.find(node => node.id === parent).children), 'create-parent-order-or-extra-children-mismatch');
+          if (step.type !== 'plain') {
+            need(same(T.getEmptyCardTemplateSpec(step.type), step.templateSpec), 'create-template-changed');
+            record.active.stage = 'make-card'; save(record);
+            if (prepared.profile.syncRelations) {
+              const maker = Object.create(T);
+              maker.getQuickReadingMakeCardPolicy = () => ({ mode: 'normal', noteType: step.type, colorIndex: n.colorIndex });
+              const made = maker.makeCard(n, false, false, { noteType: step.type, undoGrouping: false, requireSynchronous: true, deferFinalIndexSync: true, silent: true });
+              need(made && typeof made.then !== 'function' && text(made.noteId) === nodeId, 'create-template-card-identity-changed');
+              // Standard make owns title normalization; preserve the requested
+              // title for plan binding and persist its actual result separately.
+              step.madeTitle = nativeText(text(n.noteTitle));
+              need(step.madeTitle.trim() && T.getNoteType(n, true, false) === step.type, 'create-standard-title-role-mismatch');
+              save(record);
+            } else T.mergeTemplate(n, step.type);
           }
-          finished = true;
-        } catch (error) { failure = error; }
-      }, plan.studySetId);
-      need(started && finished && !failure, failure ? String(failure.message || failure) : 'create-native-group-not-synchronous');
+          labelsAndEmptyBody(n, step, new Set(expected.nodes.map(n => n.id)), prepared.profile.nativeCarrier);
+          T.setNewImportedCardWidth(n);
+          record.completed.push({ index: step.index, alias: step.alias, id: nodeId, parentId: parent, title: step.madeTitle === undefined ? step.title : step.madeTitle, type: step.type }); record.active = null; record.stage = 'verified'; save(record);
+        }
+      });
       try { Application.sharedInstance().refreshAfterDBChanged(plan.studySetId); } catch (_) {}
       let committed = tree(); const createdIds = new Set(Object.values(record.aliases));
       for (let attempt = 0; attempt < 40 && [...createdIds].some(nodeId => !committed.nodes.some(n => n.id === nodeId)); attempt++) {

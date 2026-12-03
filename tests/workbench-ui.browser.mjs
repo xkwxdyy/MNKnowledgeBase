@@ -86,12 +86,41 @@ try {
         const nodes = prefix => Array.from({length: 5}, (_, i) => ({noteId: `${prefix}-${i}`, title: `${title}：${['基本性质', '充分条件', '等价刻画', '典型例子', '相关命题'][i]}`, shortTitle: ['基本性质', '充分条件', '等价刻画', '典型例子', '相关命题'][i], subtype: '性质', knowledgeCount: i + 1, nestedCount: 0, depth: 0}));
         window.loadDefinitionMergeWorkbenchData({revision: 'ui-rev', canExecute: true, canSwap: true, errors: [], sourceDefinition: {noteId: 'ui-source', title}, targetDefinition: {noteId: 'ui-target', title: '紧空间与紧算子'}, sourceNodes: nodes('s'), targetNodes: nodes('t')});
       } else if (name === 'htmlmd') {
-        window.loadDataFromNative({noteId: 'ui-htmlmd', noteTitle: title, comments: [{index: 0, type: 'textComment', text: '从定义开始整理证明。'}]});
+        window.studioFixture = {noteId: 'ui-htmlmd', noteTitle: title, revision: 'rev1', requestId: 1, uiContext: {preferredCommentIndex: 0}, comments: [{index: 0, originalType: 'TextNote', type: 'textComment', text: '从定义开始整理证明。'}]};
+        window.firstStudioReceipt = window.Bridge.loadCommentData(window.studioFixture);
       }
     }, name);
+    if (name === 'htmlmd') {
+      assert.deepEqual(await page.evaluate(() => window.firstStudioReceipt), {accepted: true, requestId: 1, revision: 'rev1'});
+      const editor = page.locator('#sourceTextarea');
+      await editor.fill('未提交的编辑');
+      const refresh = (requestId, extra = {}) => page.evaluate(([id, extra]) =>
+        window.Bridge.loadCommentData({...window.studioFixture, uiContext: {}, requestId: id, ...extra}), [requestId, extra]);
+      assert.equal((await refresh(2)).accepted, true);
+      assert.equal((await refresh(1, {revision: 'older'})).accepted, false);
+      assert.equal(await editor.inputValue(), '未提交的编辑');
+      assert.equal((await refresh(3, {revision: 'rev3', comments: [{index: 0, originalType: 'TextNote', text: '新位置的其他评论'}]})).accepted, true);
+      assert(await editor.isDisabled(), 'reused positions must lose the previous edit selection');
+      const rows = [0, 1].map(index => ({index, originalType: 'TextNote', text: '批量修改'}));
+      await refresh(4, {revision: 'rev4', uiContext: {preferredCommentIndex: 0}, comments: rows});
+      const expectedMarkup = await page.locator('#markupOutput').inputValue();
+      await page.locator('#selectAllBtn').click();
+      await page.locator('#applyBatchBtn').click();
+      await refresh(5, {revision: 'rev5', comments: rows.map(row => ({...row, markdown: true, text: expectedMarkup}))});
+      assert.equal(await page.locator('.candidate-check:checked').count(), 2, 'verified batch edits keep their selection');
+      const identified = {originalType: 'TextNote', index: 0, text: '相同文字', studioSourceKey: 'first'};
+      await refresh(6, {revision: 'rev6', uiContext: {preferredCommentIndex: 0}, comments: [identified]});
+      await refresh(7, {revision: 'rev7', comments: [{...identified, studioSourceKey: 'second'}]});
+      assert(await editor.isDisabled(), 'identical text on a different native comment must not inherit the selection');
+      report.checks.push('HtmlMD acknowledges snapshots, retains drafts and confirmed batch selections, and drops replaced selections');
+    }
     if (name === 'comments') await page.waitForFunction(() => !state.isCommentsRendering);
     if (name === 'search') await page.waitForFunction(() => document.querySelectorAll('.card').length === 12 && !state.isRenderingResults);
-    if (name === 'proof') await page.waitForSelector('mjx-container svg');
+    if (name === 'proof') {
+      assert(await page.locator('#canvasPanel').isVisible(), 'structured proof opens on the map');
+      await page.locator('#readMode').click();
+      await page.locator('#readerBody mjx-container svg').first().waitFor();
+    }
     for (const theme of ['light', 'dark']) {
       await page.emulateMedia({colorScheme: theme});
       await page.evaluate(theme => { if (document.documentElement.hasAttribute('data-theme')) document.documentElement.dataset.theme = theme; }, theme);

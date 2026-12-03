@@ -178,10 +178,13 @@ function splitQueryInputSegments(rawInput) {
   return segments;
 }
 
+function unquotedTermSeparator(segments, legacyGrouping) {
+  return legacyGrouping && segments.some(segment => !segment.quoted && /\s{2,}/.test(segment.value)) ? /\s{2,}/ : /\s+/;
+}
+
 function parseQueryTerms(rawInput, options = {}) {
   const segments = splitQueryInputSegments(rawInput);
-  const preserveLegacySingleSpaces = options.legacyDoubleSpaceGrouping === true
-    && segments.some((segment) => !segment.quoted && /\s{2,}/.test(segment.value));
+  const separator = unquotedTermSeparator(segments, options.legacyDoubleSpaceGrouping === true);
   const terms = [];
   const seen = new Set();
 
@@ -201,7 +204,6 @@ function parseQueryTerms(rawInput, options = {}) {
       return;
     }
 
-    const separator = preserveLegacySingleSpaces ? /\s{2,}/ : /\s+/;
     segment.value.split(separator).forEach((part) => appendTerm(part, false));
   });
 
@@ -242,7 +244,7 @@ function normalizeSynonymGroup(group) {
   const words = [];
   group.words.forEach((word) => {
     const value = normalizeSynonymWord(word);
-    const key = value.toLowerCase();
+    const key = group.caseSensitive ? value : value.toLowerCase();
     if (!value || seen.has(key)) return;
     seen.add(key);
     words.push(value);
@@ -312,7 +314,7 @@ function buildPatternVariants(token, group) {
   return Array.from(output);
 }
 
-function buildSearchTokenGroup(token, synonymGroups, context = '') {
+function buildSearchTokenGroup(token, synonymGroups, context = '', phraseAliases = []) {
   const seen = new Set();
   const output = [];
   const append = (value) => {
@@ -324,16 +326,12 @@ function buildSearchTokenGroup(token, synonymGroups, context = '') {
   };
 
   append(token);
+  for (const alias of phraseAliases) append(alias);
   synonymGroups.forEach((group) => {
     if (!synonymGroupContextAllowed(group, context)) return;
     const tokenMatch = groupContainsToken(group, token);
-    const phraseMatch = group.words.some((word) => (
-      /\s/.test(word)
-      && String(context || '').toLowerCase().includes(word.toLowerCase())
-    ));
     const patternVariants = buildPatternVariants(token, group);
-    if (!tokenMatch && !phraseMatch && patternVariants.length === 0) return;
-    if (tokenMatch || phraseMatch) group.words.forEach(append);
+    if (tokenMatch) group.words.filter(word => !group.patternMode || !word.includes('{{}}')).forEach(append);
     patternVariants.forEach(append);
   });
 
@@ -342,10 +340,14 @@ function buildSearchTokenGroup(token, synonymGroups, context = '') {
 
 function buildSearchTokenGroups(tokens, phraseTokenGroupIndexes = [], context = '') {
   const synonymGroups = getSearchSynonymGroups();
+  const segments = splitQueryInputSegments(context);
+  const separator = unquotedTermSeparator(segments, true);
+  const runs = segments.filter(segment => !segment.quoted).map(segment => segment.value.trim().split(separator));
+  const phrases = KnowledgeBaseSynonymPhrase.aliasesByTerm(runs, synonymGroups, group => synonymGroupContextAllowed(group, context));
   const phraseIndexes = new Set(phraseTokenGroupIndexes || []);
   return (tokens || []).map((token, index) => {
     if (phraseIndexes.has(index)) return [normalizeSynonymWord(token)].filter(Boolean);
-    return buildSearchTokenGroup(token, synonymGroups, context);
+    return buildSearchTokenGroup(token, synonymGroups, context, phrases.get(token));
   });
 }
 

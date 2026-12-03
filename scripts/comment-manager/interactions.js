@@ -312,19 +312,10 @@ function updateCommentWorkspaceUI() {
   if (typeof syncDeleteButtonState === 'function') syncDeleteButtonState(busy);
   const block = getSelectedContiguousBlock();
   evaluateSelectionCapabilities(block, busy);
-  let canStepUp = false;
-  let canStepDown = false;
-  if (block && block.indices && block.indices.length > 0) {
-    if (typeof KnowledgeBaseCommentMove !== 'undefined' && typeof KnowledgeBaseCommentMove.planStep === 'function') {
-      try {
-        canStepUp = KnowledgeBaseCommentMove.planStep(state.comments.length, block.indices, 'up', 1).changed;
-        canStepDown = KnowledgeBaseCommentMove.planStep(state.comments.length, block.indices, 'down', 1).changed;
-      } catch (_) {}
-    } else if (block.contiguous) {
-      canStepUp = block.startPos > 0;
-      canStepDown = block.endPos < state.comments.length - 1;
-    }
-  }
+  // A selection can move unless all its rows are already packed against that edge.
+  const count = block ? block.indices.length : 0;
+  const canStepUp = count > 0 && block.endPos >= count;
+  const canStepDown = count > 0 && block.startPos < state.comments.length - count;
   if (dom.moveUpBtn) dom.moveUpBtn.disabled = busy || !canStepUp;
   if (dom.moveDownBtn) dom.moveDownBtn.disabled = busy || !canStepDown;
   document.getElementById('moveFieldBtn').disabled = busy || !state.selectedIndices.size;
@@ -350,13 +341,13 @@ function updateCommentWorkspaceUI() {
   });
   if (wasBarHidden && !bar.hidden && state.selectionAnchor != null && dom.commentsSection) {
     requestAnimationFrame(() => {
-      if (bar.hidden || !dom.commentsSection) return;
+      if (bar.hidden || !dom.commentsSection || commentDrag) return;
       const anchorCard = commentCardNodeMap.get(state.selectionAnchor);
       if (!anchorCard || anchorCard.closest('[hidden]')) return;
       const cardRect = anchorCard.getBoundingClientRect();
       const barRect = bar.getBoundingClientRect();
       if (barRect.height > 0 && cardRect.bottom > barRect.top - 8) {
-        dom.commentsSection.scrollBy({ top: cardRect.bottom - barRect.top + 12, behavior: 'smooth' });
+        dom.commentsSection.scrollBy({ top: cardRect.bottom - barRect.top + 12, behavior: 'instant' });
       }
     });
   }
@@ -674,6 +665,9 @@ function beginCommentDrag(event, keyboard = false) {
   const indices = state.selectedIndices.has(index) ? [...state.selectedIndices].sort((a,b) => a-b) : [index];
   if (indices.length >= state.comments.length) return;
   event.preventDefault(); event.stopPropagation();
+  // Stop earlier navigation animations before capturing the drag origin.
+  // Subsequent user scrolling still cancels the active operation.
+  dom.commentsSection.scrollTo({top: dom.commentsSection.scrollTop, left: dom.commentsSection.scrollLeft, behavior: 'instant'});
   const rect = dom.commentsSection.getBoundingClientRect();
   const selected = new Set(indices), remaining = state.comments.filter(c => !selected.has(c.index));
   const from = state.comments.slice(0, indices[0]).filter(c => !selected.has(c.index)).length;
@@ -1303,7 +1297,9 @@ function bindCommentWorkspace() {
       else dom.deleteConfirmPopover.hidden = true;
     }
   });
-  dom.commentsSection.addEventListener('lostpointercapture',cancelCommentDrag);
+  dom.commentsSection.addEventListener('lostpointercapture', event => {
+    if (commentDrag && !commentDrag.keyboard && commentDrag.pointerId === event.pointerId) cancelCommentDrag();
+  });
   window.addEventListener('blur',cancelCommentDrag); window.addEventListener('pagehide',cancelCommentDrag);
   window.addEventListener('scroll', event => {
     if (!commentDrag) return;

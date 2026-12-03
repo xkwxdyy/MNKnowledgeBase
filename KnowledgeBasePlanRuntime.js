@@ -708,11 +708,23 @@ var KnowledgeBasePlanRuntime = (function () {
     return completed.filter(row => row.changed).slice().reverse().map(row => ({ operationIndex: row.index, op: row.operation.op, noteId: row.operation.noteId,
       ...(row.operation.op === 'rename' ? { restoreTitle: row.restoreTitle } : { restoreParentId: row.restoreParentId, beforeSiblingId: row.beforeSiblingId, ...(row.rootPlacement ? { rootPlacement: row.rootPlacement } : {}) }) }));
   }
+  // Some native wrappers swallow callback exceptions or retain the callback after returning.
+  function runSynchronousUndo(studySetId, missingCallbackError, writeCards) {
+    let accepting = true, started = false, failure;
+    try {
+      MNUtil.undoGrouping(() => {
+        if (!accepting || started) return;
+        started = true;
+        try { writeCards(); } catch (error) { failure = { error }; }
+      }, studySetId);
+    } finally { accepting = false; }
+    if (failure) throw failure.error;
+    need(started, missingCallbackError);
+  }
   function perform(owner, plan, prepared, record) {
-    let current = prepared.before, started = false, finished = false, caught = null, releasedThrough = -1;
+    let current = prepared.before, releasedThrough = -1;
     const canonicalize = snapshotCanonicalizer(current), previousMetrics = stepMetrics;
-    MNUtil.undoGrouping(() => {
-      started = true;
+    runSynchronousUndo(plan.studySetId, 'organization-native-group-not-synchronous', () => {
       try {
         for (let index = 0; index < prepared.steps.length; index++) {
           const step = prepared.steps[index], tick = Date.now(), metrics = { hashCalls: 0, hashUtf16Units: 0, hashMs: 0, runtimeReadNoteCalls: 0 }; stepMetrics = metrics;
@@ -747,11 +759,8 @@ var KnowledgeBasePlanRuntime = (function () {
           releasedThrough = index;
           metrics.elapsedMs = Date.now() - tick;
         }
-        finished = true;
-      } catch (error) { caught = error; }
-      finally { stepMetrics = previousMetrics; }
-    }, plan.studySetId);
-    need(started && finished && !caught, caught ? text(caught.message || caught) : 'organization-native-group-not-synchronous');
+      } finally { stepMetrics = previousMetrics; }
+    });
     return current;
   }
   async function refreshIndexes(owner, record) {
@@ -838,6 +847,6 @@ var KnowledgeBasePlanRuntime = (function () {
     busy = true; owner._searchMutationInFlight = true;
     try { return await refreshIndexes(owner, record); } finally { busy = false; owner._searchMutationInFlight = false; }
   }
-  return { paths, identity, snapshot, captureLocalCard, diagnoseStructure, preview, apply, receipt, retryIndex, writeJSON: write, readJSON: read, sourceMembership, verifyIndexTarget };
+  return { paths, identity, snapshot, runSynchronousUndo, captureLocalCard, diagnoseStructure, preview, apply, receipt, retryIndex, writeJSON: write, readJSON: read, sourceMembership, verifyIndexTarget };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBasePlanRuntime;

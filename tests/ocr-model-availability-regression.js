@@ -11,12 +11,13 @@ const toolbarSource = fs.readFileSync(
   'utf8',
 );
 
-function loadKnowledgeBaseConfig(modelSource) {
+function loadKnowledgeBaseConfig(modelSource, host = {}) {
   const start = utilsSource.indexOf('class KnowledgeBaseConfig');
   const end = utilsSource.indexOf('\nclass HtmlMarkdownUtils', start);
   assert.notStrictEqual(start, -1, 'Cannot locate KnowledgeBaseConfig');
   assert.notStrictEqual(end, -1, 'Cannot locate KnowledgeBaseConfig end');
   const context = vm.createContext({
+    ...host,
     console,
     Array,
     Object,
@@ -67,3 +68,52 @@ assert.equal(Config.config.excerptOCRModelForMode1, 'custom-live-model', 'custom
 assert.equal(Config.isLiveMNOCRSource('deepseek-flash'), true, 'official service does not depend on broker catalog')
 assert.match(toolbarSource, /KnowledgeBaseConfig\.getAvailableOCRSources\(mode\)/)
 console.log('OCR model availability and one-time short-excerpt policy migration passed')
+
+async function checkToolbarModelSettings() {
+  const messages = [], mirrored = [];
+  let choice = 1, rejectWrite = false;
+  let durable = {};
+  const mnUtil = { showHUD: message => messages.push(message), userSelect: async () => choice };
+  const config = loadKnowledgeBaseConfig({}, {
+    MNUtil: mnUtil,
+    MNLog: { error() {} },
+    NSUserDefaults: { standardUserDefaults: () => ({ setObjectForKey(value, key) {
+      assert.equal(key, 'MNKnowledgeBase_config');
+      if (rejectWrite) throw new Error('synthetic defaults failure');
+      durable = JSON.parse(value);
+    } }) },
+  });
+  const direct = config.getAvailableOCRSources(1)[0];
+  config.config = { ...config.defaultConfig, excerptOCRModelForMode3: 'chosen-concept-model' };
+  config.migrateDefaultOCRModels = () => {};
+  const state = {
+    global: {},
+    KnowledgeBaseConfig: config,
+    MNUtil: mnUtil,
+    toolbarConfig: { save(key) { mirrored.push([key, this.ocrSource]); } },
+  };
+  vm.runInNewContext(toolbarSource, state);
+  const actions = state.global.customActions;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(durable.excerptOCRModelForMode1, direct);
+  assert.equal(durable.excerptOCRModelForMode3, 'chosen-concept-model');
+  assert.deepEqual(mirrored, [['MNToolbar_ocrSource', direct]]);
+  const saved = JSON.stringify(config.config);
+  const notices = messages.length;
+  choice = 0;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(messages.length, notices);
+  choice = 2;
+  rejectWrite = true;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(JSON.stringify(config.config), saved);
+  assert.equal(mirrored.length, 1);
+  assert.equal(messages.slice(notices).some(message => message.includes('✅')), false);
+  // The separate all-source action retains its existing link to concept extraction.
+  rejectWrite = false;
+  await actions.switchOCRSource({});
+  assert.equal(durable.excerptOCRModelForMode3, durable.excerptOCRModelForMode1);
+  assert.equal(mirrored.length, 2);
+  assert.equal(messages.includes('保存知识库配置失败'), true);
+}
+checkToolbarModelSettings().catch(error => { console.error(error); process.exitCode = 1; });

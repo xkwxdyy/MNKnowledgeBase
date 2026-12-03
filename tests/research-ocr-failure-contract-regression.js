@@ -24,15 +24,19 @@ vm.runInContext(existing.slice(existing.indexOf('function fixture()'),existing.i
  assert.equal(h.logs.find(e=>e.message==='network.finished').detail.success,false)
  const first=h.add('first'),second=h.add('second')
  // Exercise the production core with an explicit failed OCR followed by success.
- let fail=true
+ let fail=true, types=0
  const deps={load:()=>null,notebookId:()=> 'study',isCurrentWindow:()=>true,sceneActive:()=>true,
- getNote:id=>h.notes.get(id),noteNotebookId:n=>n.notebookId,title:n=>n.title,excerptType:()=> '命题',groupId:()=>'',
+ getNote:id=>h.notes.get(id),noteNotebookId:n=>n.notebookId,title:n=>n.title,excerptType:()=> ++types === 1 ? '命题' : '',groupId:()=>'',
  ocr:async()=>{if(fail){fail=false;return false}return true},
  convert:n=>{calls.push(['convert',n.noteId]);return n},syncIndex:n=>calls.push(['index',n.noteId]),refresh:n=>calls.push(['refresh',n.noteId]),log:()=>{}}
  const core=Core.create(deps)
  const failed=await core.processExcerpt(h.instance,first)
  assert.equal(failed.ok,false);assert.equal(failed.reason,'ocr-failed');assert.equal(failed.noteId,'first')
  assert.equal(first.title,'original');assert.equal(calls.length,0,'failed OCR must not convert/index/focus an empty title')
+ const retried=await core.processExcerpt(h.instance,first)
+ assert.equal(retried.noteType,'命题'); assert.equal(types,1,'retry preserves consumed type tag')
+ assert.equal((await core.processExcerpt(h.instance,first)).duplicate,true)
+ calls.length=0
  await core.processExcerpt(h.instance,second)
  assert.deepEqual(calls.map(c=>c[0]),['convert','index','refresh'],'failed OCR must not poison subsequent excerpts')
  console.log('OCR failure contract: preserved excerpt, no false success, queue recovery, HTTP classification and redacted existing log passed')

@@ -409,7 +409,9 @@ function assertPartiallyWrittenBacklinkRefreshesTargetStudy() {
   c.MNNote = { new: note => note };
   const source = { noteId: 'SOURCE', notebookId: 'NOTEBOOK-1' };
   let appended = 0;
-  const target = { noteId: 'TARGET', notebookId: 'NOTEBOOK-CROSS', appendNoteLink() { appended++; } };
+  const target = { noteId: 'TARGET', notebookId: 'NOTEBOOK-CROSS', comments: [], appendNoteLink() {
+    appended++; this.comments.push({ type: 'linkComment', text: 'marginnote4app://note/SOURCE' });
+  } };
   T.getHtmlFieldObjectByName = () => ({});
   T.hasNoteLinkInField = () => false;
   T.moveCommentsArrToField = () => { throw new Error('link placement failed'); };

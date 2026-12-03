@@ -495,17 +495,10 @@ var KnowledgeBaseResearchAtoms = (function () {
         studySetId
       });
     }
-    const originNoteId = text(raw && raw.originNoteId).trim();
-    if (originNoteId && originNoteId !== resolvedId && !options.allowSameStudySetReference) {
-      const originRaw = MNUtil.getNoteById(originNoteId, false);
-      const originNb = originRaw ? text(originRaw.notebookId).trim() : '';
-      // Only block same-study-set mindmap reference clones; PDF document-excerpt cards are normal editable cards.
-      if (!originRaw || !originNb || originNb === studySetId) {
-        atomsFail('research-atoms-reference-card:' + requestedId, stage, '目标卡片是引用副本，不能直接挂载子卡片', {
-          requestedId,
-          resolvedId
-        });
-      }
+    if (!options.allowSameStudySetReference && isReferenceClone(raw, studySetId)) {
+      atomsFail('research-atoms-reference-card:' + requestedId, stage, '目标卡片是引用副本，不能直接挂载子卡片', {
+        requestedId, resolvedId
+      });
     }
     const wrapped = MNNote.new(raw, false);
     if (wrapped && !wrapped.note) wrapped.note = raw;
@@ -533,7 +526,7 @@ var KnowledgeBaseResearchAtoms = (function () {
       parentId: raw.parentNote ? (text(raw.parentNote.noteId).trim() || null) : null,
       children,
       title: text(raw.noteTitle || raw.title),
-      editable: !raw.originNoteId
+      editable: !isReferenceClone(raw, text(raw.notebookId))
     };
   }
 
@@ -851,8 +844,16 @@ var KnowledgeBaseResearchAtoms = (function () {
     };
   }
 
+  function isReferenceClone(raw, studySetId) {
+    const originId = text(raw && raw.originNoteId).trim();
+    if (!originId || originId === text(raw.noteId).trim()) return false;
+    const origin = MNUtil.getNoteById(originId, false);
+    const originNotebook = text(origin && origin.notebookId).trim();
+    return !originNotebook || originNotebook === studySetId;
+  }
+
   function isHostChildInStudySet(rawChild, studySetId) {
-    if (!rawChild || rawChild.originNoteId) return false;
+    if (!rawChild || isReferenceClone(rawChild, studySetId)) return false;
     if (rawChild.notebookId && String(rawChild.notebookId) !== studySetId) return false;
     const cid = text(rawChild.noteId).trim();
     if (!cid) return false;
@@ -1011,7 +1012,7 @@ var KnowledgeBaseResearchAtoms = (function () {
     need(!!T.findFieldObjectByNormalizedName(containerWrapped, headerSpec.fieldName), 'research-atoms-header-merge-failed');
   }
 
-  function createEmptyShell(studySetId, parentNote, role, title) {
+  function createEmptyShell(studySetId, parentNote, role, title, onAllocated) {
     const db = Database.sharedInstance();
     need(db && typeof db.createNoteWithTitleTopicid === 'function', 'research-atoms-create-api-unavailable');
     // changeTitle on 定义 cards always prepends '; ' to noteTitleParts.content, so avoid pre-seeding '; ' before makeCard.
@@ -1021,6 +1022,7 @@ var KnowledgeBaseResearchAtoms = (function () {
     const raw = db.createNoteWithTitleTopicid(initialTitle, studySetId);
     need(raw && raw.noteId, 'research-atoms-create-returned-empty');
     const noteId = String(raw.noteId);
+    onAllocated(noteId);
     const wrapped = MNNote.new(MNUtil.getNoteById(noteId, false) || raw, false);
     need(wrapped, 'research-atoms-wrap-created-failed');
     if (!wrapped.note) wrapped.note = raw;
@@ -1044,6 +1046,7 @@ var KnowledgeBaseResearchAtoms = (function () {
     });
     const finalWrapped = made && made.noteId ? made : wrapped;
     const finalId = String(finalWrapped.noteId || noteId);
+    if (finalId !== noteId) onAllocated(finalId);
     need(typeof T.setNewImportedCardWidth === 'function', 'research-atoms-width-helper-missing');
     T.setNewImportedCardWidth(finalWrapped);
     const finalRaw = MNUtil.getNoteById(finalId, false) || finalWrapped.note || raw;
@@ -1067,6 +1070,7 @@ var KnowledgeBaseResearchAtoms = (function () {
         const baseContent = classificationTitle.replace(/^“|”\s*相关.*$/g, '').trim();
         const created = T.createClassificationNoteAsChildNote(anchorWrapped, baseContent, role, false, false);
         need(created && created.noteId, 'research-atoms-create-classification-failed');
+        options.onAllocated(String(created.noteId));
         if (parentHasRelations) {
           if (typeof T.linkParentNote === 'function') T.linkParentNote(created);
         } else if (typeof T.upsertNoteNativeLinkInField === 'function') {
@@ -1078,7 +1082,7 @@ var KnowledgeBaseResearchAtoms = (function () {
         return String(created.noteId);
       }
     }
-    const createdId = createEmptyShell(studySetId, anchorWrapped, '归类', classificationTitle);
+    const createdId = createEmptyShell(studySetId, anchorWrapped, '归类', classificationTitle, options.onAllocated);
     if (parentHasRelations && T && typeof T.linkParentNote === 'function') {
       try { T.linkParentNote(getWrapped(createdId)); } catch (_) {}
     }
@@ -1878,6 +1882,31 @@ var KnowledgeBaseResearchAtoms = (function () {
     }
 
     const path = receiptBasePath(plan, prepared.anchor.id);
+    const prior = Runtime.readJSON(path + '.json');
+    const baseline = Runtime.readJSON(path + '.before.json');
+    if ((prior && (prior.schema !== 'mnkb.research-atoms-receipt.v1' || prior.planHash !== prepared.planHash ||
+                  !same(prior.context, prepared.context))) ||
+        (baseline && (!baseline.prepared || baseline.prepared.planHash !== prepared.planHash ||
+                      !same(baseline.prepared.context, prepared.context)))) {
+      atomsFail('research-atoms-receipt-conflict', 'apply', '相同 requestId 已用于另一份导入计划');
+    }
+    if (prior && prior.status === 'complete') {
+      const slots = plan.items.map(item => item.slotId);
+      const allReused = (prepared.itemActions || []).every((action, i) =>
+        action.existingCardId && action.existingCardId === prior.slotMap[slots[i]]);
+      if (allReused && prepared.itemActions.length === slots.length) {
+        return Object.assign(clone(prior), { replayed: true, createdIds: [], createdClassificationIds: [], reusedSlots: slots });
+      }
+    }
+    if (prior && (prior.nativeAttempted || prior.status === 'running' || prior.status === 'complete')) {
+      const allocated = (prior.createdIds || []).concat(prior.createdClassificationIds || []);
+      const before = baseline && baseline.prepared && baseline.prepared.before;
+      if (allocated.some(id => MNUtil.getNoteById(id, false)) || !before ||
+          !same(captureSubset(owner, Object.keys(before)), before)) {
+        atomsFail('research-atoms-prior-result-requires-inspection', 'apply', '已有导入结果与当前卡片不一致，请核对或原生撤销后再试');
+      }
+      Runtime.writeJSON(path + '.undone.json', prior);
+    }
     const record = {
       schema: 'mnkb.research-atoms-receipt.v1',
       requestId: plan.requestId,
@@ -1905,13 +1934,14 @@ var KnowledgeBaseResearchAtoms = (function () {
     let activeStep = 'init';
     try {
       await progress.stage('阶段 1/' + totalStages + '：核验并保存恢复记录', 5);
-      Runtime.writeJSON(path + '.before.json', { plan, prepared });
+      if (!baseline) Runtime.writeJSON(path + '.before.json', { plan, prepared });
       persist();
 
-      const createdClassificationIds = [];
-      const createdLeafIds = [];
-      const reusedSlots = [];
-      const slotMap = Object.create(null);
+      const createdClassificationIds = record.createdClassificationIds;
+      const createdLeafIds = record.createdIds;
+      const reusedSlots = record.reusedSlots;
+      const slotMap = record.slotMap;
+      function rememberClassification(id) { createdClassificationIds.push(id); persist(); }
       const roleContainerIds = Object.create(null);
       const classificationIds = Object.create(null);
       let ran = false, finished = false, failure = null;
@@ -1923,6 +1953,7 @@ var KnowledgeBaseResearchAtoms = (function () {
           context(owner, prepared.context);
           need(prepared.epoch === epoch(owner), 'research-atoms-scene-changed');
           record.nativeAttempted = true;
+          persist();
 
           const anchorById = new Map((prepared.anchors || [prepared.anchor]).map(a => [a.id, a]));
           for (const hs of (prepared.headerSpecs || [])) {
@@ -1971,10 +2002,9 @@ var KnowledgeBaseResearchAtoms = (function () {
                 aInfo.rawCardType || aInfo.cardType,
                 rc.containerTitle,
                 rc.role,
-                { isOfficialProjectRoot: !!rc.isProjectOfficial }
+                { isOfficialProjectRoot: !!rc.isProjectOfficial, onAllocated: rememberClassification }
               );
               roleContainerIds[rcKey] = clsId;
-              createdClassificationIds.push(clsId);
             }
           }
 
@@ -2014,16 +2044,17 @@ var KnowledgeBaseResearchAtoms = (function () {
                     parentWrapped,
                     '定义',
                     node.classificationTitle,
-                    node.role
+                    node.role,
+                    { onAllocated: rememberClassification }
                   )
                 : createEmptyShell(
                     prepared.context.studySetId,
                     parentWrapped,
                     '归类',
-                    node.classificationTitle
+                    node.classificationTitle,
+                    rememberClassification
                   );
               classificationIds[node.key] = createdClsId;
-              createdClassificationIds.push(createdClsId);
             }
           }
 
@@ -2040,9 +2071,11 @@ var KnowledgeBaseResearchAtoms = (function () {
               slotMap[item.slotId] = existingId;
               reusedSlots.push(item.slotId);
             } else {
-              const newId = createEmptyShell(prepared.context.studySetId, parentWrapped, item.role, item.renderedTitle);
-              slotMap[item.slotId] = newId;
-              createdLeafIds.push(newId);
+              createEmptyShell(prepared.context.studySetId, parentWrapped, item.role, item.renderedTitle, id => {
+                createdLeafIds.push(id);
+                slotMap[item.slotId] = id;
+                persist();
+              });
             }
           });
 
@@ -2303,7 +2336,8 @@ var KnowledgeBaseResearchAtoms = (function () {
       let inProof = false;
       for (const c of comments) {
         const rawText = normalizeSpaces(c && (c.text || c.markdown || ''));
-        if (allHeaders.has(rawText)) {
+        const cType = typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(c) : String((c && c.type) || '');
+        if ((cType === 'HtmlNote' || cType === 'htmlComment') && allHeaders.has(rawText)) {
           inProof = proofHeaders.has(rawText);
           continue;
         }
@@ -2325,7 +2359,7 @@ var KnowledgeBaseResearchAtoms = (function () {
         const c = comments[idx];
         const rawText = normalizeSpaces(c && (c.text || c.markdown || c.q_htext || ''));
         const cType = T && typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(c) : String((c && c.type) || '');
-        if ((cType === 'HtmlNote' || cType === 'htmlComment' || allHeaders.has(rawText)) && allHeaders.has(rawText)) {
+        if ((cType === 'HtmlNote' || cType === 'htmlComment') && allHeaders.has(rawText)) {
           inProof = proofHeaders.has(rawText);
           continue;
         }
@@ -2379,7 +2413,7 @@ var KnowledgeBaseResearchAtoms = (function () {
         const c = comments[idx];
         const rawText = normalizeSpaces(c && (c.text || c.markdown || c.q_htext || ''));
         const cType = T && typeof T.getSafeCommentType === 'function' ? T.getSafeCommentType(c) : String((c && c.type) || '');
-        if ((cType === 'HtmlNote' || cType === 'htmlComment' || allHeaders.has(rawText)) && allHeaders.has(rawText)) {
+        if ((cType === 'HtmlNote' || cType === 'htmlComment') && allHeaders.has(rawText)) {
           break;
         }
         const hasMedia = Boolean(c && (c.paint || c.drawing || c.q_hpic || c.image))

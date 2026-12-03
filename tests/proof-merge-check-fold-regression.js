@@ -107,7 +107,7 @@ function harness(options = {}) {
     get MNComments() {
       return this.comments.map((raw, index) => ({
         type: raw.type === 'TextNote' ? (raw.markdown ? 'markdownComment' : 'textComment')
-          : raw.type === 'PaintNote' ? 'drawingComment' : raw.q_htext || raw.q_hpic ? 'mergedTextComment' : 'linkComment',
+          : raw.type === 'HtmlNote' ? 'HtmlComment' : raw.type === 'PaintNote' ? 'drawingComment' : raw.q_htext || raw.q_hpic ? 'mergedTextComment' : 'linkComment',
         text: raw.text || raw.q_htext || '', markdown: raw.markdown === true, index,
         get note() { return Note.new(raw.noteid); },
         rawComment: raw,
@@ -162,7 +162,9 @@ function harness(options = {}) {
     merge(sourceNote) {
       wrapperCalls.push({ name: 'merge', receiver: this });
       const additions = [];
-      if (sourceNote.excerptText.trim() || sourceNote.excerptPic || options.alwaysMergedShell) {
+      if (sourceNote.documentContainer && !sourceNote.excerptText.trim() && !sourceNote.excerptPic) {
+        additions.push({type:'LinkNote',noteid:sourceNote.noteId,markdown:false,textFirst:false});
+      } else if (sourceNote.excerptText.trim() || sourceNote.excerptPic || options.alwaysMergedShell) {
         additions.push(comment(`excerpt:${sourceNote.noteId}`, '', {
           type: 'LinkNote', noteid: sourceNote.noteId, q_htext: sourceNote.excerptText,
           q_hpic: sourceNote.excerptPic,
@@ -215,6 +217,10 @@ function harness(options = {}) {
       undoGrouping: block => block(), showHUD() {}, log() {}, error() {}, warn() {},
     },
   });
+  if (options.proofRecord) {
+    context.KnowledgeBasePlanDigest = require('../KnowledgeBasePlanDigest.js');
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'KnowledgeBaseProofMergeRecord.js'), 'utf8'), context);
+  }
   context.global = context;
   context.globalThis = context;
   const identityStart = source.indexOf('  static isIntermediateKnowledge(note,');
@@ -230,7 +236,7 @@ function harness(options = {}) {
   vm.runInContext(`${source.slice(start, end)}\nthis.HtmlMarkdownUtils = HtmlMarkdownUtils;`, context, { filename: 'proof-merge-production.js' });
   assert.equal(typeof context.HtmlMarkdownUtils.runProofMergeWithCheckFolding, 'function');
   return {
-    Note, api: context.HtmlMarkdownUtils, nativeCalls, wrapperCalls, fresh,
+    Note, template: context.KnowledgeBaseTemplate, api: context.HtmlMarkdownUtils, record: context.KnowledgeBaseProofMergeRecord, nativeCalls, wrapperCalls, fresh,
     pendingCompletionIds: context.KnowledgeBaseTemplate.pendingIntermediateCompletionIds,
     captureMethods(notes) {
       return notes.flatMap(note => methodNames.map(name => ({ note, name, value: note[name], descriptor: Object.getOwnPropertyDescriptor(note, name) })));
@@ -245,6 +251,10 @@ function harness(options = {}) {
   };
 }
 
+module.exports = { harness, comment, drawing, link, check };
+if (require.main === module) runChecks();
+
+function runChecks() {
 let passed = 0;
 function test(name, run) {
   run(); passed++; console.log(`ok ${passed} - ${name}`);
@@ -823,3 +833,4 @@ test('progressive level styles extend past level5 for deep asymmetric proof tree
 });
 
 console.log(`proof merge Check folding regression: ${passed} scenarios passed`);
+}

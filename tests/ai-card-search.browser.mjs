@@ -12,7 +12,7 @@ const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/ai-card-
 await fs.mkdir(output, { recursive: true });
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
-  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js|resources\/search\/math-term-corpus\.runtime\.js)$/.test(pathname)) {
+  if (!/^\/(search\.html|KnowledgeBase(?:Organization|SynonymPhrase)\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js|resources\/search\/math-term-corpus\.runtime\.js)$/.test(pathname)) {
     response.writeHead(404).end();
     return;
   }

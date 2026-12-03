@@ -39,7 +39,7 @@ function createHarness() {
         ? roleEntry.fields.map(text => ({ type: 'HtmlNote', text }))
         : [],
       appendTextComment(text) { this.comments.push({ type: 'TextNote', text }); },
-      appendMarkdownComment(text) { this.comments.push({ type: 'markdownComment', text, markdown: true }); },
+      appendMarkdownComment(text, at = this.comments.length) { this.comments.splice(at, 0, { type: 'markdownComment', text, markdown: true }); },
       removeCommentByIndex(idx) { this.comments.splice(idx, 1); },
       removeCommentsByIndexArr(indices) {
         for (const idx of [...indices].sort((a, b) => b - a)) this.comments.splice(idx, 1);
@@ -240,6 +240,7 @@ function createHarness() {
     },
     Database: {
       sharedInstance: () => ({
+        deleteBookNote(id) { nodes.get(id).removeFromParent(); nodes.delete(id); },
         getNotebookById: topicId => ({ topicId, mainDocMd5: 'test-main-document' })
       })
     },
@@ -290,10 +291,60 @@ function createHarness() {
   });
   vm.runInContext(prepSource, ctx);
   vm.runInContext(atomsSource, ctx);
-  return { ctx, owner, nodes, calls, appBacklinks, indexedJobs, makeNode };
+  return { ctx, owner, nodes, calls, files, appBacklinks, indexedJobs, makeNode };
 }
 
 (async () => {
+  // A linked title can carry an entire proof leaf. Slots resolve before writing or comparing a live title.
+  {
+    for (const mode of ['full', 'outline']) {
+      const h = createHarness(), prep = h.ctx.KnowledgeBaseChapterPrep, target = h.nodes.get('PROP_OUTLINE');
+      const slot = '$slot:cited';
+      const plan = {schema:'mnkb.chapter-prep.v1',requestId:'linked-title-'+mode,indexSources:['main'],
+        scopedCleanups:[],newClassifications:[],newLeafShells:[{slotId:slot,role:'命题',parentId:'CLS_ROOT',
+          title:'【命题 >> 紧空间】紧集的连续像是紧集'}],proofTrees:[{targetRef:target.noteId,mode,
+          steps:[{title:'[因此](marginnote4app://note/'+slot+') 得 [紧性](marginnote4app://note/BASE_COMPACT)'}]}]};
+      const step=plan.proofTrees[0].steps[0], valid=step.title;
+      for (const [bad, expected] of [
+        ['[自引](marginnote4app://note/PROP_OUTLINE)', /self-proof-link/],
+        ['[命题](marginnote4app://note/$slot:unknown)', /proof-link-slot-missing/],
+        ['[未闭合(marginnote4app://note/BASE_COMPACT)', /invalid-proof-title-link/],
+        ['[锚文](marginnote4app://note/bad/target)', /invalid-proof-title-link/],
+        ['[](marginnote4app://note/BASE_COMPACT)', /invalid-proof-title-link/],
+        ['marginnote4app://note/BASE_COMPACT', /invalid-proof-title-link/]]) {
+        step.title=bad;
+        assert.throws(()=>prep.validate(plan),expected);
+      }
+      step.title='[故](marginnote4app://note/UNKNOWN_TITLE_REFERENCE)';
+      assert.throws(()=>prep.preview(h.owner,plan), /not-found|unavailable|missing/);
+      assert(!h.calls.some(c=>c[0]==='create'));
+      step.title=valid;
+      prep.validate(plan);
+      const preview=prep.preview(h.owner,plan), result=await prep.apply(h.owner,plan,preview);
+      const live=h.nodes.get(result.createdProofNodeIds[0]);
+      assert.equal(live.noteTitle,valid.replace(slot,result.slotMap[slot]));
+      assert.equal(live.comments.length,0);
+      assert.equal(prep.preview(h.owner,plan).replayed,true);
+      const repeat = {...plan, requestId: plan.requestId + '-again'};
+      const repeated = await prep.apply(h.owner, repeat, prep.preview(h.owner, repeat));
+      assert.deepEqual(Array.from(repeated.createdProofNodeIds || []), []);
+      assert(target.childNotes.some(child => child.noteId === live.noteId));
+      live.noteTitle=live.noteTitle.replace('因此','人工核改');
+      assert.throws(()=>prep.preview(h.owner,plan),/proof-outcome-changed/);
+      if (mode === 'full') {
+        live.noteTitle = valid.replace(slot,result.slotMap[slot]);
+        const digest = crypto.createHash('sha256').update(live.noteTitle + '\n---\n').digest('hex');
+        const revisedTitle = valid.replace('因此', '从而');
+        const revised = {...plan, requestId:'linked-title-revised', proofTrees:[{...plan.proofTrees[0],
+          replaceExistingPinkSteps:true, pinkSyncMode:'in-place', legacyStepFingerprints:[digest],
+          steps:[{title:revisedTitle}]}]};
+        const updated = await prep.apply(h.owner, revised, prep.preview(h.owner,revised));
+        assert.deepEqual(Array.from(updated.updatedProofNodeIds), [live.noteId]);
+        assert.equal(live.noteTitle,revisedTitle.replace(slot,result.slotMap[slot]));
+        assert.equal(prep.preview(h.owner,revised).replayed,true);
+      }
+    }
+  }
   // 1. Subtree export includes structured proofComments[]
   {
     const h = createHarness();
@@ -305,6 +356,83 @@ function createHarness() {
     assert.equal(fragCard.proofComments[1].linkNoteId, 'BASE_COMPACT');
     const mediaCard = exported.cards.find(c => c.id === 'PROP_LEGACY_MEDIA');
     assert.equal(mediaCard.proofComments[1].kind, 'drawing');
+  }
+
+  {
+    const h = createHarness(), Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const target = h.nodes.get('PROP_OUTLINE');
+    const plan = { schema:'mnkb.chapter-prep.v1', requestId:'receipt-integrity',indexSources:['main'],scopedCleanups:[],
+      newClassifications:[],newLeafShells:[], proofTrees:[{targetRef:target.noteId,steps:[
+        {title:'甲',paragraphs:['甲的正文']},{title:'乙',paragraphs:['乙的正文']}]}] };
+    const receipt = await Prep.apply(h.owner,plan,Prep.preview(h.owner,plan));
+    assert.equal(Prep.preview(h.owner,plan).replayed,true);
+    const [first,second] = receipt.createdProofNodeIds.map(id => h.nodes.get(id));
+    target.addChild(first);
+    assert.throws(()=>Prep.preview(h.owner,plan),/proof-outcome-changed/);
+    target.addChild(second);
+    second.comments[0].text='手改正文';
+    assert.throws(()=>Prep.preview(h.owner,plan),/proof-outcome-changed/);
+    second.comments[0].text='乙的正文';
+    h.ctx.Database.sharedInstance().deleteBookNote(second.noteId);
+    assert.throws(()=>Prep.preview(h.owner,plan),/proof-outcome-changed/);
+    assert.deepEqual(target.childNotes.map(n=>n.noteId),[first.noteId]);
+  }
+  for (const mode of ['throw','silent']) {
+    const h = createHarness(), Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const target = h.nodes.get('PROP_OUTLINE'), left=h.makeNode('FIRST','旧甲',3,false), right=h.makeNode('SECOND','旧乙',3,false);
+    target.addChild(left);target.addChild(right);
+    const db = h.ctx.Database.sharedInstance();
+    h.ctx.Database.sharedInstance=()=>({...db,deleteBookNote(id){
+      if(id===left.noteId) return db.deleteBookNote(id);
+      if(mode==='throw') throw Error('fixture-delete-error');
+    }});
+    const plan={schema:'mnkb.chapter-prep.v1',requestId:'delete-error',indexSources:['main'],scopedCleanups:[],
+      newClassifications:[],newLeafShells:[],proofTrees:[{targetRef:target.noteId,replaceExistingPinkSteps:true,
+        pinkSyncMode:'replace',steps:[{title:'新步骤',paragraphs:['新证明']}]}]};
+    await assert.rejects(Prep.apply(h.owner,plan,Prep.preview(h.owner,plan)),/fixture-delete-error|delete-unconfirmed/);
+    const failed=Array.from(h.files.values()).find(record=>record.status==='failed');
+    assert.equal(failed.requiresUndo,true);
+    assert.deepEqual(failed.replacedPinkProofNodeIds,[left.noteId]);
+    assert.equal(right.parentNote,target);
+    assert.deepEqual(target.childNotes,[right]);
+  }
+
+  for (const kind of ['title','native','wrapped-native','overview','native-overview','merged']) {
+    const h=createHarness(), Prep=h.ctx.KnowledgeBaseChapterPrep, target=h.nodes.get('PROP_OUTLINE');
+    const plan={schema:'mnkb.chapter-prep.v1',requestId:'guard-'+kind,indexSources:['main'],scopedCleanups:[],
+      newClassifications:[],newLeafShells:[],proofTrees:[{targetRef:target.noteId,replaceExistingPinkSteps:true,
+        pinkSyncMode:'in-place',steps:[{title:'更新步骤',paragraphs:['新段落']}]}]};
+    const old='由 [紧性](marginnote4app://note/BASE_COMPACT) 推出。';
+    const manual=old.replace('BASE_COMPACT','BASE_HAUSDORFF');
+    if (kind==='merged') {
+      plan.proofTrees[0].allowAdditionalProof=true;
+      delete plan.proofTrees[0].pinkSyncMode;delete plan.proofTrees[0].replaceExistingPinkSteps;
+      const applied=await Prep.apply(h.owner,plan,Prep.preview(h.owner,plan));
+      applied.createdProofNodeIds.forEach(id=>h.ctx.Database.sharedInstance().deleteBookNote(id));
+      target.comments.splice(target.comments.findIndex(c=>c.text==='证明')+1,0,{type:'TextNote',text:'新段落'});
+      assert.throws(()=>Prep.preview(h.owner,plan),/proof-outcome-changed/,'merged text cannot authorize another proof copy');
+    } else if (kind==='overview' || kind==='native-overview') {
+      let cm={type:'markdownComment',text:manual,markdown:true};
+      plan.proofTrees[0].allowAdditionalProof=true;
+      plan.proofTrees[0].parentOverviewParagraph=old;
+      plan.proofTrees[0].steps.push({title:'另一项',paragraphs:['结论']});
+      if (kind==='native-overview') {
+        cm={type:'linkComment',detail:{type:'LinkNote',text:'旧摘要显示文字',noteid:'BASE_HAUSDORFF'}};
+        plan.proofTrees[0].legacyParentOverviewFingerprint=Prep.computePinkStepFingerprint('',['旧摘要显示文字']);
+      }
+      target.comments.splice(target.comments.findIndex(c=>c.text==='证明')+1,0,cm);
+      const receipt=await Prep.apply(h.owner,plan,Prep.preview(h.owner,plan));
+      assert.ok((receipt.parentOverviewSkippedIds||[]).includes(target.noteId));
+      assert.ok(target.comments.includes(cm),'untouched manual overview');
+    } else {
+      const step=h.makeNode('HUMAN_PINK',kind==='title'?manual:'旧步骤',3,false);
+      if (kind==='native') step.comments.push({type:'LinkNote',noteid:'BASE_HAUSDORFF',text:'原生引卡'});
+      if (kind==='wrapped-native') step.comments.push({type:'textComment',detail:{type:'LinkNote',noteid:'BASE_HAUSDORFF',text:'原生引卡'}});
+      target.addChild(step);
+      const receipt=await Prep.apply(h.owner,plan,Prep.preview(h.owner,plan));
+      assert.equal((receipt.updatedProofNodeIds||[]).length,0,kind);
+      assert.equal(step.noteTitle,kind==='title'?manual:'旧步骤',kind);
+    }
   }
 
   // 2. Schema validation catches forbidden proof patterns
@@ -580,6 +708,39 @@ function createHarness() {
     assert.equal(h.nodes.get('PROP_LEGACY_MEDIA').comments[3].paint, 'HANDWRITING_BYTES');
   }
 
+  // A proof upgrade can replace ordinary text fragments but must preserve audio
+  // and comments under a similarly named field when the proof field is absent.
+  for (const variant of ['audio', 'other-field', 'merge-record', 'attachment']) {
+    const h = createHarness(), Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const card = h.nodes.get('PROP_LEGACY_MEDIA');
+    card.comments[3] = { type:'audioComment', audio:'recording' };
+    if (variant === 'merge-record') card.comments[3] = {type:'markdownComment', text:'<!--mnkb-proof-tree:fixture-->'};
+    if (variant === 'attachment') card.comments[3] = {type:'mergedChildMapComment', draft:'linked-map'};
+    if (variant === 'other-field') {
+      card.comments.find(c => c.type === 'HtmlNote' && c.text === '证明').text = '证明思路';
+      card.comments[3] = { type:'TextNote', text:'手写思路的转录' };
+    }
+    const before = copy(card.comments);
+    const plan = {schema:'mnkb.chapter-prep.v1', requestId:'req-protect-'+variant, indexSources:['main'],
+      scopedCleanups:[], newClassifications:[], newLeafShells:[],
+      proofUpgrades:[{noteId:card.noteId, expectedCommentCount:2, paragraphs:['新证明']}]};
+    const result = copy(await Prep.apply(h.owner,plan,Prep.preview(h.owner,plan)));
+    assert.deepEqual(result.skippedProofUpgradeIds,[card.noteId]);
+    assert.deepEqual(copy(card.comments),before);
+  }
+
+  {
+    const h = createHarness(), Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const card = h.nodes.get('PROP_LEGACY_FRAG');
+    const plan = {schema:'mnkb.chapter-prep.v1', requestId:'req-stale-field', indexSources:['main'],
+      scopedCleanups:[], newClassifications:[], newLeafShells:[],
+      proofUpgrades:[{noteId:card.noteId, expectedCommentCount:4, paragraphs:['新证明']}]};
+    const prepared = Prep.preview(h.owner,plan);
+    card.comments[2].text = '用户刚刚修订的正文';
+    const before = copy(card.comments);
+    await assert.rejects(Prep.apply(h.owner,plan,prepared), /changed-after-preview/);
+    assert.deepEqual(copy(card.comments),before);
+  }
   // 4. Existing plain/untitled child cards under target A do NOT block proofTrees, and optional: true cleanup tolerates missing consumed subnotes
   {
     const h = createHarness();
@@ -797,6 +958,531 @@ function createHarness() {
     assert.equal(r2.status, 'complete');
     assert.deepEqual(r2.skippedProofTreeIds, ['PROP_WITH_HANDWRITING'], 'duplicate pink subtree must still skip idempotently');
     assert.equal(targetNode.childNotes.length, 1, 'no duplicate method root created');
+  }
+
+  // replaceExistingPinkSteps: true replaces multi-level pure unmerged pink proof subtrees,
+  // preserves formal counterexamples / excerpts / handwritten subtrees, snapshots in prepared.before,
+  // and stays idempotent when replayed with identical steps.
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const target = h.nodes.get('PROP_OUTLINE');
+
+    const oldPinkRoot = h.makeNode('OLD_PINK_ROOT', '旧版推导骨架', 3, false);
+    const oldPinkLeaf = h.makeNode('OLD_PINK_LEAF', '', 3, false);
+    oldPinkLeaf.comments.push({ type: 'markdownComment', text: '旧版未命名叶步' });
+    oldPinkRoot.addChild(oldPinkLeaf);
+    target.addChild(oldPinkRoot);
+
+    const formalCounterexample = h.makeNode('KEEP_CE_PINK', '反例', 3, false);
+    formalCounterexample.comments.push({ type: 'markdownComment', text: '用户自建反例必须保留' });
+    target.addChild(formalCounterexample);
+
+    const excerptPink = h.makeNode('KEEP_EXCERPT_PINK', '旧摘录卡', 3, false);
+    excerptPink.excerptText = '原书摘录正文';
+    target.addChild(excerptPink);
+    const picturePink = h.makeNode('KEEP_PICTURE_EXCERPT_PINK', '图片摘录卡', 3, false);
+    picturePink.excerptPic = {hash:'original-picture'};
+    target.addChild(picturePink);
+
+    const hwParentPink = h.makeNode('KEEP_HW_PARENT_PINK', '含手写后代的粉色父步', 3, false);
+    const hwChildPink = h.makeNode('KEEP_HW_CHILD_PINK', '', 3, false);
+    hwChildPink.comments.push({ type: 'paintComment', paint: 'HANDWRITING_BYTES' });
+    hwParentPink.addChild(hwChildPink);
+    target.addChild(hwParentPink);
+
+    const audioPink = h.makeNode('KEEP_AUDIO_PINK', '', 3, false);
+    audioPink.comments.push({ type: 'audioComment', audio: 'recording' });
+    target.addChild(audioPink);
+    const replacePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-replace-pink-steps-1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [
+        {
+          targetRef: 'PROP_OUTLINE',
+          mode: 'full',
+          replaceExistingPinkSteps: true,
+          pinkSyncMode: 'replace',
+          steps: [
+            {
+              title: '模型卡构造步',
+              children: [
+                {
+                  title: '',
+                  paragraphs: ['由 [$X$ 紧](marginnote4app://note/BASE_COMPACT) 推出同胚。']
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const badReplacePlan = copy(replacePlan);
+    badReplacePlan.proofTrees[0].replaceExistingPinkSteps = 'yes';
+    assert.throws(() => Prep.validate(badReplacePlan), /chapter-prep-invalid-replace-existing-pink-steps/);
+
+    const prep1 = Prep.preview(h.owner, replacePlan);
+    assert.ok(prep1.before.OLD_PINK_ROOT, 'old pink root must be snapshotted in prepared.before');
+    assert.ok(prep1.before.OLD_PINK_LEAF, 'old pink leaf must be snapshotted in prepared.before');
+    oldPinkLeaf.comments[0].text = '预览后修改正文';
+    await assert.rejects(Prep.apply(h.owner, replacePlan, prep1), /pink-changed-after-preview/);
+    oldPinkLeaf.comments[0].text = '旧版未命名叶步';
+    const r1 = copy(await Prep.apply(h.owner, replacePlan, prep1));
+    assert.equal(r1.status, 'complete');
+    assert.deepEqual(r1.replacedPinkProofNodeIds, ['OLD_PINK_LEAF', 'OLD_PINK_ROOT']);
+    const remainingIds = target.childNotes.map(ch => ch.noteId);
+    assert.ok(!remainingIds.includes('OLD_PINK_ROOT'));
+    assert.ok(remainingIds.includes('KEEP_AUDIO_PINK'));
+    assert.ok(remainingIds.includes('KEEP_CE_PINK'), 'counterexample must be preserved');
+    assert.ok(remainingIds.includes('KEEP_EXCERPT_PINK'), 'excerpt pink card must be preserved');
+    assert.ok(remainingIds.includes('KEEP_PICTURE_EXCERPT_PINK'), 'picture excerpt must be preserved');
+    assert.ok(remainingIds.includes('KEEP_HW_PARENT_PINK'), 'ancestor of handwritten pink child must be preserved');
+    const newRoot = target.childNotes.find(ch => ch.noteTitle === '模型卡构造步');
+    assert.ok(newRoot && newRoot.colorIndex === 3 && newRoot.childNotes.length === 1);
+
+    const replayPlan = copy(replacePlan);
+    replayPlan.requestId = 'req-replace-pink-steps-2';
+    const prep2 = Prep.preview(h.owner, replayPlan);
+    const r2 = copy(await Prep.apply(h.owner, replayPlan, prep2));
+    assert.equal(r2.status, 'complete');
+    assert.deepEqual(r2.skippedProofTreeIds, ['PROP_OUTLINE'], 'identical pink tree must skip idempotently on replay');
+    assert.deepEqual(r2.replacedPinkProofNodeIds || [], []);
+  }
+
+  // Provenance fingerprint guard + 9-layer protection + hybrid in-place / safe replace
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const target = h.nodes.get('PROP_OUTLINE');
+
+    // Mock MNUtil.isNoteInReview & deleteBookNote tracking while preserving existing Database methods
+    const deletedIds = [];
+    const inReviewIds = new Set(['PINK_IN_REVIEW']);
+    h.ctx.MNUtil.isNoteInReview = nid => inReviewIds.has(String(nid));
+    const origDb = h.ctx.Database;
+    const origShared = origDb && typeof origDb.sharedInstance === 'function'
+      ? origDb.sharedInstance.bind(origDb)
+      : null;
+    h.ctx.Database = Object.assign({}, origDb || {}, {
+      sharedInstance: () => {
+        const inst = origShared ? origShared() : {};
+        return Object.assign({}, inst, {
+          deleteBookNote(nid) { origShared().deleteBookNote(nid); deletedIds.push(String(nid)); }
+        });
+      }
+    });
+
+    // 1) Old AI pink card matching legacy fingerprint (with $slot -> UUID normalized)
+    const oldAiTitle = '构造连续同胚';
+    const oldAiPara = '由 [$X$ 紧](marginnote4app://note/BASE_COMPACT) 得出性质。';
+    const fpAiSlotNormalized = Prep.computePinkStepFingerprint(
+      oldAiTitle,
+      ['由 [$X$ 紧](marginnote4app://note/$slot:base_compact_slot) 得出性质。'],
+      { '$slot:base_compact_slot': 'BASE_COMPACT' }
+    );
+    const oldAiPink = h.makeNode('PINK_AI_MATCHED', oldAiTitle, 3, false);
+    oldAiPink.comments.push({ type: 'markdownComment', text: oldAiPara, markdown: true });
+    target.addChild(oldAiPink);
+
+    // 2) Old AI pink card edited by user (fingerprint mismatch -> MUST be protected)
+    const userEditedPink = h.makeNode('PINK_USER_EDITED', oldAiTitle, 3, false);
+    userEditedPink.comments.push({ type: 'markdownComment', text: oldAiPara.replace('BASE_COMPACT','BASE_HAUSDORFF'), markdown: true });
+    target.addChild(userEditedPink);
+
+    // 3) User manually created plain-text pink card without title (fingerprint mismatch -> MUST be protected)
+    const userManualPink = h.makeNode('PINK_USER_MANUAL', '', 3, false);
+    userManualPink.comments.push({ type: 'textComment', text: '我自己在脑图里随手记的粉卡' });
+    target.addChild(userManualPink);
+
+    // 4) Pink card enrolled in review queue (9-layer guard -> MUST be protected even if fingerprint matches!)
+    const inReviewPink = h.makeNode('PINK_IN_REVIEW', oldAiTitle, 3, false);
+    inReviewPink.comments.push({ type: 'markdownComment', text: oldAiPara, markdown: true });
+    target.addChild(inReviewPink);
+
+    // 5) Pink card with external backlinks (9-layer guard -> MUST be protected)
+    const backlinkPink = h.makeNode('PINK_BACKLINKED', oldAiTitle, 3, false);
+    backlinkPink.comments.push({ type: 'markdownComment', text: oldAiPara, markdown: true });
+    backlinkPink.hasExternalBacklinks = true;
+    target.addChild(backlinkPink);
+
+    // Validate new schema keys
+    const badModePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-bad-pink-sync-mode',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'invalid-mode',
+        steps: [{ title: '步', paragraphs: ['内容'] }]
+      }]
+    };
+    assert.throws(() => Prep.validate(badModePlan), /chapter-prep-invalid-pink-sync-mode/);
+
+    const badFpNoReplace = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-bad-fp-no-replace',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        legacyStepFingerprints: [fpAiSlotNormalized],
+        steps: [{ title: '步', paragraphs: ['内容'] }]
+      }]
+    };
+    assert.throws(() => Prep.validate(badFpNoReplace), /chapter-prep-legacy-fingerprints-requires-replace/);
+
+    // Case A: 1:1 isomorphic update (pinkSyncMode: 'auto') -> in-place update preserving PINK_AI_MATCHED noteId!
+    const inPlacePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-pink-inplace-v1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'auto',
+        legacyStepFingerprints: [fpAiSlotNormalized],
+        steps: [{
+          title: '精调后构造同胚',
+          paragraphs: ['由 [$X$ 紧](marginnote4app://note/BASE_COMPACT) 与 Hausdorff 性直接得出。']
+        }]
+      }]
+    };
+
+    const prepInPlace = Prep.preview(h.owner, inPlacePlan);
+    assert.equal(prepInPlace.stats.pinkInPlaceTreeCount, 1);
+    assert.equal(prepInPlace.stats.pinkInPlaceNodeCount, 1);
+    assert.equal(prepInPlace.stats.pinkVerifiedReplaceTreeCount, 0);
+    assert.equal(prepInPlace.stats.pinkProtectedSkippedCount, 4);
+    const descInPlace = Prep.describe(prepInPlace);
+    assert.ok(descInPlace.includes('原地更新 1 棵（1 张卡，保留 ID）'));
+    assert.ok(descInPlace.includes('自动保护跳过 4 张'));
+
+    const resInPlace = copy(await Prep.apply(h.owner, inPlacePlan, prepInPlace));
+    assert.equal(resInPlace.status, 'complete');
+    assert.deepEqual(resInPlace.updatedProofNodeIds, ['PINK_AI_MATCHED']);
+    assert.deepEqual(resInPlace.replacedPinkProofNodeIds || [], []);
+    assert.equal(deletedIds.length, 0, 'in-place update must perform zero deletions');
+    assert.deepEqual(resInPlace.protectedPinkProofNodeIds.sort(), ['PINK_USER_EDITED', 'PINK_USER_MANUAL']);
+    assert.equal(userEditedPink.comments[0].text,oldAiPara.replace('BASE_COMPACT','BASE_HAUSDORFF'));
+    assert.notEqual(Prep.computePinkStepFingerprint(oldAiTitle,[oldAiPara]), Prep.computePinkStepFingerprint(oldAiTitle,[userEditedPink.comments[0].text]));
+    assert.equal(oldAiPink.noteTitle, '精调后构造同胚');
+    assert.equal(oldAiPink.comments.length, 1);
+    assert.ok(oldAiPink.comments[0].text.includes('Hausdorff 性直接得出'));
+    assert.equal(target.childNotes.length, 5, 'all 4 protected pink cards must stay untouched');
+    const noHistory = copy(inPlacePlan);
+    noHistory.requestId = 'inplace-no-link-history';
+    delete noHistory.proofTrees[0].legacyStepFingerprints;
+    noHistory.proofTrees[0].pinkSyncMode = 'in-place';
+    noHistory.proofTrees[0].steps[0].paragraphs = ['另一种待更新的证明。'];
+    const unseen = copy(await Prep.apply(h.owner,noHistory,Prep.preview(h.owner,noHistory)));
+    assert.ok(unseen.protectedPinkProofNodeIds.includes(userEditedPink.noteId));
+    assert.equal(userEditedPink.comments[0].text,oldAiPara.replace('BASE_COMPACT','BASE_HAUSDORFF'));
+
+    // Case B: pinkSyncMode: 'in-place' when structure is NOT isomorphic -> safe skip, zero deletions
+    const fpRefined = Prep.computePinkStepFingerprint(
+      '精调后构造同胚',
+      ['由 [$X$ 紧](marginnote4app://note/BASE_COMPACT) 与 Hausdorff 性直接得出。']
+    );
+    const nonIsoInPlacePlan = copy(inPlacePlan);
+    nonIsoInPlacePlan.requestId = 'req-pink-inplace-skip-noniso';
+    nonIsoInPlacePlan.proofTrees[0].pinkSyncMode = 'in-place';
+    nonIsoInPlacePlan.proofTrees[0].legacyStepFingerprints = [fpRefined];
+    nonIsoInPlacePlan.proofTrees[0].steps = [
+      { title: '拆成两步之一', paragraphs: ['第一步内容。'] },
+      { title: '拆成两步之二', paragraphs: ['第二步内容。'] }
+    ];
+    const prepSkip = Prep.preview(h.owner, nonIsoInPlacePlan);
+    assert.equal(prepSkip.stats.pinkInPlaceTreeCount, 0);
+    const resSkip = copy(await Prep.apply(h.owner, nonIsoInPlacePlan, prepSkip));
+    assert.deepEqual(resSkip.skippedProofTreeIds, ['PROP_OUTLINE']);
+    assert.equal(deletedIds.length, 0, 'in-place mode must never delete on shape mismatch');
+
+    // Case C: structure restructure (pinkSyncMode: 'auto', 1 -> 2 steps) -> delete ONLY fingerprint-verified PINK_AI_MATCHED
+    const restructurePlan = copy(nonIsoInPlacePlan);
+    restructurePlan.requestId = 'req-pink-restructure-auto';
+    restructurePlan.proofTrees[0].pinkSyncMode = 'auto';
+    const prepRestructure = Prep.preview(h.owner, restructurePlan);
+    assert.equal(prepRestructure.stats.pinkVerifiedReplaceTreeCount, 1);
+    assert.equal(prepRestructure.stats.pinkVerifiedReplaceDeleteCount, 1);
+    assert.equal(prepRestructure.stats.pinkProtectedSkippedCount, 4);
+    const resRestructure = copy(await Prep.apply(h.owner, restructurePlan, prepRestructure));
+    assert.deepEqual(resRestructure.replacedPinkProofNodeIds, ['PINK_AI_MATCHED']);
+    assert.deepEqual(deletedIds, ['PINK_AI_MATCHED']);
+    const afterIds = target.childNotes.map(c => c.noteId);
+    assert.ok(!afterIds.includes('PINK_AI_MATCHED'));
+    assert.ok(afterIds.includes('PINK_USER_EDITED'));
+    assert.ok(afterIds.includes('PINK_USER_MANUAL'));
+    assert.ok(afterIds.includes('PINK_IN_REVIEW'));
+    assert.ok(afterIds.includes('PINK_BACKLINKED'));
+    assert.ok(target.childNotes.some(c => c.noteTitle === '拆成两步之一'));
+    assert.ok(target.childNotes.some(c => c.noteTitle === '拆成两步之二'));
+  }
+
+  // parentOverviewParagraph + legacyParentOverviewFingerprint:
+  // write initial overview to empty parent proof field, update in-place on v2 without blocking pink steps,
+  // idempotently skip identical replay, and strictly protect user-edited or handwritten parent proofs.
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const T = h.ctx.KnowledgeBaseTemplate;
+    // Provide removeCommentsByIndexArr/moveCommentsArrToField on harness template/node
+    T.moveCommentsArrToField = function(note, indices, fieldName) {
+      const fObj = T.findFieldObjectByNormalizedName(note, fieldName);
+      assert.ok(fObj, 'target field must exist: ' + fieldName);
+      const moved = [];
+      for (const idx of [...indices].sort((a, b) => b - a)) {
+        moved.unshift(note.comments.splice(idx, 1)[0]);
+      }
+      const nextHeader = note.comments.findIndex((c, i) => i > fObj.index && c && c.type === 'HtmlNote');
+      const insertAt = nextHeader === -1 ? note.comments.length : nextHeader;
+      note.comments.splice(insertAt, 0, ...moved);
+    };
+
+    const target = h.nodes.get('PROP_OUTLINE');
+    const step1 = h.makeNode('OV_PINK_1', '值域为满射', 3, false);
+    step1.comments.push({ type: 'markdownComment', text: '旧满射正文', markdown: true });
+    const step2 = h.makeNode('OV_PINK_2', '映射为单射', 3, false);
+    step2.comments.push({ type: 'markdownComment', text: '旧单射正文', markdown: true });
+    target.addChild(step1);
+    target.addChild(step2);
+
+    const fp1 = Prep.computePinkStepFingerprint('值域为满射', ['旧满射正文']);
+    const fp2 = Prep.computePinkStepFingerprint('映射为单射', ['旧单射正文']);
+
+    // Validate negative guard: single-leaf tree cannot carry parentOverviewParagraph
+    const badSingleLeafOv = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-bad-single-leaf-ov',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        parentOverviewParagraph: '单步总纲非法',
+        steps: [{ title: '', paragraphs: ['单步正文'] }]
+      }]
+    };
+    assert.throws(() => Prep.validate(badSingleLeafOv), /chapter-prep-parent-overview-requires-multistep/);
+
+    const ov1Text = '> <b>已知</b>\n> - 设 $X$ 紧 Hausdorff。\n>\n> <b>目标</b>　证明 $\\tau$ 为同胚。\n>\n> <b>思路</b>　依次证明以下 2 点：\n> 1. 满射；\n> 2. 单射。\n\n假设上面的 1–2 成立：由 [$X$ 紧](marginnote4app://note/BASE_COMPACT) 得同胚。';
+    const planV1 = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-parent-overview-v1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'in-place',
+        legacyStepFingerprints: [fp1, fp2],
+        parentOverviewParagraph: ov1Text,
+        steps: [
+          { title: '值域为满射', paragraphs: ['精调满射正文。'] },
+          { title: '映射为单射', paragraphs: ['精调单射正文。'] }
+        ]
+      }]
+    };
+
+    const prep1 = Prep.preview(h.owner, planV1);
+    assert.equal(prep1.stats.parentOverviewWriteCount, 1);
+    assert.equal(prep1.stats.pinkInPlaceTreeCount, 1);
+    assert.ok(Prep.describe(prep1).includes('母命题证明总纲：新写 1 张、血统原地更新 0 张'));
+    const res1 = copy(await Prep.apply(h.owner, planV1, prep1));
+    assert.deepEqual(res1.parentOverviewWrittenIds, ['PROP_OUTLINE']);
+    assert.deepEqual(res1.updatedProofNodeIds, ['OV_PINK_1', 'OV_PINK_2']);
+    assert.equal(step1.comments[0].text, '精调满射正文。');
+    // Parent proof field should now contain 1 comment
+    const fAfter1 = T.findFieldObjectByNormalizedName(target, '证明');
+    assert.equal(fAfter1.excludingFieldBlockIndexArr.length, 1);
+    assert.ok(target.comments[fAfter1.excludingFieldBlockIndexArr[0]].text.includes('假设上面的 1–2 成立：'));
+
+    // Replay identical v1 -> 100% idempotent skip
+    const replayV1 = copy(planV1);
+    replayV1.requestId = 'req-parent-overview-v1-replay';
+    const resReplay = copy(await Prep.apply(h.owner, replayV1, Prep.preview(h.owner, replayV1)));
+    assert.deepEqual(resReplay.skippedProofTreeIds, ['PROP_OUTLINE']);
+    assert.deepEqual(resReplay.parentOverviewWrittenIds || [], []);
+    assert.deepEqual(resReplay.parentOverviewUpdatedIds || [], []);
+
+    // Round 2: refine parent overview AND pink leaves simultaneously using fingerprints -> MUST NOT block by skipByNonEmpty!
+    const ov2Text = '> <b>已知</b>\n> - 设 $X$ 紧 Hausdorff，$C(X)$ 为连续函数代数。\n>\n> <b>目标</b>　证明 $\\tau$ 为同胚。\n>\n> <b>思路</b>　依次证明以下 2 点：\n> 1. 满射；\n> 2. 单射。\n\n假设上面的 1–2 成立：由 [同胚判定](marginnote4app://note/BASE_HOMEO) 得 $\\tau$ 为同胚。';
+    const planV2 = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-parent-overview-v2',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'in-place',
+        legacyStepFingerprints: [
+          Prep.computePinkStepFingerprint('值域为满射', ['精调满射正文。']),
+          Prep.computePinkStepFingerprint('映射为单射', ['精调单射正文。'])
+        ],
+        parentOverviewParagraph: ov2Text,
+        legacyParentOverviewFingerprint: Prep.computePinkStepFingerprint('', [ov1Text]),
+        steps: [
+          { title: '值域为满射', paragraphs: ['第二轮精调满射正文。'] },
+          { title: '映射为单射', paragraphs: ['第二轮精调单射正文。'] }
+        ]
+      }]
+    };
+    const prep2 = Prep.preview(h.owner, planV2);
+    assert.equal(prep2.stats.parentOverviewUpdateCount, 1);
+    assert.equal(prep2.stats.pinkInPlaceTreeCount, 1);
+    assert.ok(Prep.describe(prep2).includes('血统原地更新 1 张'));
+    const res2 = copy(await Prep.apply(h.owner, planV2, prep2));
+    assert.deepEqual(res2.parentOverviewUpdatedIds, ['PROP_OUTLINE']);
+    assert.deepEqual(res2.updatedProofNodeIds, ['OV_PINK_1', 'OV_PINK_2']);
+    assert.equal(step2.comments[0].text, '第二轮精调单射正文。');
+    const fAfter2 = T.findFieldObjectByNormalizedName(target, '证明');
+    assert.equal(fAfter2.excludingFieldBlockIndexArr.length, 1);
+    assert.ok(target.comments[fAfter2.excludingFieldBlockIndexArr[0]].text.includes('第二轮') === false && target.comments[fAfter2.excludingFieldBlockIndexArr[0]].text.includes('BASE_HOMEO'));
+
+    // Round 3: simulate user manually editing parent proof -> fingerprint mismatch MUST strictly protect parent & skip!
+    target.comments[fAfter2.excludingFieldBlockIndexArr[0]].text = '用户手工补充了自己的完整证明笔记';
+    const planV3 = copy(planV2);
+    planV3.requestId = 'req-parent-overview-v3-protected';
+    planV3.proofTrees[0].legacyParentOverviewFingerprint = Prep.computePinkStepFingerprint('', [ov2Text]);
+    planV3.proofTrees[0].parentOverviewParagraph = ov1Text;
+    const prep3 = Prep.preview(h.owner, planV3);
+    assert.equal(prep3.stats.parentOverviewSkippedCount, 1);
+    const res3 = copy(await Prep.apply(h.owner, planV3, prep3));
+    assert.deepEqual(res3.parentOverviewSkippedIds, ['PROP_OUTLINE']);
+    assert.deepEqual(res3.skippedProofTreeIds, ['PROP_OUTLINE']);
+    assert.ok(target.comments[fAfter2.excludingFieldBlockIndexArr[0]].text.includes('用户手工补充了自己的完整证明笔记'));
+  }
+
+  // Coexisting protected manual pink card MUST NOT break idempotent replay under in-place OR partial-unchanged replace
+  {
+    const h = createHarness();
+    const Prep = h.ctx.KnowledgeBaseChapterPrep;
+    const deletedIds = [];
+    const origDb = h.ctx.Database;
+    const origShared = origDb.sharedInstance.bind(origDb);
+    h.ctx.Database = Object.assign({}, origDb, {
+      sharedInstance: () => Object.assign({}, origShared(), {
+        deleteBookNote(nid) { origShared().deleteBookNote(nid); deletedIds.push(String(nid)); }
+      })
+    });
+
+    const target = h.nodes.get('PROP_OUTLINE');
+    const protManual = h.makeNode('PROT_MANUAL', '手工保留卡', 3, false);
+    protManual.comments.push({ type: 'markdownComment', text: '用户手工补充，不在旧指纹内', markdown: true });
+    const ai0 = h.makeNode('AI_STEP_0', '线性性步骤', 3, false);
+    ai0.comments.push({ type: 'markdownComment', text: '旧线性性正文，本轮保持不变。', markdown: true });
+    const ai1 = h.makeNode('AI_STEP_1', '乘积同态步骤', 3, false);
+    ai1.comments.push({ type: 'markdownComment', text: '旧压缩版乘积证明。', markdown: true });
+    target.addChild(protManual);
+    target.addChild(ai0);
+    target.addChild(ai1);
+
+    const fp0 = Prep.computePinkStepFingerprint('线性性步骤', ['旧线性性正文，本轮保持不变。']);
+    const fp1 = Prep.computePinkStepFingerprint('乘积同态步骤', ['旧压缩版乘积证明。']);
+
+    // 1) in-place update + idempotent replay despite coexisting PROT_MANUAL
+    const inPlacePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-coexist-inplace-1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'in-place',
+        legacyStepFingerprints: [fp0, fp1],
+        steps: [
+          { title: '线性性步骤', paragraphs: ['旧线性性正文，本轮保持不变。'] },
+          { title: '乘积同态步骤', paragraphs: ['微调后单卡乘积证明。'] }
+        ]
+      }]
+    };
+    const resIn1 = copy(await Prep.apply(h.owner, inPlacePlan, Prep.preview(h.owner, inPlacePlan)));
+    assert.deepEqual(resIn1.updatedProofNodeIds, ['AI_STEP_0', 'AI_STEP_1']);
+    assert.equal(deletedIds.length, 0);
+    assert.equal(protManual.parentNote.noteId, 'PROP_OUTLINE');
+
+    const inPlaceReplay = copy(inPlacePlan);
+    inPlaceReplay.requestId = 'req-coexist-inplace-replay';
+    const prepInReplay = Prep.preview(h.owner, inPlaceReplay);
+    assert.equal(prepInReplay.stats.pinkInPlaceTreeCount, 0);
+    const resInReplay = copy(await Prep.apply(h.owner, inPlaceReplay, prepInReplay));
+    assert.deepEqual(resInReplay.skippedProofTreeIds, ['PROP_OUTLINE']);
+    assert.deepEqual(resInReplay.updatedProofNodeIds || [], []);
+
+    // 2) auto partial-unchanged structural replace (steps[0] unchanged, steps[1] split into grouping + 2 children)
+    // followed by replay MUST skip idempotently without duplicating children or deleting steps[0]!
+    const fp1Updated = Prep.computePinkStepFingerprint('乘积同态步骤', ['微调后单卡乘积证明。']);
+    const replacePlan = {
+      schema: 'mnkb.chapter-prep.v1',
+      requestId: 'req-coexist-replace-1',
+      indexSources: ['main'],
+      scopedCleanups: [],
+      newClassifications: [],
+      newLeafShells: [],
+      proofTrees: [{
+        targetRef: 'PROP_OUTLINE',
+        mode: 'full',
+        replaceExistingPinkSteps: true,
+        pinkSyncMode: 'auto',
+        legacyStepFingerprints: [fp0, fp1Updated],
+        steps: [
+          { title: '线性性步骤', paragraphs: ['旧线性性正文，本轮保持不变。'] },
+          {
+            title: '乘积同态步骤',
+            paragraphs: ['分组总纲说明。'],
+            children: [
+              { title: '构造嵌套围道并拆项', paragraphs: ['第一子步推导。'] },
+              { title: '计算内层积分', paragraphs: ['第二子步推导。'] }
+            ]
+          }
+        ]
+      }]
+    };
+    const prepRep1 = Prep.preview(h.owner, replacePlan);
+    assert.equal(prepRep1.stats.pinkVerifiedReplaceTreeCount, 1);
+    assert.equal(prepRep1.stats.pinkVerifiedReplaceDeleteCount, 2);
+    const resRep1 = copy(await Prep.apply(h.owner, replacePlan, prepRep1));
+    assert.deepEqual(resRep1.replacedPinkProofNodeIds, ['AI_STEP_0', 'AI_STEP_1']);
+    assert.equal(resRep1.createdProofNodeIds.length, 4);
+    assert.deepEqual(deletedIds, ['AI_STEP_0', 'AI_STEP_1']);
+    assert.ok(target.childNotes.some(c => c.noteId === 'PROT_MANUAL'));
+
+    const replaceReplay = copy(replacePlan);
+    replaceReplay.requestId = 'req-coexist-replace-replay';
+    const prepRepReplay = Prep.preview(h.owner, replaceReplay);
+    assert.equal(prepRepReplay.stats.pinkVerifiedReplaceTreeCount, 0);
+    assert.equal(prepRepReplay.stats.pinkInPlaceTreeCount, 0);
+    const resRepReplay = copy(await Prep.apply(h.owner, replaceReplay, prepRepReplay));
+    assert.deepEqual(resRepReplay.skippedProofTreeIds, ['PROP_OUTLINE']);
+    assert.deepEqual(resRepReplay.createdProofNodeIds || [], []);
+    assert.equal(deletedIds.length, 2, 'replay must perform zero extra deletions or duplications');
+    assert.equal(target.childNotes.length, 3, 'PROT_MANUAL + steps[0] + steps[1] grouping');
   }
 
   console.log('chapter-prep-proof-trees-regression ok');

@@ -379,6 +379,7 @@ function evaluateCardWithNormalizedType(card, tokensLower, normalizedType, optio
   }
 
   let score = 0;
+  let matchedGroups = 0;
   const matchedTokens = new Set();
   const searchRecord = getCachedSearchRecord(card, normalizedType);
   const fields = searchRecord.fields;
@@ -394,10 +395,13 @@ function evaluateCardWithNormalizedType(card, tokensLower, normalizedType, optio
       { ignoreWhitespace: phraseTokenGroupIndexes.has(index) },
     );
     score += scoreDelta;
-    if (hit && token) matchedTokens.add(token);
+    if (hit && token) {
+      matchedGroups++;
+      matchedTokens.add(token);
+    }
   });
 
-  const { coverageRatio, coverageBonus } = calculateCoverageBonus(matchedTokens.size, tokenGroupsLower.length);
+  const { coverageRatio, coverageBonus } = calculateCoverageBonus(matchedGroups, tokenGroupsLower.length);
   score += coverageBonus;
   if (normalizedType === '定义') {
     score += calculateDefinitionPhraseBonus(fields, options);
@@ -405,7 +409,7 @@ function evaluateCardWithNormalizedType(card, tokensLower, normalizedType, optio
 
   return {
     score,
-    matchCount: matchedTokens.size,
+    matchCount: matchedGroups,
     matchedTokens,
     coverageRatio,
   };

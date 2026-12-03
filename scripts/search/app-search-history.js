@@ -4,6 +4,30 @@ var SEARCH_HISTORY_STORAGE_KEY = 'mnkb_search_history';
 var SEARCH_HISTORY_MAX_PER_TYPE = 3;
 var restoringSearchHistoryFocus = false;
 
+function readHistoryEntries(list) {
+  const result = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item.query !== 'string' || !item.query.trim()) continue;
+    const entry = { query: item.query.trim() };
+    if (Number.isFinite(item.timestamp) && Number.isFinite(new Date(item.timestamp).getTime())) entry.timestamp = item.timestamp;
+    if (Number.isSafeInteger(item.resultCount) && item.resultCount >= 0) entry.resultCount = item.resultCount;
+    const root = item.localSearchRoot;
+    if (root != null) {
+      if (typeof root.rootId !== 'string' || !root.rootId.trim()) continue;
+      const ids = root.scopeRootIds;
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim()))) continue;
+      entry.localSearchRoot = {
+        rootId: root.rootId.trim(),
+        rootTitle: typeof root.rootTitle === 'string' && root.rootTitle.trim() || '未命名卡片',
+      };
+      if (ids && ids.length) entry.localSearchRoot.scopeRootIds = [...new Set(ids.map(id => id.trim()))];
+    }
+    result.push(entry);
+    if (result.length === SEARCH_HISTORY_MAX_PER_TYPE) break;
+  }
+  return result;
+}
+
 function loadSearchHistory() {
   if (!window.state) {
     window.__MNKB_pendingSearchHistory = true;
@@ -15,8 +39,8 @@ function loadSearchHistory() {
     if (stored) {
       var parsed = JSON.parse(stored);
       if (parsed && typeof parsed === 'object') {
-        if (Array.isArray(parsed.normal)) history.normal = parsed.normal.slice(0, SEARCH_HISTORY_MAX_PER_TYPE);
-        if (Array.isArray(parsed.ai)) history.ai = parsed.ai.slice(0, SEARCH_HISTORY_MAX_PER_TYPE);
+        history.normal = readHistoryEntries(parsed.normal);
+        history.ai = readHistoryEntries(parsed.ai);
       }
     }
   } catch (error) {
@@ -192,7 +216,7 @@ function buildHistoryDropdownItem(type, entry, index) {
   } else {
     metaParts.push('\u666E\u901A');
   }
-  metaParts.push(getRelativeTimeText(entry.timestamp));
+  if (Number.isFinite(entry.timestamp)) metaParts.push(getRelativeTimeText(entry.timestamp));
   if (typeof entry.resultCount === 'number') {
     metaParts.push(entry.resultCount + ' \u6761\u7ED3\u679C');
   }

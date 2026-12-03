@@ -11,7 +11,8 @@
   const structuralTypes = new Set(hierarchyTypes.concat(['step']));
   function parseLevelNumber(type) {
     const match = text(type).trim().match(/^level([1-9]\d*)$/);
-    return match ? Number(match[1]) : null;
+    const rank = match ? Number(match[1]) : NaN;
+    return Number.isSafeInteger(rank) ? rank : null;
   }
   function isHierarchyType(type) {
     return type === 'goal' || parseLevelNumber(type) !== null;
@@ -63,8 +64,14 @@
 
   function parseHtmlMD(comment) {
     if (!comment) return null;
+    // A quoted span in a plain text comment or a PDF excerpt is proof content.
+    // Only a native Markdown text comment can encode a historical card heading.
+    if ((comment.originalType && comment.originalType !== 'TextNote') ||
+        comment.markdown === false ||
+        (comment.detailedType === 'textComment' && !comment.markdown)) return null;
     const raw = text(comment.text).trim().replace(/^-\s+/, '');
     const match = raw.match(/^<span\s+[^>]*id=["']([^"']*)["'][^>]*>([\s\S]*?)<\/span>$/i);
+    if (/^<span\b/i.test(raw) && !match) return null;
     const explicitType = text(comment.htmlMarkdownType).trim();
     if (explicitType) {
       return {
@@ -217,21 +224,15 @@
       const levelRank = parseLevelNumber(item.htmlMDType);
       if (levelRank !== null) {
         const rank = levelRank;
-        let parent = currentGoal || root;
-        for (let depth = rank - 1; depth >= 1; depth -= 1) {
-          if (levelStack[depth]) {
-            parent = levelStack[depth];
-            break;
-          }
-        }
+        while (levelStack.length && levelStack[levelStack.length - 1].rank >= rank) levelStack.pop();
+        const parent = levelStack[levelStack.length - 1] || currentGoal || root;
         const node = Object.assign({}, item, { rank, evidence: [], children: [] });
-        if (rank > 1 && !levelStack[rank - 1]) {
+        if (rank > 1 && parent.rank !== rank - 1) {
           node.diagnostics.push('LEVEL_GAP');
           node.reason += ' 检测到跳级，已挂到最近可用祖先。';
         }
         parent.children.push(node);
-        levelStack[rank] = node;
-        levelStack.length = rank + 1;
+        levelStack.push(node);
         currentLevel = node;
         currentStep = null;
         return;
@@ -261,24 +262,194 @@
     return output;
   }
 
-  function parsePayload(payload) {
-    const comments = Array.isArray(payload && payload.comments) ? payload.comments : [];
-    const items = comments.map(describeComment);
-    const tree = buildProofTree(payload || {}, items);
+  // Both the native restore command and the WebView consume this projection.
+  // Only the native reader can verify a stored record against current comments.
+  function project(payload = {}) {
+    const raw = new Map((payload.comments || []).map(c => [c.index, c]));
+    const groups = payload.proofGroups || [];
+    const markers = new Set(payload.proofMarkerIndices || []);
+    const blocked = new Set(payload.proofBlockedIndices || []);
+    const claimed = new Set();
+    const warnings = Array.from(payload.proofWarnings || []);
+    const nodes = [];
+    const consume = new Set();
+    const items = [];
+    const positions = new Map();
+    const rootOrder = new Map();
+    const groupKeys = new Map();
+    const tree = makeRoot(payload, Array.from(raw.values()));
+    function emit(item, position) {
+      items.push(item);
+      positions.set(item.id, position);
+    }
+    // Encode only field-local identifiers for DOM attributes. Keep them stable
+    // when an earlier batch is removed during an open reading session.
+    function safeId(value) {
+      return encodeURIComponent(String(value)).replace(/[!'()*~.-]/g, c => '%' + c.charCodeAt(0).toString(16));
+    }
+    groups.forEach(group => {
+      if (Number.isInteger(group.markerIndex) && group.markerIndex >= 0) markers.add(group.markerIndex);
+      group.consumeIndices.forEach(index => claimed.add(index));
+      const records = new Map();
+      const first = group.consumeIndices.reduce((min, value) => Math.min(min, value), Infinity);
+      group.nodes.forEach(node => {
+        const hasHeading = Number.isInteger(node.headingIndex) && raw.has(node.headingIndex);
+        const title = text(node.title);
+        const heading = describeComment(hasHeading ? raw.get(node.headingIndex) : {});
+        Object.assign(heading, {
+          id: 'card-' + safeId(group.key) + '-' + safeId(node.id), sourceIndex: hasHeading ? node.headingIndex : -1,
+          body: title, title: title || '无标题步骤', role: 'level', icon: '▸',
+          markdown: true, decision: 'structured', diagnostics: [], evidence: [], children: [],
+        });
+        records.set(node.id, { node, heading, position: hasHeading ? node.headingIndex : Infinity });
+      });
+      // Explicit sibling order is authoritative, even if content has been moved.
+      const ordered = Array.from(records.values()).sort((a, b) => a.node.order - b.node.order);
+      const roots = [];
+      for (const record of ordered) {
+        const parent = records.get(record.node.parentId);
+        (parent ? parent.heading.children : roots).push(record.heading);
+      }
+      const byHeading = new Map(Array.from(records.values(), r => [r.heading, r]));
+      function visit(heading, parentId) {
+        const record = byHeading.get(heading);
+        const node = record.node;
+        nodes.push(Object.assign({}, node, { id: heading.id, parentId }));
+        groupKeys.set(heading.id,group.key);
+        const children = [];
+        node.contents.forEach((part, i) => {
+          const item = describeComment(raw.get(part.index));
+          if (typeof part.text === 'string') {
+            Object.assign(item, { body: part.text, rawText: part.text, title: stripHtml(part.text),
+              markdown: !!part.markdown, htmlMDType: '', role: 'content' });
+          }
+          item.id = heading.id + '-body-' + i;
+          heading.evidence.push(item);
+          children.push([item, part.index]);
+          record.position = Math.min(record.position, part.index);
+        });
+        // Put a synthetic heading before its first paragraph in full-text reading order.
+        emit(heading, record.position);
+        for (const [item, position] of children) emit(item, position);
+        for (const child of heading.children) record.position = Math.min(record.position, visit(child, heading.id));
+        if (!Number.isFinite(record.position)) record.position = Number.isFinite(first) ? first : group.markerIndex;
+        positions.set(heading.id, record.position);
+        return record.position;
+      }
+      for (const root of roots) {
+        tree.children.push(root);
+        rootOrder.set(root.id, Number.isFinite(first) ? first : group.markerIndex);
+        visit(root, null);
+      }
+      group.consumeIndices.forEach(i => consume.add(i));
+      if (group.markerIndex >= 0) consume.add(group.markerIndex);
+    });
+
+    if (nodes.length) {
+      const entries = flatten(tree);
+      try {
+        const order = typeof KnowledgeBaseProofOrder !== 'undefined' ? KnowledgeBaseProofOrder : require('../../KnowledgeBaseProofOrder');
+        const resolved = order.resolve(nodes, groupKeys, payload.proofRootChildIds);
+        const ordered = resolved.nodes;
+        warnings.push(...resolved.warnings);
+        const isBlocked = n => resolved.blocked.has(groupKeys.get(n.id));
+        for (const group of groups) if (resolved.blocked.has(group.key)) {
+          consume.delete(group.markerIndex);
+          group.consumeIndices.forEach(i=>consume.delete(i));
+        }
+        const headings = new Map(entries.map(entry => [entry.node.id,entry.node]));
+        const blockedRoots = tree.children.filter(isBlocked);
+        const slots = tree.children.filter(n=>!isBlocked(n)).map(n=>rootOrder.get(n.id)).sort((a,b)=>a-b);
+        entries.forEach(entry=>{
+          if (!isBlocked(entry.node)) entry.node.children = [];
+          else {
+            entry.node.diagnostics.push('CONFLICTING_PROOF_ORDER');
+            entry.node.reason = '证明的多次合并记录之间存在冲突，该分支仅供阅读。';
+          }
+        });
+        tree.children.push(...blockedRoots);
+        let rootIndex=0;
+        for (const node of ordered) {
+          const heading = headings.get(node.id);
+          const parent = node.parentId === null ? tree : headings.get(node.parentId);
+          parent.children.push(heading);
+          if (parent === tree) rootOrder.set(node.id,slots[rootIndex++]);
+        }
+        nodes.length=0;
+        for (const node of ordered) nodes.push(node);
+      } catch (error) {
+        warnings.push(String(error.message || error) + '。请核对原字段。');
+        for (const entry of entries) if (entry.parent) {
+          entry.node.diagnostics.push('CONFLICTING_PROOF_ORDER');
+          entry.node.reason = warnings[warnings.length - 1];
+        }
+        nodes.length=0;
+        consume.clear();
+      }
+    }
+
+    // A recorded batch forms a hard boundary for any older, hand-authored spans.
+    // Root text adjacent to a recorded batch stays in the source note on restore.
+    let run = [];
+    function flushLegacy() {
+      if (!run.length) return;
+      const legacy = buildProofTree(payload, run);
+      for (const item of run) emit(item, item.sourceIndex);
+      tree.evidence.push(...legacy.evidence);
+      tree.children.push(...legacy.children);
+      if (!groups.length && !markers.size && !blocked.size) {
+        function addLegacy(node, parentId, order) {
+          if (node.diagnostics.includes('LEVEL_GAP')) {
+            warnings.push('第 ' + node.sourceIndex + ' 条评论的层级有跳跃，该分支将保留在字段。');
+            return;
+          }
+          // An unrecognised heading may start another historical card. Its
+          // following paragraphs have no verified owner until the next heading.
+          const boundary = node.evidence.findIndex(item => item.role === 'unknown-htmlmd');
+          const evidence = boundary < 0 ? node.evidence : node.evidence.slice(0, boundary);
+          if (boundary >= 0) warnings.push('第 ' + node.evidence[boundary].sourceIndex + ' 条评论的标记无法识别，该标记及其后归属不明的内容将保留在字段。');
+          const contents = evidence.map(item => ({ index: item.sourceIndex }));
+          nodes.push({ id: node.id, parentId, title: node.body, order, contents });
+          consume.add(node.sourceIndex);
+          contents.forEach(part => consume.add(part.index));
+          node.children.forEach((child, i) => addLegacy(child, node.id, i));
+        }
+        legacy.children.forEach((node, i) => addLegacy(node, null, i));
+      }
+      run = [];
+    }
+    for (const [index, comment] of raw) {
+      if (markers.has(index) || claimed.has(index)) { flushLegacy(); continue; }
+      const item = describeComment(comment);
+      if (blocked.has(index)) {
+        flushLegacy();
+        item.decision = 'degraded';
+        item.reason = '结构记录与当前字段无法对应，此段保留原文。';
+        item.diagnostics.push('STALE_PROOF_RECORD');
+        tree.evidence.push(item);
+        emit(item, index);
+      } else run.push(item);
+    }
+    flushLegacy();
+    const positionAtRoot = node => rootOrder.has(node.id) ? rootOrder.get(node.id) : positions.get(node.id);
+    tree.children.sort((a, b) => positionAtRoot(a) - positionAtRoot(b));
+    items.sort((a,b) => positions.get(a.id) - positions.get(b.id));
     const itemById = new Map(items.map(item => [item.id, item]));
-    flatten(tree).forEach(({ node, parent, depth }) => {
-      const original = itemById.get(node.id);
-      if (original) Object.assign(original, { parentId: parent.id, depth, diagnostics: node.diagnostics });
+    const entries = flatten(tree);
+    entries.forEach(({ node, parent, depth }) => {
+      if (parent) Object.assign(itemById.get(node.id), { parentId: parent.id, depth, diagnostics: node.diagnostics });
       node.evidence.forEach(item => Object.assign(item, { parentId: node.id, depth: depth + 1 }));
     });
     return {
-      items,
-      tree,
-      structuralCount: items.filter((item) => isStructuralType(item.htmlMDType)).length,
-      contentCount: items.filter((item) => !isStructuralType(item.htmlMDType) && item.decision !== 'ignored').length,
-      diagnosticCount: items.reduce((sum, item) => sum + item.diagnostics.length, 0),
+      parsed: { items, tree, structuralCount: entries.length - 1,
+        contentCount: items.filter(item => item.decision !== 'ignored').length - entries.length + 1,
+        diagnosticCount: items.reduce((sum, item) => sum + item.diagnostics.length, 0) },
+      plan: { nodes, consumeIndices: Array.from(consume).sort((a,b) => a-b), warnings },
     };
   }
+
+  function parsePayload(payload) { return project(payload).parsed; }
+  function restorePlan(payload) { return project(payload).plan; }
 
   return {
     hierarchyTypes,
@@ -290,5 +461,7 @@
     buildProofTree,
     flatten,
     parsePayload,
+    isStructuralType,
+    restorePlan,
   };
 });

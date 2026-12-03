@@ -458,16 +458,17 @@ var KnowledgeBasePlanEntry = (function () {
       Promise.resolve().then(() => (applyOpts ? engine.apply(owner, plan, preview, applyOpts) : engine.apply(owner, plan, preview))).then(receipt => {
         if (!receipt || receipt.status !== 'complete') {
           report(owner, receipt && receipt.error || '计划未完成，请检查回执。', { fileName, stage: 'applyIncomplete' });
+        } else if (!isChapterPrep && !isResearchAtoms && (receipt.refreshError || (receipt.index && receipt.index.status !== 'complete'))) {
+          const warnings = [];
+          if (receipt.refreshError) warnings.push('界面刷新失败：' + receipt.refreshError);
+          if (receipt.index && receipt.index.status !== 'complete') warnings.push('搜索索引刷新未完成：' + (receipt.index.error || '请检查回执'));
+          report(owner, '卡片整理已完成。' + warnings.join('。'), { fileName, stage: 'scopedRefreshWarning' });
         } else if (receipt.index && receipt.index.status !== 'complete') {
-          if (isChapterPrep || isResearchAtoms) {
-            logEntry('WARN', 'importSelectedPlan.indexWarning', '原生建壳已完成，局部搜索索引刷新有警告', {
-              fileName,
-              requestId: String(plan.requestId || ''),
-              indexError: receipt.index.error || ''
-            });
-          } else {
-            report(owner, receipt.index.error || '计划未完成，请检查回执。', { fileName, stage: 'indexIncomplete' });
-          }
+          logEntry('WARN', 'importSelectedPlan.indexWarning', '原生建壳已完成，局部搜索索引刷新有警告', {
+            fileName,
+            requestId: String(plan.requestId || ''),
+            indexError: receipt.index.error || ''
+          });
         } else {
           if (hasChapterPinPlan && buttonIndex === 2) openBookReadingLibrary(owner);
           logEntry('INFO', 'importSelectedPlan.applyDone', '整理计划执行完成', {
@@ -582,13 +583,27 @@ var KnowledgeBasePlanEntry = (function () {
     }
   }
   async function openBookReadingLibrary(owner) {
+    let opening, controller, request;
     try {
       scope(owner);
       need(typeof KnowledgeBaseChapterPrep !== 'undefined' && typeof KnowledgeBaseChapterPrep.loadBookReadingLibrary === 'function', '书目顺读库模块未加载。');
       const studySetId = String(MNUtil.currentNotebookId), folder = MNUtil.dbFolder;
-      KnowledgeBaseUtils.checkCommentWebViewController();
-      const controller = KnowledgeBaseUtils.commentWebViewController;
-      need(await controller.canReplaceCommentSurface(), '当前面板有未保存的修改，请先保存。');
+      need(folder, '当前数据库目录不可用，请重新打开学习集。');
+      const existing = KnowledgeBaseUtils.commentWebViewController;
+      if (!existing) KnowledgeBaseUtils.checkCommentWebViewController();
+      controller = existing || KnowledgeBaseUtils.commentWebViewController;
+      const previousType = controller.currentHTMLType;
+      const previous = controller.bookReadingContext;
+      const reuse = previousType === 'book-reading-library' && previous &&
+        !controller.view.hidden && previous.owner === owner && previous.studySetId === studySetId && previous.folder === folder;
+      request = { owner, studySetId };
+      controller.bookReadingOpenRequest = request;
+      if (!reuse) {
+        const replaceable = await controller.canReplaceCommentSurface();
+        if (controller.bookReadingOpenRequest !== request || controller.currentHTMLType !== previousType ||
+            controller !== KnowledgeBaseUtils.commentWebViewController) return null;
+        need(replaceable, '当前面板有未保存的修改，请先保存。');
+      }
       scope(owner);
       need(String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');
       const asset = 'book-reading-library.html';
@@ -599,24 +614,55 @@ var KnowledgeBasePlanEntry = (function () {
           detail: { asset }
         });
       }
-      const previous = controller.bookReadingContext;
-      if (!previous || previous.owner !== owner || previous.studySetId !== studySetId || previous.folder !== folder) {
-        controller.bookReadingContext = { owner, studySetId, folder };
-      }
-      if (controller.currentHTMLType !== 'book-reading-library' || !controller.webViewLoaded) {
+      // Checking an existing controller also moves its view into the active window.
+      if (existing) KnowledgeBaseUtils.checkCommentWebViewController();
+      if (!reuse || (!controller.webViewLoaded && !controller.webView.loading)) {
+        const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+        const url = 'file://' + htmlPath.split('/').map(encodeURIComponent).join('/') + '?session=' + id;
+        opening = { owner, studySetId, folder, id, sequence: 0 };
+        controller.bookReadingContext = opening;
         controller.currentHTMLType = 'book-reading-library';
         controller.webViewLoaded = false;
         controller.disableAutoClose = true;
-        controller.webView.loadRequest(NSURLRequest.requestWithURL(NSURL.fileURLWithPath(htmlPath)));
+        controller.webView.loadRequest(NSURLRequest.requestWithURL(NSURL.URLWithString(url)));
       }
+      const session = controller.bookReadingContext;
+      if (controller.miniMode) controller.fromMinimode();
       await controller.show();
-      if (controller.webViewLoaded) await controller.updateBookReadingPanel();
+      if (controller.bookReadingOpenRequest !== request || controller.bookReadingContext !== session || controller.currentHTMLType !== 'book-reading-library') return null;
+      if (reuse && controller.webViewLoaded) await controller.updateBookReadingPanel();
       return true;
     } catch (error) {
+      if (opening && controller.bookReadingContext === opening) dismissBookReadingLibrary(owner);
       report(owner, error, { stage: 'openBookReadingLibraryCatch' });
       return null;
+    } finally {
+      if (request && controller.bookReadingOpenRequest === request) controller.bookReadingOpenRequest = null;
     }
   }
-  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, exportResearchProjectIndex, openBookReadingLibrary, validateRequest, describe, describeCreation, resultPath, parseJSON };
+  function dismissBookReadingLibrary(owner, notebookId, disconnected = false) {
+    const panel = KnowledgeBaseUtils.commentWebViewController;
+    const opening = panel?.bookReadingOpenRequest;
+    if (opening?.owner === owner && (!notebookId || opening.studySetId === String(notebookId))) {
+      panel.bookReadingOpenRequest = null;
+    }
+    const session = panel && panel.bookReadingContext;
+    // Another window sharing this database can already be displaying the old picker's busy state.
+    if (disconnected && panel?.bookReadingImports) {
+      for (const [folder, importing] of panel.bookReadingImports) {
+        if (importing.owner !== owner) continue;
+        panel.bookReadingImports.delete(folder);
+        if (session?.folder === folder && session.owner !== owner && session.owner.window === MNUtil.currentWindow &&
+            session.studySetId === String(MNUtil.currentNotebookId) && folder === MNUtil.dbFolder &&
+            panel.currentHTMLType === 'book-reading-library' && !panel.view.hidden) {
+          panel.updateBookReadingPanel().catch(error => KnowledgeBaseUtils.addErrorLog(error, 'bookReadingDisconnect'));
+        }
+      }
+    }
+    if (!session || session.owner !== owner || (notebookId && session.studySetId !== String(notebookId))) return;
+    panel.bookReadingContext = null;
+    if (panel.currentHTMLType === 'book-reading-library') panel.view.hidden = true;
+  }
+  return { commands, run, runIdentity, exportSnapshot, shareSnapshot, cancelPending, importPlan, importClipboardPlan, importResearchAtoms, exportResearchProjectIndex, openBookReadingLibrary, dismissBookReadingLibrary, validateRequest, describe, describeCreation, resultPath, parseJSON };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBasePlanEntry;

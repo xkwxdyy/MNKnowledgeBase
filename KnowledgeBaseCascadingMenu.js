@@ -87,8 +87,8 @@ var MNKnowledgeBaseCascadingMenu = (function () {
       // Keep the existing single-column UI when two readable columns cannot fit.
       if (!Number.isFinite(availableWidth) || availableWidth < 440) return null;
       const window = MNUtil.currentWindow;
-      const notebook = MNUtil.currentNotebookId;
-      const valid = () => (window === undefined || MNUtil.currentWindow === window) &&
+      const notebook = MNUtil.currentNotebookId, database = MNUtil.dbFolder;
+      const valid = () => MNUtil.dbFolder === database && (window === undefined || MNUtil.currentWindow === window) &&
         (notebook === undefined || MNUtil.currentNotebookId === notebook) &&
         (!opts.valid || opts.valid());
       if (!valid()) return null;

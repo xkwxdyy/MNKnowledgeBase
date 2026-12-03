@@ -174,6 +174,13 @@ function canonicalizerFor(initial, limits) {
   return vm.runInNewContext('const need=(v,m)=>{if(!v)throw Error(m)}; const core=()=>Core;\n' + source.slice(start, end) + '\nsnapshotCanonicalizer(initial)', { initial, Core: limits ? { canonical: Core.canonical, limits: { ...Core.limits, ...limits } } : Core });
 }
 (async () => {
+  {
+    const h=harness(), plan=h.plan([{op:'rename',noteId:'Q',title:'late'}]);
+    const title=h.notes.get('Q').noteTitle;let late;
+    h.c.MNUtil.undoGrouping=fn=>{late=fn;};
+    const r=await h.api.apply(h.owner,plan);assert.equal(r.status,'failed');assert.match(r.error,/not-synchronous/);
+    late();assert.equal(h.notes.get('Q').noteTitle,title);assert.equal(h.api.receipt(h.owner,plan.requestId).completed.length,0);
+  }
   { const h = harness(), r = h.api.captureLocalCard(h.owner, 'Q'); assert.equal(r.id, 'Q'); assert.equal(h.savedbCalls, 0); assert.equal(h.exports.length, 0); checks++; }
   {
     const h = harness(), comment = { type: 'LinkNote', noteid: 'LEGACY-GONE', q_htext: 'retained historical excerpt' };

@@ -13,7 +13,7 @@ await fs.mkdir(output, { recursive: true });
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
   // Serve only the page and runtime assets; never expose .tmp or repository metadata.
-  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
+  if (!/^\/(search\.html|KnowledgeBase(?:Organization|SynonymPhrase)\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
     response.writeHead(404).end();
     return;
   }
@@ -43,6 +43,35 @@ try {
     window.MNKBBridge = { postMessage: () => true };
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  const originalGroups = await page.evaluate(() => state.config.synonymGroups || []);
+  await page.evaluate(() => {
+    sendURLToNative = () => true;
+    state.config.synonymGroups = [{words: ['strong operator convergence', '强算子收敛']}];
+    window.setCardsForDataset('knowledge', [
+      {id: 'bare', title: '强算子收敛', type: '定义'},
+      {id: 'both', title: '强算子收敛与紧致性', type: '定义'},
+    ]);
+  });
+  await page.locator('#searchInput').fill('strong operator convergence 紧致性');
+  await page.waitForFunction(() => state.userInput.endsWith('紧致性') && !state.isFilteringResults
+    && state.filteredCards.length === 1 && state.filteredCards[0].id === 'both').catch(async error => {
+      throw new Error(error.message + ' ' + JSON.stringify(await page.evaluate(() => ({
+        query: state.userInput, groups: buildQueryPayload().tokenGroupsLower,
+        results: state.filteredCards.map(card => card.id), cards: state.cards.map(card => card.id),
+      }))) + ' ' + errors.join(', '));
+    });
+  const aliases = await page.evaluate(() => {
+    state.config.synonymGroups = [{words: ['Hilbert Space', '希尔伯特空间'], caseSensitive: true}];
+    const groups = raw => buildSearchTokenGroups(raw.split(' '), [], raw);
+    return [groups('hilbert Space T'), groups('Hilbert Space T'), groups('subHilbert Space T')];
+  });
+  assert(!aliases[0].flat().includes('希尔伯特空间'));
+  assert(aliases[1][0].includes('希尔伯特空间'));
+  assert.deepEqual(aliases[1][2], ['T']);
+  assert(!aliases[2].flat().includes('希尔伯特空间'));
+  await page.locator('#searchInput').fill('');
+  await page.evaluate(groups => { state.config.synonymGroups = groups; }, originalGroups);
+  checks.push('an alias covers only its own words, retaining unrelated required terms, case and word boundaries');
   await page.evaluate(() => {
     sendURLToNative = () => true;
     window.setCardsForDataset('knowledge', [
@@ -234,6 +263,30 @@ try {
   assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarPanelBtn');
   checks.push('floating glass workbench close/Escape restores the opener; sticky close remains reachable; search and viewport changes retain usable focus');
 
+  const recovered = await page.evaluate(() => {
+    const original = JSON.stringify({
+      normal: [null, {query: '损坏范围', localSearchRoot: {rootId: 'r', scopeRootIds: 'bad'}},
+        {query: '局部', localSearchRoot: {rootId: 'r', scopeRootIds: ['child']}},
+        {query: '全局一'}, {query: '全局二'}, {query: '超出上限'}],
+      ai: [false, {query: '旧 AI 搜索', timestamp: 'invalid'}],
+    });
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, original);
+    loadSearchHistory();
+    const readOnly = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY) === original;
+    renderSearchHistoryDropdown();
+    const text = dom.searchHistoryDropdown.textContent;
+    const before = state.searchHistory.normal.slice();
+    saveSearchHistory('normal', '新搜索', 2);
+    loadSearchHistory();
+    return {before, after: state.searchHistory.normal.map(x => x.query), readOnly, text};
+  });
+  assert.equal(recovered.readOnly, true);
+  assert.deepEqual(recovered.before.map(x => x.query), ['局部', '全局一', '全局二']);
+  assert.deepEqual(recovered.before[0].localSearchRoot, {rootId: 'r', rootTitle: '未命名卡片', scopeRootIds: ['child']});
+  assert.deepEqual(recovered.after, ['新搜索', '局部', '全局一']);
+  assert.match(recovered.text, /旧 AI 搜索/);
+  assert.doesNotMatch(recovered.text, /NaN/);
+  checks.push('mixed legacy and damaged history renders, retains scoped roots and saves new queries');
   await page.evaluate(() => {
     state.searchHistory = { normal: [], ai: [] };
     saveSearchHistory('normal', '连续映射', 1);

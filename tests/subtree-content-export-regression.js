@@ -14,52 +14,13 @@ const menuSource = fs.readFileSync(
   'utf8',
 );
 
-function extractFunction(source, name) {
-  const marker = `function ${name}`;
-  const start = source.indexOf(marker);
-  assert.ok(start >= 0, `missing ${name}`);
-  const bodyStart = source.indexOf('{', start);
-  let depth = 0;
-  let quote = '';
-  let escaped = false;
-  for (let index = bodyStart; index < source.length; index += 1) {
-    const character = source[index];
-    if (quote) {
-      if (escaped) escaped = false;
-      else if (character === '\\') escaped = true;
-      else if (character === quote) quote = '';
-      continue;
-    }
-    if (character === '`' || character === '"' || character === "'") {
-      quote = character;
-      continue;
-    }
-    if (character === '{') depth += 1;
-    if (character === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(start, index + 1);
-    }
-  }
-  throw new Error(`cannot extract ${name}`);
-}
-
-const stringFunction = extractFunction(mainSource, 'subtreeExportString');
-const budgetFunction = extractFunction(mainSource, 'subtreeExportApplyMediaBudget');
-const context = {
-  SUBTREE_EXPORT_MAX_MEDIA_CHARS: 4 * 1024 * 1024,
-  SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS: 32 * 1024 * 1024,
-};
-context.subtreeExportString = eval(`(${stringFunction})`);
-context.subtreeExportApplyMediaBudget = new Function(
-  'subtreeExportString',
-  'SUBTREE_EXPORT_MAX_MEDIA_CHARS',
-  'SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS',
-  `return (${budgetFunction});`,
-)(
-  context.subtreeExportString,
-  context.SUBTREE_EXPORT_MAX_MEDIA_CHARS,
-  context.SUBTREE_EXPORT_MAX_TOTAL_MEDIA_CHARS,
+const vm = require('node:vm');
+const helpers = mainSource.slice(
+  mainSource.indexOf('  const SUBTREE_EXPORT_SCHEMA'),
+  mainSource.indexOf('  MNKnowledgeBaseClass.prototype.buildSubtreeExportPayload ='),
 );
+const context = vm.createContext({});
+vm.runInContext(helpers, context);
 
 const oneImage = `data:image/jpeg;base64,${'A'.repeat(160)}`;
 const warnings = [];

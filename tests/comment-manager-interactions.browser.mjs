@@ -47,6 +47,8 @@ try {
   };
   window.deliverFixture();
  });
+ const waitForMoveRender = () => page.waitForFunction(() =>
+   !state.pendingMutations.size && !state.isCommentsRendering && !pendingCommentMoveReceipt);
  await page.waitForFunction(()=>!state.isCommentsRendering);assert.deepEqual(errors,[]);
  for(const [width,height] of [[320,400],[390,600],[640,480],[999,650],[1000,650],[1280,800],[600,300],[600,200]]){
   await page.setViewportSize({width,height});
@@ -65,15 +67,15 @@ try {
  assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1]);
  await page.locator('.comment-card[data-index="3"] .comment-preview').click({modifiers:['Shift']});assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
  // Per-comment quick-move-btn moves contiguous multi-selection simultaneously.
- await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="down"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[2,3,4]);
- await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="up"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
+ await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="down"]').click();await waitForMoveRender();assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[2,3,4]);
+ await page.locator('.comment-card[data-index="2"] .quick-move-btn[data-direction="up"]').click();await waitForMoveRender();assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,2,3]);
  // Non-contiguous multi-selection [0, 3] moves simultaneously via per-comment quick-move-btn!
  await page.evaluate(()=>{replaceSelection([0,3]);updateUI();});
  const nonContigTexts=await page.evaluate(()=>[0,3].map(i=>window.fixtureComments[i].text));
- await page.locator('.comment-card[data-index="3"] .quick-move-btn[data-direction="down"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await page.locator('.comment-card[data-index="3"] .quick-move-btn[data-direction="down"]').click();await waitForMoveRender();
  assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1,4]);
  assert.deepEqual(await page.evaluate(()=>[1,4].map(i=>window.fixtureComments[i].text)),nonContigTexts);
- await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="up"]').click();await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await page.locator('.comment-card[data-index="1"] .quick-move-btn[data-direction="up"]').click();await waitForMoveRender();
  assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[0,3]);
  const deleteBtn=page.locator('#deleteBtn'), deletePopover=page.locator('#deleteConfirmPopover');
  const selectForDelete=indices=>page.evaluate(indices=>{replaceSelection(indices);updateUI();window.lastDeleteAction=null;},indices);
@@ -125,9 +127,16 @@ try {
  const grip=page.locator('.comment-card[data-index="0"] .comment-drag-handle'),box=await grip.boundingBox(),pane=await page.locator('.comments-section').boundingBox();
  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2,pane.y+pane.height-29,{steps:8});
  assert.equal(await page.locator('.comment-drag-overview').count(),1);const before=await page.evaluate(()=>window.writes.length);
- await page.mouse.up();await page.waitForFunction(()=>state.pendingMutations.size===0);assert.equal(await page.evaluate(()=>window.writes.length),before+1);
+ await page.mouse.up();await waitForMoveRender();assert.equal(await page.evaluate(()=>window.writes.length),before+1);
  assert.equal(await page.evaluate(()=>window.fixtureComments.at(-1).text),'评论 0：可选择的正文内容');assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[34]);
- await page.locator('.comment-card[data-index="34"] .comment-drag-handle').focus();await page.keyboard.press('Space');await page.keyboard.press('Home');await page.keyboard.press('Enter');await page.waitForFunction(()=>state.pendingMutations.size===0);assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[0]);
+ await page.locator('.comment-card[data-index="34"] .comment-drag-handle').focus();
+ await page.keyboard.press('Space');
+ await page.locator('.comment-drag-overview.is-keyboard').waitFor();
+ await page.evaluate(() => dom.commentsSection.dispatchEvent(new PointerEvent('lostpointercapture', {pointerId: 1})));
+ await page.keyboard.press('Home');
+ await page.keyboard.press('Enter');
+ await page.waitForFunction(() => !state.pendingMutations.size && !state.isCommentsRendering && !pendingCommentMoveReceipt && state.selectedIndices.has(0));
+ assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[0]);
  const count=await page.evaluate(()=>window.writes.length);
  await page.locator('.comment-card[data-index="0"] .comment-drag-handle').focus();await page.keyboard.press('Space');await page.keyboard.press('End');await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>window.writes.length),count);
  await page.keyboard.press('Space');await page.evaluate(()=>{window.fixtureVersion++;window.deliverFixture();});assert.equal(await page.locator('.comment-drag-overview').count(),0);assert.equal(await page.evaluate(()=>window.writes.length),count);
@@ -140,7 +149,7 @@ try {
  await page.locator('.comment-card[data-index="1"] [data-row-move="destination"]').click();
  assert.deepEqual(await page.evaluate(()=>[...state.selectedIndices]),[1]);
  await page.locator('#fieldMoveList button[aria-label="证明底部"]').click();
- await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await waitForMoveRender();
  assert.deepEqual(await page.evaluate(()=>JSON.parse(window.writes.at(-1).indexArr)),[1], 'row destination sends only its own comment to the native transport');
  // The explicit batch destination retains its complete selection.
  await page.evaluate(()=>{replaceSelection([1,2]);updateUI();});
@@ -151,7 +160,7 @@ try {
  // Field destination, unrelated fold preservation, and explicit insert cancellation.
  await page.evaluate(()=>{clearSelection();state.collapsedFields=new Set(state.fields.filter(f=>f.index>=0).map(getFieldUID));replaceSelection([0]);applyCommentFilters();updateUI();});
  await page.locator('#moveFieldBtn').click();await page.locator('#fieldMoveList button[aria-label="证明顶部"]').click();
- await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await waitForMoveRender();
  assert.equal(await page.evaluate(()=>state.fields.find(f=>f.comments.some(c=>state.selectedIndices.has(c.index))).name.replace(/[：:]+$/g,'')),'证明');
  assert.deepEqual(await page.evaluate(()=>[...state.collapsedFields].map(id=>fieldLookupById.get(id)?.name.replace(/[：:]+$/g,''))),['相关思考']);
  await page.locator('#moveBtn').click();assert.equal(await page.locator('#cancelMoveBtn').isVisible(),true);await page.locator('#cancelMoveBtn').click();assert.equal(await page.evaluate(()=>state.moveMode),false);
@@ -159,14 +168,14 @@ try {
  const selectedInProof=await page.evaluate(()=>[...state.selectedIndices][0]);
  await page.locator(`.comment-card[data-index="${selectedInProof}"] .comment-row-menu summary`).click();
  await page.locator(`.comment-card[data-index="${selectedInProof}"] .row-move-btn[data-row-move="field-bottom"]`).click();
- await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await waitForMoveRender();
  assert.equal(await page.evaluate(()=>state.fields.find(f=>f.name.startsWith('证明')).comments.at(-1).index),[...await page.evaluate(()=>[...state.selectedIndices])][0]);
  console.log('field checks passed');
  // Non-contiguous group drag preserves source order and untouched items.
  await page.evaluate(()=>{state.collapsedFields.clear();applyCommentFilters();replaceSelection([0,3]);updateUI();});
  const moving=await page.evaluate(()=>[0,3].map(i=>window.fixtureComments[i].text));
  const untouched=await page.evaluate(()=>window.fixtureComments.filter((_,i)=>i!==0&&i!==3).map(c=>c.text));
- await page.locator('.comment-card[data-index="0"] .comment-drag-handle').focus();await page.keyboard.press('Space');await page.keyboard.press('End');await page.keyboard.press('Enter');await page.waitForFunction(()=>state.pendingMutations.size===0);
+ await page.locator('.comment-card[data-index="0"] .comment-drag-handle').focus();await page.keyboard.press('Space');await page.keyboard.press('End');await page.keyboard.press('Enter');await waitForMoveRender();
  assert.deepEqual(await page.evaluate(()=>window.fixtureComments.slice(-2).map(c=>c.text)),moving);assert.deepEqual(await page.evaluate(()=>window.fixtureComments.slice(0,-2).map(c=>c.text)),untouched);
  // Current selection is never overwritten by another note's late receipt.
  await page.evaluate(()=>{window.holdWrite=true;replaceSelection([1]);updateUI();moveSelectionBySteps('down');Bridge.loadCommentData({noteId:'other',revision:'other-r',comments:[{index:0,type:'textComment',text:'其他卡片'}]});replaceSelection([0]);updateUI();Bridge.completeAction({requestId:window.writes.at(-1).requestId,success:true,noteId:'fixture',currentRevision:'r999',selectedIndices:[9]});});

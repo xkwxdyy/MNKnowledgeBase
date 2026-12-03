@@ -33,7 +33,8 @@ var KnowledgeBasePlanCore = (function () {
   function keys(value, required, optional = []) {
     require(value && typeof value === 'object' && !Array.isArray(value), 'object-required');
     const actual = Object.keys(value);
-    require(required.every(key => own(value, key)) && actual.every(key => required.includes(key) || optional.includes(key)), 'unsupported-or-missing-fields');
+    require(required.every(key => own(value, key)) &&
+      (optional.length ? actual.every(key => required.includes(key) || optional.includes(key)) : actual.length === required.length), 'unsupported-or-missing-fields');
   }
   function id(value) { require(typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value), 'invalid-id'); }
   function ids(value) {
@@ -60,10 +61,12 @@ var KnowledgeBasePlanCore = (function () {
       map.set(node.id, node);
     }
     require(same(result.roots.slice().sort(), result.nodes.filter(node => node.parentId === null).map(node => node.id).sort()), 'root-inventory-mismatch');
-    for (const node of result.nodes) {
-      if (node.parentId !== null) require(map.has(node.parentId) && map.get(node.parentId).children.includes(node.id), 'parent-missing-or-inconsistent');
-      for (const child of node.children) require(map.has(child) && map.get(child).parentId === node.id, 'child-missing-or-inconsistent');
+    const listedChildren = new Set();
+    for (const node of result.nodes) for (const child of node.children) {
+      require(map.has(child) && map.get(child).parentId === node.id, 'child-missing-or-inconsistent');
+      listedChildren.add(child);
     }
+    for (const node of result.nodes) if (node.parentId !== null) require(listedChildren.has(node.id), 'parent-missing-or-inconsistent');
     const seen = new Set(), queue = result.roots.slice();
     while (queue.length) {
       const next = queue.pop(); require(!seen.has(next), 'cycle-or-repeated-node'); seen.add(next);

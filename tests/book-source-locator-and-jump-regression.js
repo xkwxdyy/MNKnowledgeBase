@@ -119,6 +119,26 @@ const searchInteractionsSource = fs.readFileSync(path.join(root, 'scripts/search
   assert.equal(alertCalls[0].buttons.length, 2);
   assert.equal(jumpedPages[1], 29);
 
+  // The original study set and window still own the asynchronously displayed source menu.
+  const originalWindow = wcCtx.MNUtil.currentWindow;
+  for (const change of ['notebook', 'window', 'database', 'removed']) {
+    const navigationCount = openedDocs.length;
+    const pageCount = jumpedPages.length;
+    wcCtx.UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock = (...args) => {
+      if (change === 'notebook') wcCtx.MNUtil.currentNotebookId = 'OTHER';
+      else if (change === 'window') wcCtx.MNUtil.currentWindow = {};
+      else if (change === 'database') wcCtx.MNUtil.dbFolder = '/another-db';
+      else wcCtx.KnowledgeBaseChapterPrep.getCardSourceOccurrences = () => [];
+      args.at(-1)(null, 1);
+    };
+    assert.equal(await controller.focusFirstExcerptInDocument('EXCERPTLESS_MULTI'), false);
+    assert.equal(openedDocs.length, navigationCount);
+    assert.equal(jumpedPages.length, pageCount);
+    wcCtx.MNUtil.currentNotebookId = 'NB_1';
+    wcCtx.MNUtil.currentWindow = originalWindow;
+    delete wcCtx.MNUtil.dbFolder;
+  }
+
   const zip = require('node:zlib');
   const urls = [];
   const errors = [];
