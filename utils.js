@@ -11039,13 +11039,12 @@ class KnowledgeBaseTemplate {
     const colorIdx = Number(note.colorIndex !== undefined ? note.colorIndex : (note.note && note.note.colorIndex));
     if (colorIdx !== 3) return false;
 
-    const excerpt = String(
-      note.excerptText ||
-      note.mainExcerptText ||
-      (note.excerpt && note.excerpt.text) ||
-      ""
-    ).trim();
-    if (excerpt !== "") return false;
+    // The wrapped picture getter may decode media. Only inspect the native metadata.
+    const native = note.note || note;
+    const picture = native.excerptPic;
+    if (picture && !this.isNSNullLike(picture)) return false;
+    const excerpt = native.excerptText || note.mainExcerptText || native.excerpt?.text;
+    if (!this.isNSNullLike(excerpt) && String(excerpt).trim()) return false;
 
     if (this.isClassificationNote(note) || this.isKnowledgeNote(note)) return false;
 
@@ -11054,23 +11053,17 @@ class KnowledgeBaseTemplate {
       return false;
     }
 
-    const rawComments = Array.isArray(note.MNComments)
-      ? note.MNComments
-      : (Array.isArray(note.comments) ? note.comments : []);
-    for (const cm of rawComments) {
-      if (!cm) continue;
-      const cType = String(cm.type || "");
-      if (cType === "HtmlNote" || cType === "HtmlComment") return false;
-      if (cm.q_htext || cm.q_hblank || cm.q_hpic || cm.paint || cm.drawing || cm.image) return false;
+    for (const comment of this.getSafeComments(note, false)) {
+      if (!comment) continue;
+      const type = this.getSafeCommentType(comment);
       if ([
-        "drawingComment",
-        "imageComment",
-        "imageCommentWithDrawing",
-        "mergedImageComment",
-        "mergedImageCommentWithDrawing",
-      ].includes(cType)) {
-        return false;
-      }
+        "HtmlNote", "LinkNote", "PaintNote", "HtmlComment",
+        "mergedTextComment", "mergedMarkdownComment", "mergedChildMapComment", "blankTextComment", "blankImageComment",
+        "drawingComment", "imageComment", "imageCommentWithDrawing", "mergedImageComment", "mergedImageCommentWithDrawing",
+      ].includes(type)) return false;
+      const raw = comment.detail || comment;
+      if ([raw.q_htext, raw.q_hblank, raw.q_hpic, raw.paint, raw.drawing, raw.image]
+          .some(value => value && !this.isNSNullLike(value))) return false;
     }
 
     if (context && context.underProofCard === true) return true;
@@ -18598,7 +18591,7 @@ class KnowledgeBaseTemplate {
     const comments = note.comments || [];
     for (let i = comments.length - 1; i >= 0; i--) {
       const comment = comments[i];
-      if (!comment || comment.type !== 'textComment') continue;
+      if (!comment || (comment.type !== 'TextNote' && comment.type !== 'textComment')) continue;
       let value;
       try { value = JSON.parse(unwrap(comment.text)); } catch (_) { continue; }
       if (value && value.type === 'fullSearchConfig') return value;
@@ -23732,9 +23725,6 @@ class KnowledgeBaseIndexer {
       MNUtil.showHUD(`正在合并${mode === "full" ? "全量" : "轻量"}索引文件...`);
       await this.mergeTempFilesToParts(manifest, mode, publication);
 
-      // 清理临时文件
-      await this.cleanupTempFiles(manifest.metadata.tempFiles);
-
       // 更新元数据
       manifest.metadata.totalCards = validCount;
 
@@ -23760,10 +23750,6 @@ class KnowledgeBaseIndexer {
 
     } catch (error) {
       publication?.abandon();
-      // 清理临时文件
-      if (manifest.metadata.tempFiles && manifest.metadata.tempFiles.length > 0) {
-        await this.cleanupTempFiles(manifest.metadata.tempFiles);
-      }
       // 🆕 处理 error 为 undefined 的情况
       const errorMessage = error?.message || String(error) || "未知错误";
       const errorDetails = {
@@ -23787,6 +23773,7 @@ class KnowledgeBaseIndexer {
       });
       return null;
     } finally {
+      KnowledgeBaseIndexer.cleanupTempFiles(manifest.metadata.tempFiles, TEMP_FILE_PREFIX, publication?.generation);
       KnowledgeBaseUtils.endCircularReferenceNotificationSession(circularNotificationSessionId)
     }
     
@@ -24479,19 +24466,16 @@ class KnowledgeBaseIndexer {
    * 清理临时文件
    * @param {Array<string>} tempFiles - 临时文件名数组
    */
-  static async cleanupTempFiles(tempFiles) {
-    if (!tempFiles || tempFiles.length === 0) return;
-    
-    // MarginNote 的 API 可能不支持删除文件
-    // 但临时文件在 tempFolder 中，系统会定期清理
-    // 这里只是记录一下清理意图
-    for (const fileName of tempFiles) {
+  static cleanupTempFiles(tempFiles, prefix, generation) {
+    if (!generation || /[\\/\0]/.test(prefix + generation)) return;
+    // The classic bridge can truncate these files. The host reclaims the empty files later.
+    for (const [index, filename] of tempFiles.entries()) {
+      if (filename !== prefix + generation + '-' + index + '.json') continue;
       try {
-        const filePath = MNUtil.tempFolder + "/" + fileName;
-        // 如果 API 支持删除，可以在这里添加删除逻辑
-        // 目前只是占位，避免临时文件累积
+        const path = MNUtil.tempFolder + '/' + filename;
+        if (MNUtil.isfileExists(path) && !MNUtil.writeText(path, '')) throw Error('临时批次未能清空');
       } catch (error) {
-        // 忽略删除错误
+        KnowledgeBaseUtils.emitRuntimeLog('WARN', '索引临时批次清理失败：' + String(error.message || error));
       }
     }
   }
@@ -27698,9 +27682,6 @@ class IntermediateKnowledgeIndexer {
         source: `${displayName}索引`,
       }, publication);
 
-      // 清理临时文件
-      await this.cleanupTempFiles(manifest.metadata.tempFiles);
-
       // 更新元数据
       manifest.metadata.totalCards = validCount;
 
@@ -27749,9 +27730,6 @@ class IntermediateKnowledgeIndexer {
           errorStack: error?.stack || "",
         }
       );
-      if (manifest.metadata.tempFiles && manifest.metadata.tempFiles.length > 0) {
-        await this.cleanupTempFiles(manifest.metadata.tempFiles);
-      }
       // 🆕 处理 error 为 undefined 的情况
       const errorMessage = error?.message || String(error) || "未知错误";
       const errorDetails = {
@@ -27775,6 +27753,7 @@ class IntermediateKnowledgeIndexer {
       });
       return null;
     } finally {
+      KnowledgeBaseIndexer.cleanupTempFiles(manifest.metadata.tempFiles, TEMP_FILE_PREFIX, publication?.generation);
       KnowledgeBaseUtils.endCircularReferenceNotificationSession(circularNotificationSessionId)
     }
 
@@ -28560,14 +28539,6 @@ class IntermediateKnowledgeIndexer {
       MNLog.error(error, "IntermediateKnowledgeIndexer: saveIndexManifest");
       throw error;
     }
-  }
-
-  /**
-   * 清理临时文件
-   */
-  static async cleanupTempFiles(tempFiles) {
-    // 临时文件会在临时目录自动清理
-    // MNUtil 不提供删除文件的方法
   }
 
   /**

@@ -19,6 +19,8 @@ function makeFixture() {
 function run() {
   const cleanDir = makeFixture();
   try {
+    fs.writeFileSync(path.join(cleanDir, 'docs', 'Note (100%).md'), '# Note\n');
+    fs.appendFileSync(path.join(cleanDir, 'AGENTS.md'), '[note](<docs/Note (100%).md> "read")\n');
     const res = checkDocsHygiene(cleanDir);
     assert.strictEqual(res.ok, true, `Expected clean fixture to pass: ${res.errors.join('; ')}`);
   } finally {

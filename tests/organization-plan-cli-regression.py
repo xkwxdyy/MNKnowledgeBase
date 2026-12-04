@@ -63,14 +63,17 @@ class FakeBridge:
             return {'items': [{'snapshotId': 'RECOVERY', 'restorable': True}]}
         raise AssertionError(route)
 
+    def write_snapshot(self, value):
+        path = self.directory / 'snapshot.json'
+        previous = path.stat().st_mtime_ns if path.exists() else 0
+        path.write_text(json.dumps(value))
+        if path.stat().st_mtime_ns == previous:
+            os.utime(path, ns=(previous + 1000000, previous + 1000000))
+
     def invoke(self, note, command, progress=None):
         self.invocations.append(command)
         if command == 'mnkbOrganizationExport':
-            path = self.directory / 'snapshot.json'
-            previous = path.stat().st_mtime_ns if path.exists() else 0
-            path.write_text(json.dumps(snapshot()))
-            if path.stat().st_mtime_ns == previous:
-                os.utime(path, ns=(previous + 1000000, previous + 1000000))
+            self.write_snapshot(snapshot())
             if self.export_error:
                 raise self.export_error
             return {'ran': True}
@@ -116,7 +119,13 @@ class OrganizationClientTests(unittest.TestCase):
         self.bridge = FakeBridge(self.directory)
         self.patches = contextlib.ExitStack()
         self.patches.enter_context(mock.patch.object(cli, 'core', side_effect=hash_json))
-        self.patches.enter_context(mock.patch.object(cli.time, 'sleep', return_value=None))
+        # Poll deadlines advance only when the synthetic transport waits.
+        clock = mock.Mock(wraps=cli.time)
+        clock.monotonic.return_value = 0.0
+        def advance(seconds):
+            clock.monotonic.return_value += seconds
+        clock.sleep.side_effect = advance
+        self.patches.enter_context(mock.patch.object(cli, 'time', clock))
 
     def tearDown(self):
         self.patches.close()
@@ -476,7 +485,7 @@ class CreationBridge(FakeBridge):
     def invoke(self, note, command, progress=None):
         if command == 'mnkbOrganizationExport':
             self.invocations.append(command)
-            (self.directory / 'snapshot.json').write_text(json.dumps(self.current))
+            self.write_snapshot(self.current)
             return {'ran': True}
         request = cli.load(self.directory / 'request.json')
         if not request['action'].startswith('create'):

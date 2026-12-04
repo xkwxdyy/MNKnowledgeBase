@@ -20,6 +20,7 @@ function fixture() {
     readJSON(file) {
       try { return JSON.parse(files.get(file)) } catch { return undefined }
     },
+    writeText(file, value) { files.set(file, value); return true },
     writeJSON(file, data) { files.set(file, JSON.stringify(data)); return true },
     moveFileToTempFolder(file) { return files.delete(file) },
     delay: async () => {},
@@ -174,6 +175,31 @@ async function historyBuild() {
   assert.equal(baseline?.metadata.totalCards, 1, messages.join('\n'))
   const repeat = await build()
   assert.equal(repeat.parts[0].filename, baseline.parts[0].filename, 'unchanged shard is reused')
+  const assertEmptyBatches = () => {
+    for (const [file, content] of files) if (file.startsWith('/temp/')) assert.equal(content, '', file);
+  }
+  assertEmptyBatches();
+
+  // Pause one real generation after staging and let a competing build publish normally.
+  let staged, resume;
+  const ready = new Promise(resolve => { staged = resolve });
+  const gate = new Promise(resolve => { resume = resolve });
+  const merge = Secondary.mergeTempFilesToParts;
+  Secondary.mergeTempFilesToParts = async function(manifest, ...args) {
+    Secondary.mergeTempFilesToParts = merge;
+    staged('/temp/' + manifest.metadata.tempFiles[0]);
+    await gate;
+    return merge.call(this, manifest, ...args);
+  }
+  const waiting = build();
+  const liveBatch = await ready, liveData = files.get(liveBatch);
+  assert.equal(JSON.parse(liveData).data[0].id, 'root');
+  assert(await build());
+  assert.equal(files.get(liveBatch), liveData);
+  resume();
+  assert.equal(await waiting, null, 'superseded generation detects the new manifest');
+  assertEmptyBatches();
+
   const oldPart = '/a/data/' + baseline.parts[0].filename
   const previous = files.get(manifestFile), previousPart = files.get(oldPart)
   note.title = note.noteTitle = 'new title'
@@ -191,6 +217,7 @@ async function historyBuild() {
       if (stage === 'database') native.dbFolder = '/b'
     }
     assert.equal(await build(), null, stage)
+    assertEmptyBatches()
     native.dbFolder = '/a'
     assert.equal(files.get(manifestFile), previous, stage)
     assert.equal(files.get(oldPart), previousPart, stage)

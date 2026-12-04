@@ -91,7 +91,7 @@ function checkDocsHygiene(repoRoot) {
     }
   }
 
-  const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+  const linkRe = /!?\[[^\]]*\]\(\s*(?:<([^>]+)>|((?:\\.|[^\s()\\]|\([^()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
   for (const filePath of collectActiveDocs(repoRoot)) {
     const raw = fs.readFileSync(filePath, 'utf8');
     const clean = stripCodeBlocks(raw);
@@ -100,11 +100,7 @@ function checkDocsHygiene(repoRoot) {
       linkRe.lastIndex = 0;
       let match;
       while ((match = linkRe.exec(line)) !== null) {
-        let target = match[1].trim();
-        if (target.startsWith('<') && target.endsWith('>')) {
-          target = target.slice(1, -1).trim();
-        }
-        target = target.split(/\s+/)[0];
+        const target = (match[1] || match[2]).replace(/\\([()])/g, '$1');
         if (
           !target ||
           target.startsWith('#') ||
@@ -115,11 +111,17 @@ function checkDocsHygiene(repoRoot) {
         ) {
           continue;
         }
-        const cleanTarget = decodeURIComponent(target.split('#')[0].split('?')[0]);
+        const relFile = path.relative(repoRoot, filePath).replace(/\\/g, '/');
+        let cleanTarget;
+        try {
+          cleanTarget = decodeURIComponent(target.split('#')[0].split('?')[0].replace(/%(?![\da-f]{2})/gi, '%25'));
+        } catch (_) {
+          errors.push(`[broken-link] ${relFile}:${idx + 1} -> ${target}`);
+          continue;
+        }
         if (!cleanTarget) continue;
         const resolved = path.resolve(path.dirname(filePath), cleanTarget);
         if (!fs.existsSync(resolved)) {
-          const relFile = path.relative(repoRoot, filePath).replace(/\\/g, '/');
           errors.push(`[broken-link] ${relFile}:${idx + 1} -> ${target}`);
         }
       }

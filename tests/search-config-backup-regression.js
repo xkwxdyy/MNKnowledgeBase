@@ -21,7 +21,7 @@ function fixture() {
   })
   const local = kv(), cloud = kv(), files = new Map(), choices = [], messages = []
   const note = { noteTitle: 'original', excerptText: 'quotation', comments: [],
-    appendTextComment(text) { this.comments.push({ type: 'textComment', text }) } }
+    appendTextComment(text) { this.comments.push({ type: 'TextNote', text }) } }
   const native = {
     clipboardText: '', tempFolder: '/tmp', UUID: () => 'fixture', copy(text) { this.clipboardText = text },
     showHUD: text => messages.push(text), undoGrouping: fn => fn(),

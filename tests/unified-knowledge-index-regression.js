@@ -643,6 +643,12 @@ async function pinkStepMainIndexExclusionAndSummaryRegression() {
     mergedNotes: () => [],
   };
 
+  const imageExcerpt = attach(propWithPink, mk('IMAGE_EXCERPT', '保留扫描摘录', 3));
+  imageExcerpt.note = { excerptPic: { paint: 'fixture-image' } };
+  Object.defineProperty(imageExcerpt, 'excerptPic', { get() { throw Error('cannot read wrapped image data'); } });
+  attach(propWithPink, mk('MERGED_EXCERPT', '保留合并摘录', 3, {
+    comments: [{ type: 'LinkNote', q_htext: '合并后的摘录文字' }]
+  }));
   const manifest = await unified.build([mainRoot], 'main', 'light', deps);
   const indexedCards = manifest.parts.flatMap(part => files.get('/data/' + part.filename).data);
   const indexedIds = new Set(indexedCards.map(c => c.id));
@@ -653,6 +659,8 @@ async function pinkStepMainIndexExclusionAndSummaryRegression() {
   assert.equal(indexedIds.has('FORMAL_PINK_CE'), true, 'formal pink counterexample card must remain indexed');
   assert.equal(indexedIds.has('EXCERPT_PINK'), true, 'pink card with excerptText must remain indexed');
 
+  assert(indexedIds.has('IMAGE_EXCERPT'), 'native image-only excerpts remain searchable');
+  assert(indexedIds.has('MERGED_EXCERPT'), 'native merged excerpts remain searchable through the read-only index view');
   const propWithPinkEntry = indexedCards.find(c => c.id === 'PROP_WITH_PINK');
   const propCleanEntry = indexedCards.find(c => c.id === 'PROP_CLEAN');
   assert.equal(propWithPinkEntry.pendingPinkCount, 3, '母命题应统计所有层级的未合并纯粉步骤子卡总数');

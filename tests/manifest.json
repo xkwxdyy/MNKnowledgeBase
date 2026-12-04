@@ -150,6 +150,7 @@
     "selected-subtree-supplementary-index-regression.js",
     "settings-reading-menu-regression.js",
     "standalone-package-regression.js",
+    "test-docs-hygiene.js",
     "subtree-export-integrity-regression.js",
     "synonym-library-lifecycle-regression.js",
     "synonym-library-workbench-regression.js",
