@@ -241,3 +241,175 @@ test('records replacement identity only when native lookup confirms it in the sa
   assert.equal(missing.run(), false);
   assert.equal(missing.receipt().state, 'error');
 });
+
+function lowLevelFixture(message, initialComments = [
+  { type: 'LinkNote', text: 'excerpt-1' },
+  { type: 'HtmlNote', text: '解释：' },
+  { type: 'PaintNote', text: '' },
+  { type: 'HtmlNote', text: 'Remark：' },
+  { type: 'TextNote', text: 'marginnote3app://note/OLD' },
+]) {
+  const comments = initialComments.map(c => ({ ...c }));
+  const native = {
+    noteId: 'TARGET',
+    notebookId: 'STUDY',
+    colorIndex: 3,
+    comments,
+    removeCommentsByIndexArr(indices) {
+      for (const idx of indices) comments.splice(idx, 1);
+    },
+    moveCommentsByIndexArr(indices, targetIndex) {
+      const sorted = indices.slice().sort((a, b) => a - b);
+      const picked = sorted.map(i => comments[i]);
+      const dest = targetIndex - sorted.filter(i => i < targetIndex).length;
+      for (let i = sorted.length - 1; i >= 0; i--) comments.splice(sorted[i], 1);
+      comments.splice(dest, 0, ...picked);
+    },
+  };
+  const control = { noteId: 'CARRIER', notebookId: 'STUDY', options: {} };
+  const request = control.options[ADDON_OPTIONS_KEY] = {
+    [KEYS.PENDING]: true,
+    [KEYS.RPC_ID]: 'rpc-ll-1',
+    [KEYS.MESSAGE]: message,
+  };
+  const notes = new Map([[native.noteId, native], [control.noteId, control]]);
+  const receipts = new Map();
+  const calls = [];
+  const errors = [];
+  const template = {
+    types: { 命题: { colorIndex: 10 }, 定义: { colorIndex: 2 } },
+    runUndoGroupingWithoutGlobalDBRefresh(fn, opts) { calls.push({ fn: 'undo', feature: opts && opts.feature }); return fn(); },
+    renewLinks(note) { calls.push({ fn: 'renewLinks', noteId: note.noteId }); },
+    getCardMigrationParent() { return { noteId: 'PARENT' }; },
+    toNoExcerptVersion(note, parent, opts) {
+      calls.push({ fn: 'toNoExcerptVersion', noteId: note.noteId, parentId: parent && parent.noteId, opts });
+      const replacement = { noteId: 'HOST_NOTE', notebookId: 'STUDY', comments };
+      notes.set(replacement.noteId, replacement);
+      return replacement;
+    },
+    ensureLegacyCardTemplate(note, noteType, opts) {
+      calls.push({ fn: 'ensureLegacyCardTemplate', noteId: note.noteId, noteType, opts });
+    },
+    moveCommentsArrToField(note, idxArg, field, flag) {
+      calls.push({ fn: 'moveCommentsArrToField', noteId: note.noteId, idxArg, field, flag });
+      return field === '证明';
+    },
+  };
+  const owner = {};
+  const deps = {
+    context: receiver => receiver === owner ? { studySetId: 'STUDY', database: 'test-db' } : null,
+    getNote: id => notes.get(id),
+    wrapNote: note => note,
+    runMakeCard: () => { throw new Error('should not invoke runMakeCard'); },
+    runAction: (note, params) => mod.runBridgeAction(note, params, true, template),
+    receiptPath: (context, rpcId) => context.database + '/' + rpcId,
+    readReceipt: file => receipts.get(file) || null,
+    writeReceipt: (file, value) => receipts.set(file, structuredClone(value)),
+    saveDatabase: () => true,
+    logError: error => errors.push(error),
+  };
+  return {
+    native, comments, request, calls, errors, notes, template, deps,
+    query: () => mod.queryCardCommandsForNote(owner, 'CARRIER', deps),
+    run: () => mod.runCardCommandForNote(owner, COMMAND_ID, 'CARRIER', deps),
+    receipt: () => receipts.get('test-db/' + request[KEYS.RPC_ID]),
+  };
+}
+
+test('removeComments deletes specified HtmlNote/TextNote indices and protects LinkNote and PaintNote', () => {
+  const ok = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=2,4,5&expectedCount=5');
+  assert.deepEqual(ok.query().map(c => c.id), [COMMAND_ID]);
+  assert.equal(ok.run(), true);
+  assert.equal(ok.receipt().state, 'completed');
+  assert.deepEqual(ok.comments.map(c => c.type), ['LinkNote', 'PaintNote']);
+
+  // LinkNote excerpt is strictly forbidden
+  const linkGuard = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=1&expectedCount=5');
+  assert.equal(linkGuard.run(), false);
+  assert.equal(linkGuard.receipt().state, 'error');
+  assert.equal(linkGuard.comments.length, 5);
+  assert.match(String(linkGuard.errors[0]), /BRIDGE_EXCERPT_COMMENT_PROTECTED/);
+
+  // PaintNote is rejected by default
+  const paintGuard = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=3&expectedCount=5');
+  assert.equal(paintGuard.run(), false);
+  assert.equal(paintGuard.comments.length, 5);
+  assert.match(String(paintGuard.errors[0]), /BRIDGE_PAINT_COMMENT_PROTECTED/);
+
+  // PaintNote allowed only with explicit allowPaint=true
+  const paintOk = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=3&expectedCount=5&allowPaint=true');
+  assert.equal(paintOk.run(), true);
+  assert.equal(paintOk.comments.length, 4);
+  assert.equal(paintOk.comments.some(c => c.type === 'PaintNote'), false);
+
+  // expectedCount mismatch blocks deletion
+  const mismatch = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=2&expectedCount=9');
+  assert.equal(mismatch.run(), false);
+  assert.equal(mismatch.comments.length, 5);
+  assert.match(String(mismatch.errors[0]), /BRIDGE_COMMENT_COUNT_MISMATCH/);
+});
+
+test('moveComments reorders contiguous and non-contiguous indices cleanly', () => {
+  const f = lowLevelFixture('mnknowledgebase?action=moveComments&noteId=TARGET&indices=2,5&toIndex=1&expectedCount=5');
+  assert.equal(f.run(), true);
+  assert.deepEqual(f.comments.map(c => c.text), ['excerpt-1', '解释：', 'marginnote3app://note/OLD', '', 'Remark：']);
+
+  const bad = lowLevelFixture('mnknowledgebase?action=moveComments&noteId=TARGET&indices=2&toIndex=9&expectedCount=5');
+  assert.equal(bad.run(), false);
+  assert.match(String(bad.errors[0]), /BRIDGE_MOVE_TARGET_OUT_OF_RANGE/);
+});
+
+test('receipts reject wrong rows, ignored native moves and missing fields', () => {
+  const deletion = lowLevelFixture('mnknowledgebase?action=removeComments&noteId=TARGET&indices=2');
+  deletion.native.removeCommentsByIndexArr = () => deletion.comments.pop();
+  const movement = lowLevelFixture('mnknowledgebase?action=moveComments&noteId=TARGET&indices=2&toIndex=5');
+  movement.native.moveCommentsByIndexArr = () => {};
+  const field = lowLevelFixture('mnknowledgebase?action=moveCommentToField&noteId=TARGET&field=missing&index=2');
+  for (const f of [deletion, movement, field]) {
+    assert.equal(f.run(), false);
+    assert.equal(f.receipt().state, 'error');
+  }
+});
+
+test('a missing or repeated native undo callback cannot apply an unacknowledged second write', () => {
+  const native = {};
+  const template = vm.runInNewContext('(class {' + sourceBetween(
+    '  static runUndoGroupingWithoutGlobalDBRefresh(', '  static async runUndoGroupingWithoutGlobalDBRefreshAsync('
+  ) + '})', { MNUtil: native });
+  let writes = 0, pending;
+  native.undoGroupingNotRefresh = fn => { pending = fn; };
+  assert.throws(() => template.runUndoGroupingWithoutGlobalDBRefresh(() => writes++), /同步/);
+  pending();
+  assert.equal(writes, 0);
+  native.undoGroupingNotRefresh = fn => { fn(); fn(); };
+  template.runUndoGroupingWithoutGlobalDBRefresh(() => writes++);
+  assert.equal(writes, 1);
+});
+
+test('renewLinks, toNoExcerpt, ensureTemplateFields and moveCommentToField execute cleanly via bus', () => {
+  const rl = lowLevelFixture('mnknowledgebase?action=renewLinks&noteId=TARGET');
+  assert.equal(rl.run(), true);
+  assert.ok(rl.calls.some(c => c.fn === 'renewLinks'));
+
+  const ne = lowLevelFixture('mnknowledgebase?action=toNoExcerpt&noteId=TARGET');
+  assert.equal(ne.run(), true);
+  assert.equal(ne.receipt().resultNoteId, 'HOST_NOTE');
+  assert.ok(ne.calls.some(c => c.fn === 'toNoExcerptVersion'));
+
+  const et = lowLevelFixture('mnknowledgebase?action=ensureTemplateFields&noteId=TARGET&noteType=%E5%91%BD%E9%A2%98');
+  assert.equal(et.run(), true);
+  assert.equal(et.native.colorIndex, 10);
+  assert.ok(et.calls.some(c => c.fn === 'ensureLegacyCardTemplate' && c.noteType === '命题' && c.opts.preserveLinks === true));
+
+  const etNoColor = lowLevelFixture('mnknowledgebase?action=ensureTemplateFields&noteId=TARGET&noteType=%E5%91%BD%E9%A2%98&setColor=false');
+  assert.equal(etNoColor.run(), true);
+  assert.equal(etNoColor.native.colorIndex, 3);
+
+  const etBad = lowLevelFixture('mnknowledgebase?action=ensureTemplateFields&noteId=TARGET&noteType=UNKNOWN');
+  assert.equal(etBad.run(), false);
+  assert.equal(etBad.receipt().state, 'skipped');
+
+  const mf = lowLevelFixture('mnknowledgebase?action=moveCommentToField&noteId=TARGET&field=%E8%AF%81%E6%98%8E&index=5');
+  assert.equal(mf.run(), true);
+  assert.ok(mf.calls.some(c => c.fn === 'moveCommentsArrToField' && c.field === '证明' && Array.isArray(c.idxArg) && c.idxArg[0] === 4));
+});

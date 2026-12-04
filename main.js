@@ -2223,6 +2223,24 @@ JSB.newAddon = function(mainPath){
               })
               break
             }
+            case 'removeComments':
+            case 'moveComments':
+            case 'renewLinks':
+            case 'toNoExcerpt':
+            case 'ensureTemplateFields': {
+              const parsed = KnowledgeBaseBridgeCardCommands.parseBridgeActionMessage(message)
+              if (!parsed) {
+                MNUtil.showHUD('卡片操作参数无效：' + action)
+                break
+              }
+              const targetNote = MNNote.new(parsed.noteId, false)
+              if (!targetNote || !targetNote.noteId) {
+                MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              KnowledgeBaseBridgeCardCommands.runBridgeAction(targetNote, parsed, false)
+              break
+            }
             default:
               MNUtil.showHUD('不支持的操作：' + action)
               break;

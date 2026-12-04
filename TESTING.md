@@ -44,6 +44,6 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库制卡目标。支持普通与不链接父卡的归类制卡。跨插件消息和其他知识库动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标，仅开放 `makeCard`（含不链接父卡的归类制卡）与 6 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`）。跨插件消息和其他未白名单化的知识库动作不会出现在该入口。
 
-回执保存在宿主本机数据库目录的 `data/mnkb-organization/bridge-rpc/` 下，按 `rpcId` 对账。只有回执进入 `completed` 并包含已核对的 `resultNoteId` 才能按完成处理。`skipped` 表示此次未执行制卡，`deferred` 表示后台识别尚未完成且本次未排队。识别完成后用新编号提交。`running` 或 `error` 时先检查现场，再决定是否重试。已记录的编号不会再次执行。HTTP 请求成功或命令从菜单消失均不足以确认写入。
+回执保存在宿主本机数据库目录的 `data/mnkb-organization/bridge-rpc/` 下，按 `rpcId` 对账。只有回执进入 `completed` 并包含已核对的 `resultNoteId` 才能按完成处理。`skipped` 表示此次未执行动作，`deferred` 表示后台识别尚未完成且本次未排队。识别完成后用新编号提交。`running` 或 `error` 时先检查现场，再决定是否重试。已记录的编号不会再次执行。HTTP 请求成功或命令从菜单消失均不足以确认写入。
