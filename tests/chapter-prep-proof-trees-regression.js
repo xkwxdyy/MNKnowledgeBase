@@ -435,6 +435,49 @@ function createHarness() {
     }
   }
 
+  for (const mode of ['auto','in-place']) {
+    const h = createHarness(), prep = h.ctx.KnowledgeBaseChapterPrep, target = h.nodes.get('PROP_OUTLINE');
+    const manual = h.makeNode('HAND_AUTHORED', '我的批注', 3, false);
+    manual.appendTextComment('独立记录'); target.addChild(manual);
+    const plan = {schema:'mnkb.chapter-prep.v1',requestId:'manual-'+mode,indexSources:['main'],
+      scopedCleanups:[],newClassifications:[],newLeafShells:[],proofTrees:[{targetRef:target.noteId,
+        replaceExistingPinkSteps:true,pinkSyncMode:mode,steps:[{title:'新证明步骤',paragraphs:['新正文']}]}]};
+    const result = await prep.apply(h.owner,plan,prep.preview(h.owner,plan));
+    assert.deepEqual(Array.from(result.updatedProofNodeIds || []),[]);
+    assert.deepEqual(Array.from(result.replacedPinkProofNodeIds || []),[]);
+    assert.ok(result.protectedPinkProofNodeIds.includes(manual.noteId));
+    assert.equal(manual.noteTitle,'我的批注');
+    assert.deepEqual(manual.comments,[{type:'TextNote',text:'独立记录'}]);
+    assert.equal(manual.parentNote,target);
+    assert.equal(target.childNotes.length,mode==='auto'?2:1);
+  }
+
+  {
+    const h = createHarness(), prep = h.ctx.KnowledgeBaseChapterPrep, target = h.nodes.get('PROP_OUTLINE');
+    const plan = {schema:'mnkb.chapter-prep.v1',requestId:'outline-1',indexSources:['main'],
+      scopedCleanups:[],newClassifications:[],newLeafShells:[],proofTrees:[{targetRef:target.noteId,
+        mode:'outline',replaceExistingPinkSteps:true,pinkSyncMode:'replace',requiredRefs:['BASE_COMPACT','BASE_COMPACT'],
+        steps:[{title:'证明梗概'}]}]};
+    const apply = async id => {plan.requestId = id; return prep.apply(h.owner,plan,prep.preview(h.owner,plan));};
+    await apply('outline-1');
+    const [container, step] = target.childNotes;
+    assert.ok(container.comments[0].text.endsWith('marginnote4app://note/BASE_COMPACT)'));
+    assert.equal(container.comments.length,1);
+    const replay = await apply('outline-2');
+    assert.deepEqual(Array.from(replay.createdProofNodeIds || []),[]);
+    assert.deepEqual(target.childNotes.map(n=>n.noteId),[container.noteId,step.noteId]);
+    plan.proofTrees[0].steps[0].title = '修订梗概';
+    await apply('outline-3');
+    assert.deepEqual(target.childNotes.map(n=>n.noteTitle),[container.noteTitle,'修订梗概']);
+    assert.equal(target.childNotes[0].noteId,container.noteId);
+    h.ctx.Database.sharedInstance().deleteBookNote(container.noteId);
+    const currentStep = target.childNotes[0];
+    const repaired = await apply('outline-4');
+    assert.equal(repaired.createdProofNodeIds.length,1);
+    assert.ok(target.childNotes.includes(currentStep));
+    assert.equal(target.childNotes.length,2);
+  }
+
   // 2. Schema validation catches forbidden proof patterns
   {
     const h = createHarness();

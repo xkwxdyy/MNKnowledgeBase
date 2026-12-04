@@ -1779,20 +1779,15 @@ var KnowledgeBaseResearchAtoms = (function () {
 
   function deliverAtomsToPinner(plan, pinExportPayload, owner, record, receiptJsonPath) {
     const jsonText = JSON.stringify(pinExportPayload, null, 2);
-    let copied = false, broadcasted = false, copyError = '', broadcastError = '';
-    const delivery = { copied: false, broadcasted: false, status: 'not-sent' };
+    let copied = false, attempted = false, broadcasted = false, copyError = '', broadcastError = '';
     const token = 'atoms-pin-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
-    if (owner && record) {
-      if (!(owner._mnkbPinnerDeliveries instanceof Map)) owner._mnkbPinnerDeliveries = new Map();
-      while (owner._mnkbPinnerDeliveries.size >= 8) owner._mnkbPinnerDeliveries.delete(owner._mnkbPinnerDeliveries.keys().next().value);
-      record.pinnerDelivery = delivery;
-      owner._mnkbPinnerDeliveries.set(token, {
-        record,
-        databaseFolder: MNUtil.dbFolder,
-        packageId: plan.pinPlan.packageId,
-        path: receiptJsonPath
-      });
-    }
+    const delivery = { requestId: token, copied: false, broadcasted: false, status: 'not-sent' };
+    if (!(owner._mnkbPinnerDeliveries instanceof Map)) owner._mnkbPinnerDeliveries = new Map();
+    while (owner._mnkbPinnerDeliveries.size >= 8) owner._mnkbPinnerDeliveries.delete(owner._mnkbPinnerDeliveries.keys().next().value);
+    const pending = { delivery, sending: true, databaseFolder: MNUtil.dbFolder, packageId: plan.pinPlan.packageId,
+      pinCount: pinExportPayload.pins.length, path: receiptJsonPath };
+    record.pinnerDelivery = delivery;
+    owner._mnkbPinnerDeliveries.set(token, pending);
     try {
       if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.copy === 'function') {
         MNUtil.copy(jsonText);
@@ -1803,31 +1798,39 @@ var KnowledgeBaseResearchAtoms = (function () {
     }
     try {
       if (copied && typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.postNotification === 'function') {
+        delivery.copied = true;
         delivery.status = 'unconfirmed';
+        // Persist the outgoing attempt before handing it to Pinner so replay cannot send it twice.
+        Runtime.writeJSON(receiptJsonPath, record);
         let msg = 'mnpinner?action=importPinJSON&source=clipboard&packageId=' + encodeURIComponent(plan.pinPlan.packageId);
         msg += '&placement=current&requestId=' + encodeURIComponent(token) + '&replyNotificationName=MNKBChapterPinnerReply';
         if (plan.pinPlan.targetNodeId) msg += '&targetNodeId=' + encodeURIComponent(plan.pinPlan.targetNodeId);
+        attempted = true;
         MNUtil.postNotification('AddonBroadcast', { message: msg });
         broadcasted = true;
       }
     } catch (err) {
       broadcastError = text(err && err.message || err);
+      broadcasted = !['not-sent', 'unconfirmed'].includes(delivery.status);
+    } finally {
+      pending.sending = false;
     }
-    logAtoms(copied && broadcasted ? 'INFO' : 'WARN', 'deliverToPinner', '已生成并推送 MNPinner 证明工作台', {
+    delivery.copied = copied;
+    delivery.broadcasted = broadcasted;
+    if (!attempted) {
+      delivery.status = 'not-sent';
+      owner._mnkbPinnerDeliveries.delete(token);
+    }
+    logAtoms(copied && broadcasted ? 'INFO' : 'WARN', 'deliverToPinner', 'MNPinner 证明工作台投递状态', {
       requestId: plan.requestId,
       packageId: plan.pinPlan.packageId,
       pinCount: Array.isArray(pinExportPayload.pins) ? pinExportPayload.pins.length : 0,
+      status: delivery.status,
       copied,
       broadcasted,
       copyError: copyError || undefined,
       broadcastError: broadcastError || undefined
     });
-    delivery.copied = copied;
-    delivery.broadcasted = broadcasted;
-    if (!broadcasted) {
-      delivery.status = 'not-sent';
-      if (owner && owner._mnkbPinnerDeliveries) owner._mnkbPinnerDeliveries.delete(token);
-    }
     return delivery;
   }
 
@@ -1895,6 +1898,10 @@ var KnowledgeBaseResearchAtoms = (function () {
       const allReused = (prepared.itemActions || []).every((action, i) =>
         action.existingCardId && action.existingCardId === prior.slotMap[slots[i]]);
       if (allReused && prepared.itemActions.length === slots.length) {
+        if (plan.pinPlan && prior.pinExportPayload && prior.pinnerDelivery?.status === 'not-sent') {
+          deliverAtomsToPinner(plan, prior.pinExportPayload, owner, prior, path + '.json');
+          Runtime.writeJSON(path + '.json', prior);
+        }
         return Object.assign(clone(prior), { replayed: true, createdIds: [], createdClassificationIds: [], reusedSlots: slots });
       }
     }
@@ -2185,10 +2192,12 @@ var KnowledgeBaseResearchAtoms = (function () {
       persist();
       await progress.close();
 
+      const deliveryLabels = { 'not-sent': '未发出', unconfirmed: '尚无导入回执', received: '已接收，等待导入回执',
+        complete: '已确认导入', failed: '导入失败', cancelled: '已取消导入' };
       const summaryMsg = '已导入原子卡片：新建 ' + createdLeafIds.length + ' 张'
         + (reusedSlots.length > 0 ? ('，复用 ' + reusedSlots.length + ' 张') : '')
         + (createdClassificationIds.length > 0 ? ('（新建归类 ' + createdClassificationIds.length + ' 张）') : '')
-        + (plan.pinPlan ? ('，已推送 ' + plan.pinPlan.items.length + ' 条 Pin') : '');
+        + (plan.pinPlan ? ('，' + plan.pinPlan.items.length + ' 条 Pin ' + deliveryLabels[record.pinnerDelivery.status]) : '');
       try {
         if (typeof Application !== 'undefined' && Application && typeof Application.sharedInstance === 'function') {
           Application.sharedInstance().showHUD(summaryMsg, owner.window, 2.2);

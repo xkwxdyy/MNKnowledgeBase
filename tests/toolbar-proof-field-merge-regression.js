@@ -13,8 +13,8 @@ const moveStart = mnutils.indexOf('MNNote.prototype.moveCommentsByIndexArr =');
 const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');
 assert.ok(moveStart >= 0 && classEnd > 0);
 
-function fixture(title, record = true) {
-  const h = harness({ proofRecord: record, nativeProvenance: true });
+function fixture(title, record = true, nativeProvenance = true) {
+  const h = harness({ proofRecord: record, nativeProvenance });
   const hud = [], backlinks = [], events = [], delayed = [], refreshed = [];
   let popup, groups = 0, insideGroup = false;
   const host = vm.createContext({
@@ -197,6 +197,63 @@ function fixture(title, record = true) {
     assert.equal(f.root.childNotes.length, field === '证明' ? 0 : 1);
     assert.equal(f.hud.length, field === '证明' ? 0 : 1);
     assert.deepEqual(f.root.comments.slice(-3).map(c => c.testTag), ['application','tail','standalone']);
+  }
+  for (const [insertAt, hasCheck, hasExcerpt] of [[0, false, false], [1, true, true]]) {
+    const f = fixture('');
+    f.root.comments.unshift(comment('parent-excerpt', '相同文字', { commentId: 'PARENT-EXCERPT' }));
+    f.root.mergeInsertAt = insertAt;
+    if (!hasCheck) {
+      f.child.comments.splice(1);
+      delete f.root.comments[0].commentId;
+      delete f.child.comments[0].commentId;
+    }
+    if (hasExcerpt) f.child.excerptText = '子卡摘录';
+    await f.actions.mergeIntoParentNoteAndMoveToProofArea({ focusNote: f.child });
+    assert.deepEqual(f.hud, []);
+    assert.equal(f.groups(), 1);
+    assert.equal(f.root.childNotes.length, 0);
+    const field = f.Template.findFieldObjectByNormalizedName(f.root, '证明');
+    const indices = Array.from(field.excludingFieldBlockIndexArr);
+    const tags = indices.map(i => f.root.comments[i].testTag);
+    assert.deepEqual(tags.slice(0, -1), hasExcerpt ? ['existing', 'excerpt:CHILD', 'new', 'inline', 'checked'] : ['existing', 'new']);
+    const record = f.h.record.resolve(f.root, f.root.MNComments.map((_, index) => ({ index })), indices, f.Template);
+    assert.deepEqual(Array.from(record.warnings), []);
+    assert.equal(record.groups.length, 1);
+    assert.deepEqual(Array.from(record.groups[0].consumeIndices, i => f.root.comments[i].testTag), tags.slice(1, -1));
+    assert.equal(f.root.comments[0].testTag, 'parent-excerpt');
+    assert.deepEqual(f.root.comments.slice(-3).map(c => c.testTag), ['application', 'tail', 'standalone']);
+    assert.deepEqual(f.root.comments.filter(c => c.collapsed).map(c => c.testTag), hasCheck ? tags.slice(1, -1) : []);
+  }
+  {
+    const f = fixture('', true, false);
+    f.root.comments.unshift(comment('parent-excerpt', '相同文字'));
+    f.root.mergeInsertAt = 0;
+    f.child.comments.splice(1);
+    delete f.child.comments[0].commentId;
+    await f.actions.mergeIntoParentNoteAndMoveToProofArea({ focusNote: f.child });
+    assert.match(f.hud.join(' '), /位置存在歧义/);
+    assert.deepEqual(f.root.comments.slice(0, 3).map(c => c.testTag), ['new', 'parent-excerpt', 'proof']);
+  }
+  {
+    const f = fixture('原子卡标题');
+    f.root.mergeInsertAt = 0;
+    const mergeInto = f.h.Note.prototype.mergeInto;
+    f.h.Note.prototype.mergeInto = function(target) {
+      target.appendMarkdownComment(f.h.api.createHtmlMarkdownText(this.title, 'none'));
+      this.title = '';
+      return mergeInto.call(this, target);
+    };
+    await f.actions.mergeIntoParentNoteAndMoveToProofArea({ focusNote: f.child });
+    assert.deepEqual(f.hud, []);
+    const proof = f.Template.findFieldObjectByNormalizedName(f.root, '证明');
+    const indices = Array.from(proof.excludingFieldBlockIndexArr);
+    const record = f.h.record.resolve(f.root, f.root.MNComments.map((_, index) => ({ index })), indices, f.Template);
+    assert.equal(record.groups.length, 1);
+    const [node] = record.groups[0].nodes;
+    assert.equal(node.title, '原子卡标题');
+    assert.equal(node.headingIndex, indices[1]);
+    assert.equal(node.contents[0].index, indices[2]);
+    assert.equal(f.root.comments[indices[2]].testTag, 'new');
   }
   for (const fail of [false, true]) {
     const f = fixture('title');

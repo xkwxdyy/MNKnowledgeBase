@@ -39,6 +39,31 @@ var KnowledgeBaseProofMergeRecord = (function () {
     const json = JSON.stringify(payload, sortedJson);
     return digest(json);
   }
+  // Successive single-card merges can promote the same physical child through
+  // several recorded ancestors. Only a single ancestry chain proves its owner.
+  function reconcilePromotedChildren(nodes) {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const owners = new Map();
+    for (const node of nodes) for (const child of node.retainedChildren || []) {
+      if (!owners.has(child.id)) owners.set(child.id, []);
+      owners.get(child.id).push(node);
+    }
+    for (const [childId, claims] of owners) {
+      if (claims.length < 2) continue;
+      // Records put parents before descendants. Do not infer ownership between
+      // siblings, independent roots, or duplicate entries on the same owner.
+      const deepest = claims[claims.length - 1];
+      const ancestors = new Set();
+      for (let current = byId.get(deepest.parentId); current; current = byId.get(current.parentId)) {
+        ancestors.add(current);
+      }
+      const promoted = claims.slice(0, -1);
+      if (new Set(claims).size !== claims.length || !promoted.every(node => ancestors.has(node))) continue;
+      for (const node of promoted) {
+        node.retainedChildren = node.retainedChildren.filter(child => child.id !== childId);
+      }
+    }
+  }
   function readAt(raw, markerIndex, record) {
     requireValue(!record.pending, '上次证明合并尚未完成，请先核对或撤销该次操作');
     requireValue(Array.isArray(record.nodes) && record.nodes.length && Array.isArray(record.entries), '证明结构记录不完整');
@@ -85,7 +110,9 @@ var KnowledgeBaseProofMergeRecord = (function () {
       node.contents.sort((left, right) => left.order - right.order);
       node.contents.forEach(content => { delete content.order; });
     }
-    return { key: record.key, markerIndex, nodes: Array.from(nodes.values()), consumeIndices };
+    const resolvedNodes = Array.from(nodes.values());
+    reconcilePromotedChildren(resolvedNodes);
+    return { key: record.key, markerIndex, nodes: resolvedNodes, consumeIndices };
   }
   // All record offsets are relative to the adjacent native marker. Insertion
   // before the entire group changes no offsets; edits inside it fail closed.
@@ -315,6 +342,7 @@ var KnowledgeBaseProofMergeRecord = (function () {
             if (raw[i].commentId) entry.commentId = String(raw[i].commentId);
             entries.push(entry);
           });
+          reconcilePromotedChildren(d.nodes);
           const record = { version: 1, key: d.key, nodes: d.nodes, entries };
           readAt(raw, marker, record);
           const ready = pack(record);

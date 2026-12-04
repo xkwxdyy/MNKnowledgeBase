@@ -177,3 +177,34 @@ mergeOne(withProtected,fixedRows[2]);
 mergeOne(withProtected,fixedRows[0]);
 restoreAcrossBatches(withProtected,[['A',[]],['C',[]]],[['A',[]],['保留的归类',[]],['C',[]]]);
 assert.equal(withProtected.childNotes[1].noteId,fixedRows[1].noteId);
+
+const grand = new Note('GRAND',[comment('grand-field','证明',{type:'HtmlNote'})]);
+const outer = grand.addChild(new Note('OUTER',[comment('outer-field','证明',{type:'HtmlNote'})],{title:'A'}));
+const inner = outer.addChild(new Note('INNER',[comment('inner','正文')],{title:'P'}));
+const kept = inner.addChild(new Note('KEPT',[comment('keep','保留')],{title:'K'}));
+mergeOne(outer,inner);
+mergeOne(grand,outer);
+assert.deepEqual(grand.childNotes.map(n=>n.noteId),[kept.noteId]);
+const marker = grand.comments.find(row=>host.record.isMarker(row.text));
+const prefix = '<!--mnkb-proof-tree:';
+const stored = JSON.parse(decodeURIComponent(marker.text.slice(prefix.length,-3)));
+delete stored.checksum;
+assert.deepEqual(stored.nodes.find(n=>n.sourceNoteId===outer.noteId).retainedChildren || [],[]);
+const innerOwner = stored.nodes.find(n=>n.sourceNoteId===inner.noteId);
+assert.deepEqual(innerOwner.retainedChildren.map(c=>c.id),[kept.noteId]);
+function loadStoredRecord(record) {
+  const checksum = require('node:crypto').createHash('sha256').update(JSON.stringify(record)).digest('hex');
+  marker.text = prefix + encodeURIComponent(JSON.stringify({...record,checksum})).replace(/-/g,'%2D') + '-->';
+}
+const oldRecord = structuredClone(stored);
+oldRecord.nodes.find(n=>n.sourceNoteId===outer.noteId).retainedChildren = [{id:kept.noteId,order:0}];
+const ambiguous = structuredClone(oldRecord);
+ambiguous.nodes.push({id:'other',parentId:null,order:1,sourceNoteId:'ANOTHER-ROOT',title:'其他',
+  retainedChildren:[{id:kept.noteId,order:0}]});
+loadStoredRecord(ambiguous);
+const conflict = core.restorePlan(app.prepareProofStructureWorkbenchData(grand,'证明'));
+assert.equal(conflict.nodes.length,0);
+assert.ok(conflict.warnings.some(w=>w.includes('多个上级')));
+loadStoredRecord(oldRecord);
+restoreAcrossBatches(grand,[['A',[['P',[]]]]],[['A',[['P',[['K',[]]]]]]]);
+assert.equal(grand.childNotes[0].childNotes[0].childNotes[0].noteId,kept.noteId);

@@ -1637,8 +1637,11 @@ class KnowledgeBaseTemplate {
     let blockResult;
     let blockError;
     let didThrow = false;
+    let accepting = true, called = false;
 
     const executeBlock = () => {
+      if (!accepting || called) return;
+      called = true;
       try { blockResult = block(); }
       catch (error) { blockError = error; didThrow = true; throw error; }
       return blockResult;
@@ -1669,6 +1672,7 @@ class KnowledgeBaseTemplate {
       didThrow = true;
       blockError = error;
     } finally {
+      accepting = false;
       if (util) {
         suppressedNotebookId = util._suppressedRefreshAfterDBChangedNotebookId || notebookId || "";
         util._suppressRefreshAfterDBChangedDepth = previousSuppressDepth;
@@ -1702,6 +1706,7 @@ class KnowledgeBaseTemplate {
     if (didThrow) {
       throw blockError;
     }
+    if (!called) throw new Error("原生撤销分组没有同步执行，操作已停止");
     if (refreshError) {
       throw refreshError;
     }
@@ -3732,7 +3737,12 @@ class KnowledgeBaseTemplate {
         const convertedNote = this.convertNoteToClassificationNote(note, true, true, true, {
           undoGrouping: options.undoGrouping,
           deferFinalIndexSync: options.deferFinalIndexSync,
+          requireSuccessfulWrite: options.requireSuccessfulWrite,
         })
+        if (!convertedNote && options.requireSuccessfulWrite === true) {
+          this._finishMakeCardPerf(perf, { status: "skipped", mode: "classificationNotConverted" });
+          return null;
+        }
         if (focus && convertedNote && typeof convertedNote.focusInMindMap === "function") {
           convertedNote.focusInMindMap(0.3)
         }
@@ -3752,7 +3762,7 @@ class KnowledgeBaseTemplate {
           mode: "quickReadingUnsupportedColor",
           colorIndex: quickReadingPolicy.colorIndex,
         });
-        return note
+        return options.requireSuccessfulWrite === true ? null : note
       }
       if (quickReadingPolicy.mode === "rough") {
         let processedNote = note
@@ -4049,12 +4059,18 @@ class KnowledgeBaseTemplate {
         stepStart = this._makeCardPerfNow();
         const madeNote = this.makeCard(processedNote, addToReview, reviewEverytime, {
           silent: options.silent,
+          requireSynchronous: options.requireSynchronous,
+          requireSuccessfulWrite: options.requireSuccessfulWrite,
           preserveExistingFieldContent: options.preserveExistingFieldContent,
           throwOnFailure: options.throwOnFailure === true,
           noteType: lockedNoteType,
           deferFinalIndexSync: options.deferFinalIndexSync,
           staleIds: sourceNoteId ? [sourceNoteId] : [],
         })
+        if (madeNote === null && options.requireSuccessfulWrite === true) {
+          processedNote = null;
+          return;
+        }
         if (options.throwOnFailure === true && !madeNote) throw new Error("制卡未返回完成卡片")
         processedNote = madeNote || processedNote
         this._recordMakeCardPerf(perf, "normal.makeCard", stepStart, { addToReview, reviewEverytime });
@@ -4083,7 +4099,7 @@ class KnowledgeBaseTemplate {
       //   noteId: note.noteId,
       //   totalDurationMs: Date.now() - startTime
       // })
-      this._finishMakeCardPerf(perf, { status: "success", mode: "normal" });
+      this._finishMakeCardPerf(perf, { status: processedNote ? "success" : "skipped", mode: "normal" });
       return processedNote
     } catch (error) {
       this._finishMakeCardPerf(perf, {
@@ -4142,10 +4158,11 @@ class KnowledgeBaseTemplate {
             true,    // addToReview
             true,    // reviewEverytime
             false,   // focus - 关键：批量操作时不聚焦
-            { undoGrouping: false, requireSynchronous: true, throwOnFailure: true }
+            { undoGrouping: false, requireSynchronous: true, requireSuccessfulWrite: true, throwOnFailure: true }
           );
 
           if (madeNote) successCount++;
+          else if (madeNote === null) skippedCount++;
           else failedCount++;
 
           // 每处理 10 个卡片显示一次进度
@@ -34065,8 +34082,7 @@ class ProofMergeCheckFoldSession {
     return comments.map(comment => this.valueText(comment.commentId));
   }
 
-  verifyIds(record, comments, tokens) {
-    const ids = this.commentIds(record.note, comments);
+  verifyIds(record, comments, tokens, ids = this.commentIds(record.note, comments)) {
     tokens.forEach((token, index) => {
       if (token.commentId && token.commentId !== ids[index]) {
         throw new Error("评论稳定标识与记录的位置不一致，已停止自动折叠");
@@ -34104,16 +34120,60 @@ class ProofMergeCheckFoldSession {
     return comments;
   }
 
-  commit(record, tokens, expectedKeys) {
-    const comments = this.comments(record.note);
-    const keys = comments.map(comment => this.key(comment));
+  commit(record, tokens, expectedKeys, comments, keys, ids) {
     if (tokens.length !== keys.length || expectedKeys.length !== keys.length ||
         keys.some((key, index) => key !== expectedKeys[index])) {
       throw new Error("证明合并后的评论位置无法确认，已停止自动折叠");
     }
-    this.verifyIds(record, comments, tokens);
+    this.verifyIds(record, comments, tokens, ids);
     record.tokens = tokens;
     record.keys = keys;
+  }
+
+  nativeMergeInsertionIndex(record, source, before, after, afterKeys, afterIds, extra) {
+    const count = record.tokens.length;
+    const added = source.tokens.length + extra;
+    if (!added) return count;
+    const matches = (owner, from, to) => owner.keys[from] === afterKeys[to] &&
+      (!owner.tokens[from].commentId || owner.tokens[from].commentId === afterIds[to]);
+
+    // Removing the inserted block must leave the old destination in its original order.
+    let last = 0;
+    while (last < count && matches(record, last, last)) last++;
+    let first = count;
+    while (first > 0 && matches(record, first - 1, first - 1 + added)) first--;
+
+    const sourceId = this.noteId(source.note).toUpperCase();
+    const hasSourceProvenance = comment => String(comment.type) !== "LinkNote" &&
+      this.valueText(comment.noteid || comment.noteId).toUpperCase() === sourceId;
+    if (first < last && !before.some(hasSourceProvenance)) {
+      // Newly assigned provenance can distinguish equal rows without comment IDs.
+      after.forEach((comment, index) => {
+        if (!hasSourceProvenance(comment)) return;
+        first = Math.max(first, index - added + 1);
+        last = Math.min(last, index - extra);
+      });
+    }
+    let insertion = -1;
+    for (let index = first; index <= last; index++) {
+      const excerpt = after[index];
+      if (extra && (String(excerpt.type) !== "LinkNote" ||
+          String(excerpt.noteid || excerpt.noteId || "").toUpperCase() !== sourceId)) continue;
+      if (!source.tokens.every((_, offset) => matches(source, offset, index + extra + offset))) continue;
+      if (insertion >= 0) throw new Error("合并评论的位置存在歧义，已停止归位");
+      insertion = index;
+    }
+    if (insertion < 0) throw new Error("证明合并后的评论位置无法确认，已停止归位");
+    return insertion;
+  }
+
+  alignNativeHeading(target, heading) {
+    const record = this.records.get(heading.target);
+    this.check(record);
+    const headingIndex = record.tokens.findIndex(token => token.nativeHeading === heading);
+    const sourceIndex = record.tokens.findIndex(token => token.originNoteId === this.noteId(heading.source));
+    if (headingIndex < 0 || sourceIndex < 0) throw new Error("无法核对合并标题的位置");
+    if (headingIndex > sourceIndex) KnowledgeBaseTemplate.moveCommentsToInsertionIndex(target, [headingIndex], sourceIndex);
   }
 
   observe(record, name, original, args, receiver) {
@@ -34124,9 +34184,15 @@ class ProofMergeCheckFoldSession {
       const title = receiver.title;
       const plain = title && typeof title.toNoBracketPrefixContent === "function"
         ? title.toNoBracketPrefixContent() : title;
-      this.nativeHeading = title ? { source: receiver, target: this.noteId(args[0]),
+      const heading = title ? { source: receiver, target: this.noteId(args[0]),
         text: HtmlMarkdownUtils.createHtmlMarkdownText(plain, args[1] || "none") } : null;
-      try { return original.apply(receiver, args); }
+      this.nativeHeading = heading;
+      try {
+        const result = original.apply(receiver, args);
+        // A non-tail merge can put the body before the title MNUtils just wrote.
+        if (heading?.displaced) this.alignNativeHeading(args[0], heading);
+        return result;
+      }
       finally { this.nativeHeading = previous; }
     }
     if (this.proofRecord && !this.proofRecordStarted) {
@@ -34167,27 +34233,36 @@ class ProofMergeCheckFoldSession {
     const after = this.comments(record.note);
     const afterKeys = after.map(comment => this.key(comment));
     if (verifyMove) verifyMove(after);
+    let afterIds;
 
     if (name === "merge") {
       this.mergedCount++;
       if (this.proofRecord) this.proofRecord.merged(this.noteId(sourceRecord.note));
       const extra = after.length - before.length - sourceComments.length;
       if (extra !== 0 && extra !== 1) throw new Error("合并摘录的实际评论数量异常，已停止自动折叠");
+      let insertion = before.length;
+      if (this.allowNonAppendMerge) {
+        afterIds = this.commentIds(record.note, after);
+        insertion = this.nativeMergeInsertionIndex(record, sourceRecord, before, after, afterKeys, afterIds, extra);
+        if (insertion < before.length && this.nativeHeading?.appended) this.nativeHeading.displaced = true;
+      }
+      const insertedTokens = sourceRecord.tokens.slice();
+      const insertedKeys = sourceRecord.keys.slice();
       if (extra === 1) {
-        const excerpt = after[before.length];
+        const excerpt = after[insertion];
         if (!excerpt || String(excerpt.type) !== "LinkNote" ||
             String(excerpt.noteid || excerpt.noteId || "").toUpperCase() !== this.noteId(sourceRecord.note).toUpperCase()) {
           throw new Error("合并摘录的来源无法验证，已停止自动折叠");
         }
         const excerptToken = { originNoteId: this.noteId(sourceRecord.note), originalIndex: "excerpt", fold: sourceRecord.excerptFold };
         if (this.proofRecord) this.proofRecord.excerpt(excerptToken, excerptToken.originNoteId, this.hasExcerpt(sourceRecord.note));
-        tokens.push(excerptToken);
-        keys.push(afterKeys[before.length]);
+        insertedTokens.unshift(excerptToken);
+        insertedKeys.unshift(afterKeys[insertion]);
       } else if (sourceRecord.excerptFold && this.hasExcerpt(sourceRecord.note)) {
         throw new Error("原卡片摘录没有出现在合并结果中，已停止自动折叠");
       }
-      tokens = tokens.concat(sourceRecord.tokens);
-      keys = keys.concat(sourceRecord.keys);
+      tokens = tokens.slice(0, insertion).concat(insertedTokens, tokens.slice(insertion));
+      keys = keys.slice(0, insertion).concat(insertedKeys, keys.slice(insertion));
     } else if (name === "removeCommentByIndex") {
       const index = Math.min(Number(args[0]), length - 1);
       if (!Number.isInteger(index) || index < 0) throw new Error("删除评论的索引无效，已停止自动折叠");
@@ -34255,12 +34330,13 @@ class ProofMergeCheckFoldSession {
         keys.splice(destination, 0, afterKeys[destination]);
       }
     }
-    this.commit(record, tokens, keys);
+    this.commit(record, tokens, keys, after, afterKeys, afterIds);
     const heading = this.nativeHeading;
-    if (heading && name === "appendMarkdownComment" && after.length === before.length + 1 &&
+    if (heading && !heading.appended && name === "appendMarkdownComment" && after.length === before.length + 1 &&
         heading.target === this.noteId(receiver) && String(args[0]) === heading.text) {
-      this.proofRecord.heading(receiver, heading.source);
-      this.nativeHeading = null;
+      if (this.proofRecord) this.proofRecord.heading(receiver, heading.source);
+      if (this.allowNonAppendMerge) record.tokens[record.tokens.length - 1].nativeHeading = heading;
+      heading.appended = true;
     }
     return result;
   }
@@ -34273,7 +34349,7 @@ class ProofMergeCheckFoldSession {
     const names = ["appendMarkdownComment", "appendTextComment", "appendNoteLink", "removeCommentByIndex",
       "removeCommentsByIndices", "moveComment", "sortCommentsByNewIndices", "replaceWithMarkdownComment",
       "replaceWithTextComment", "convertLinksToNewVersion", "merge"];
-    if (this.proofRecord) names.push("mergeInto");
+    if (this.proofRecord || this.allowNonAppendMerge) names.push("mergeInto");
     const installed = new Map();
     this.records.forEach(record => names.forEach(name => {
       let owner = record.note;
@@ -34359,8 +34435,9 @@ class ProofMergeCheckFoldSession {
     return indices;
   }
 
-  run(operation, trackFieldPositions = false) {
+  run(operation, { trackFieldPositions = false, allowNonAppendMerge = false } = {}) {
     if (!this.enabled && !this.proofRecord && !trackFieldPositions) return operation();
+    this.allowNonAppendMerge = allowNonAppendMerge;
     const previous = ProofMergeCheckFoldSession.current;
     try {
       this.install();
@@ -34424,7 +34501,7 @@ class HtmlMarkdownUtils {
   static mergeDescendantsIntoProof(rootNote, firstLevelType) {
     const sources = this.getProofMergeCandidates(rootNote);
     if (!sources.length) return false;
-    return this.mergeSourcesIntoProof(rootNote, sources, true, () => {
+    return this.mergeSourcesIntoProof(rootNote, sources, { includeOriginalTail: true }, () => {
       this.upwardMergeWithStyledComments(rootNote, firstLevelType);
     });
   }
@@ -34432,10 +34509,10 @@ class HtmlMarkdownUtils {
   static mergeChildIntoProof(rootNote, child) {
     const sources = this.getProofMergeCandidates(rootNote, [child]);
     if (!sources.length || String(child.parentNote?.noteId) !== String(rootNote.noteId)) return false;
-    return this.mergeSourcesIntoProof(rootNote, sources, false, () => child.mergeInto(rootNote));
+    return this.mergeSourcesIntoProof(rootNote, sources, { allowNonAppendMerge: true }, () => child.mergeInto(rootNote));
   }
 
-  static mergeSourcesIntoProof(rootNote, sources, includeOriginalTail, merge) {
+  static mergeSourcesIntoProof(rootNote, sources, { includeOriginalTail, allowNonAppendMerge }, merge) {
     KnowledgeBaseTemplate.requireMergeField(rootNote, "证明");
     const session = this.createProofMergeSession(rootNote, sources);
     return session.run(() => {
@@ -34449,7 +34526,7 @@ class HtmlMarkdownUtils {
       }
       KnowledgeBaseTemplate.dedupeApplicationLinksForNewLinkComments(rootNote, previousLinks);
       return true;
-    }, true);
+    }, { trackFieldPositions: true, allowNonAppendMerge });
   }
 
   static icons = {

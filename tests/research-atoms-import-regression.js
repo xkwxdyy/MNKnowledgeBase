@@ -808,7 +808,33 @@ const flush = async () => {
     const preview = h.Atoms.preview(h.owner, swPkg);
     assert.equal(preview.counts.pinCount, 2);
     assert.match(h.Atoms.describe(preview), /MNPinner/);
-    const receipt = await h.Atoms.apply(h.owner, swPkg, preview);
+    const send = h.ctx.MNUtil.postNotification;
+    h.ctx.MNUtil.postNotification = undefined;
+    const first = await h.Atoms.apply(h.owner, swPkg, preview);
+    assert.equal(first.pinnerDelivery.status, 'not-sent');
+    assert.match(h.huds.at(-1), /Pin 未发出/);
+
+    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8'), h.ctx);
+    let token;
+    const reply = result => h.ctx.KnowledgeBaseChapterPrep.handlePinnerReply(h.owner, { userInfo: {
+      action: 'importPinJSON', requestId: token, result: { ...result, requestId: token, packageId: swPkg.pinPlan.packageId }
+    } });
+    const creates = h.calls.filter(c => c[0] === 'create').length;
+    h.ctx.MNUtil.postNotification = (name, info) => {
+      send(name, info);
+      token = new URLSearchParams(info.message.split('?')[1]).get('requestId');
+      reply({ ok: true, status: 'received' }); // Pinner may respond in the native call.
+    };
+    const replay = () => h.Atoms.apply(h.owner, swPkg, h.Atoms.preview(h.owner, swPkg));
+    const receipt = await replay();
+    assert.equal(receipt.pinnerDelivery.status, 'received');
+    assert.equal(receipt.pinnerDelivery.requestId, token);
+    assert.equal((await replay()).pinnerDelivery.status, 'received');
+    assert.equal(reply({ ok: true, status: 'completed', targetNodeId: 'target', imported: 1 }), false);
+    assert.equal(reply({ ok: true, status: 'completed', targetNodeId: 'target', imported: 1, verifiedExisting: 1 }), true);
+    assert.equal((await replay()).pinnerDelivery.status, 'complete');
+    assert.equal(h.calls.filter(c => c[0] === 'create').length, creates);
+    assert.equal(h.calls.filter(c => c[0] === 'broadcast').length, 1);
     assert.equal(receipt.status, 'complete');
     assert.equal(existingSwProp.childNotes.length, 1);
     assert.equal(existingSwProp.childNotes[0].noteTitle, '“所需知识”相关命题');
@@ -819,6 +845,21 @@ const flush = async () => {
     assert.equal(pinJson.pins[0].title, '【命题】von Neumann 二次换位子定理');
     assert.equal(pinJson.pins[1].noteId, receipt.slotMap['$slot:sw_atom_1']);
     assert.ok(h.calls.some(c => c[0] === 'broadcast' && c[1] === 'AddonBroadcast' && String(c[2]).includes('packageId=pkg-sw-workbench')));
+
+    const uncertain = { ...swPkg, requestId: 'uncertain-pin-send' };
+    let attempts = 0;
+    h.ctx.MNUtil.postNotification = (name, info) => {
+      attempts++;
+      token = new URLSearchParams(info.message.split('?')[1]).get('requestId');
+      throw Error('native transport threw after dispatch');
+    };
+    const runUncertain = () => h.Atoms.apply(h.owner, uncertain, h.Atoms.preview(h.owner, uncertain));
+    assert.equal((await runUncertain()).pinnerDelivery.status, 'unconfirmed');
+    assert.match(h.huds.at(-1), /尚无导入回执/);
+    assert.equal((await runUncertain()).pinnerDelivery.status, 'unconfirmed');
+    assert.equal(attempts, 1);
+    assert.equal(reply({ ok: true, status: 'completed', targetNodeId: 'target', imported: 2 }), true);
+    assert.equal((await runUncertain()).pinnerDelivery.status, 'complete');
   }
 
   // 11. MNNotification progress reporter emits stage updates outside undoGrouping and closes on both success and failure

@@ -177,7 +177,7 @@ function harness(options = {}) {
       }));
       if (this.mergeFault === 'wrong-excerpt') additions[0].noteid = 'UNEXPECTED-SOURCE';
       if (this.mergeFault === 'reorder') additions.reverse();
-      this.comments.push(...additions); this.revision++;
+      this.comments.splice(this.mergeInsertAt ?? this.comments.length, 0, ...additions); this.revision++;
       sourceNote.groupNoteId = this.noteId;
       return this;
     }
