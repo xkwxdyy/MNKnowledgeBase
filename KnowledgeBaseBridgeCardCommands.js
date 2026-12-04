@@ -22,13 +22,245 @@
     renewLinks: new Set(['action', 'noteId', 'id']),
     toNoExcerpt: new Set(['action', 'noteId', 'id']),
     ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor']),
+    setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
   const active = new Set();
-
+  const UNCHANGED_WIDTH_REASON_RE = /^(?:unchanged|no[_-]?change|already[_-]?(?:set|at[_-]?width|same)|same[_-]?width)$/i;
+  const NON_FATAL_SKIP_WIDTH_REASON_RE = /^(?:skipped|unsupported|notebook[_-]?mismatch|collapsed|folded|branch[_-]?(?:closed|folded|collapsed)|hidden|unmounted|not[_-]?(?:mounted|visible|loaded|in[_-]?mindmap|on[_-]?map|found)|node[_-]?not[_-]?(?:mounted|visible|loaded|found)|reference|reference[_-]?note|invalid[_-]?target)$/i;
 
   function readKey(dict, key) {
     if (!dict) return undefined;
     return typeof dict.objectForKey === 'function' ? dict.objectForKey(key) : dict[key];
+  }
+
+  function isUnchangedWidthReason(reason) {
+    return typeof reason === 'string' && UNCHANGED_WIDTH_REASON_RE.test(reason.trim());
+  }
+
+  function isNonFatalSkipWidthReason(reason) {
+    return typeof reason === 'string' && NON_FATAL_SKIP_WIDTH_REASON_RE.test(reason.trim());
+  }
+
+  function normalizeSkippedEntries(rawSkipped, fallbackNoteId) {
+    if (!rawSkipped) return [];
+    let list;
+    try {
+      list = Array.isArray(rawSkipped) ? rawSkipped : Array.from(rawSkipped);
+    } catch (_) {
+      return [];
+    }
+    return list.map(item => {
+      if (typeof item === 'string') {
+        const text = item.trim();
+        return text ? { noteId: fallbackNoteId, reason: text } : { noteId: fallbackNoteId };
+      }
+      if (item && typeof item === 'object') {
+        const id = String(readKey(item, 'noteId') || readKey(item, 'noteid') || readKey(item, 'id') || fallbackNoteId || '');
+        const rawReason = readKey(item, 'reason') ?? readKey(item, 'error') ?? readKey(item, 'code') ?? readKey(item, 'message');
+        const out = { noteId: id };
+        if (rawReason !== undefined && rawReason !== null && String(rawReason).trim()) {
+          out.reason = String(rawReason).trim();
+        }
+        return out;
+      }
+      return { noteId: fallbackNoteId, reason: String(item) };
+    });
+  }
+
+  function normalizeNativeWidthResult(rawResult, noteId) {
+    if (!rawResult || typeof rawResult !== 'object') return null;
+    const ok = readKey(rawResult, 'ok') === true;
+    const rawUpdated = readKey(rawResult, 'updated');
+    const updated = Number.isFinite(Number(rawUpdated)) ? Number(rawUpdated) : 0;
+    const skipped = normalizeSkippedEntries(readKey(rawResult, 'skipped'), noteId);
+    const rawReason = readKey(rawResult, 'reason') ?? readKey(rawResult, 'error') ?? readKey(rawResult, 'code') ?? readKey(rawResult, 'message');
+    const reason = rawReason !== undefined && rawReason !== null && String(rawReason).trim()
+      ? String(rawReason).trim()
+      : null;
+    const out = { ok, updated, skipped };
+    if (reason) out.reason = reason;
+    return out;
+  }
+
+  function resolveStudyController(actionDeps) {
+    if (actionDeps && typeof actionDeps.getStudyController === 'function') {
+      return actionDeps.getStudyController();
+    }
+    if (actionDeps && Object.prototype.hasOwnProperty.call(actionDeps, 'studyController')) {
+      return actionDeps.studyController;
+    }
+    return typeof MNUtil !== 'undefined' && MNUtil ? MNUtil.studyController : null;
+  }
+
+  function resolveCurrentNotebookId(actionDeps) {
+    if (actionDeps && Object.prototype.hasOwnProperty.call(actionDeps, 'currentNotebookId')) {
+      return String(actionDeps.currentNotebookId || '').trim();
+    }
+    return typeof MNUtil !== 'undefined' && MNUtil && MNUtil.currentNotebookId
+      ? String(MNUtil.currentNotebookId).trim()
+      : '';
+  }
+
+  /**
+   * General Bridge `setWidth` primitive.
+   *
+   * Never delegates to `KnowledgeBaseTemplate.setNewImportedCardWidth` (which is reserved
+   * exclusively for newly created batch-import cards and throws an import-rollback message).
+   *
+   * Capability boundary: `StudyController.setMindMapNodeWidths` is the only JSB API for
+   * per-card mind-map width overrides (`MbBookNote` exposes no writable width property).
+   * Collapsed/unmounted nodes are reported as structured `skipped` results without
+   * auto-unfolding branches, stealing focus, or showing error HUD popups.
+   */
+  function applyBridgeSetWidth(note, width, template = KnowledgeBaseTemplate, actionDeps = null) {
+    const noteId = String(note && note.noteId || '').trim();
+    const notebookId = String(note && note.notebookId || '').trim();
+    if (!noteId || !notebookId) {
+      throw new Error('BRIDGE_TARGET_UNAVAILABLE');
+    }
+    const targetWidth = Number(width || 1072);
+    const currentNotebookId = resolveCurrentNotebookId(actionDeps);
+    if (currentNotebookId && notebookId !== currentNotebookId) {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: false,
+        applied: false,
+        changed: false,
+        unchanged: false,
+        updated: 0,
+        skipped: [{ noteId, reason: 'notebook_mismatch' }],
+        reason: 'notebook_mismatch',
+        state: 'skipped',
+        nativeResult: null,
+      };
+    }
+    const controller = resolveStudyController(actionDeps);
+    if (!controller || typeof controller.setMindMapNodeWidths !== 'function') {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: false,
+        applied: false,
+        changed: false,
+        unchanged: false,
+        updated: 0,
+        skipped: [{ noteId, reason: 'unsupported' }],
+        reason: 'unsupported',
+        state: 'skipped',
+        nativeResult: null,
+      };
+    }
+
+    let rawResult;
+    template.runUndoGroupingWithoutGlobalDBRefresh(() => {
+      rawResult = controller.setMindMapNodeWidths([{ noteId, width: targetWidth }], notebookId);
+    }, {
+      feature: 'mnknowledgebase.broadcast.setWidth',
+      finalRefreshAfterDBChanged: true,
+    });
+
+    const nativeResult = normalizeNativeWidthResult(rawResult, noteId);
+    if (!nativeResult) {
+      const error = new Error('BRIDGE_SET_WIDTH_FAILED: empty_native_result');
+      error.detail = null;
+      throw error;
+    }
+
+    if (nativeResult.ok && nativeResult.updated >= 1 && nativeResult.skipped.length === 0) {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: true,
+        applied: true,
+        changed: true,
+        unchanged: false,
+        updated: nativeResult.updated,
+        skipped: [],
+        reason: null,
+        state: 'completed',
+        nativeResult,
+      };
+    }
+
+    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length === 0 &&
+        (!nativeResult.reason || isUnchangedWidthReason(nativeResult.reason))) {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: true,
+        applied: true,
+        changed: false,
+        unchanged: true,
+        updated: 0,
+        skipped: [],
+        reason: nativeResult.reason || 'unchanged',
+        state: 'completed',
+        nativeResult,
+      };
+    }
+
+    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length > 0 &&
+        nativeResult.skipped.every(item => isUnchangedWidthReason(item.reason))) {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: true,
+        applied: true,
+        changed: false,
+        unchanged: true,
+        updated: 0,
+        skipped: nativeResult.skipped,
+        reason: nativeResult.skipped[0].reason || nativeResult.reason || 'unchanged',
+        state: 'completed',
+        nativeResult,
+      };
+    }
+
+    if (nativeResult.skipped.length > 0) {
+      const skipReason = (nativeResult.skipped[0] && nativeResult.skipped[0].reason) || nativeResult.reason || 'skipped';
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: nativeResult.ok,
+        applied: false,
+        changed: false,
+        unchanged: false,
+        updated: nativeResult.updated,
+        skipped: nativeResult.skipped,
+        reason: skipReason,
+        state: 'skipped',
+        nativeResult,
+      };
+    }
+
+    if ((nativeResult.ok && nativeResult.updated === 0 && nativeResult.reason) ||
+        (!nativeResult.ok && nativeResult.reason && isNonFatalSkipWidthReason(nativeResult.reason))) {
+      return {
+        action: 'setWidth',
+        noteId,
+        width: targetWidth,
+        ok: nativeResult.ok,
+        applied: false,
+        changed: false,
+        unchanged: false,
+        updated: nativeResult.updated,
+        skipped: [{ noteId, reason: nativeResult.reason }],
+        reason: nativeResult.reason,
+        state: 'skipped',
+        nativeResult,
+      };
+    }
+
+    const error = new Error(nativeResult.reason ? `BRIDGE_SET_WIDTH_FAILED: ${nativeResult.reason}` : 'BRIDGE_SET_WIDTH_FAILED');
+    error.detail = nativeResult;
+    throw error;
   }
 
   function parseNonNegativeInt(raw) {
@@ -149,6 +381,16 @@
       params.setColor = params.setColor !== false;
       return params;
     }
+    if (action === 'setWidth') {
+      if (params.width === undefined) {
+        params.width = 1072;
+      } else {
+        const w = parsePositiveInt(params.width);
+        if (w === null || w < 200 || w > 4000) return null;
+        params.width = w;
+      }
+      return params;
+    }
     return params;
   }
 
@@ -174,14 +416,20 @@
         if (wrapped && String(wrapped.noteId) === String(note.noteId)) wrapped.note = note;
         return wrapped;
       },
+      getStudyController: () => (typeof MNUtil !== 'undefined' && MNUtil ? MNUtil.studyController : null),
       runMakeCard: (note, params) => makeCardFromBroadcast(note, params, true),
-      runAction: (note, params) => runBridgeAction(note, params, true, KnowledgeBaseTemplate),
+      runAction: (note, params, actionDeps) => runBridgeAction(note, params, true, KnowledgeBaseTemplate, actionDeps),
       receiptPath: (context, rpcId) => KnowledgeBasePlanRuntime.paths().directory + '/bridge-rpc/' +
         KnowledgeBasePlanDigest.sha256(JSON.stringify([context.database, rpcId])) + '.json',
       readReceipt: file => KnowledgeBasePlanRuntime.readJSON(file),
       writeReceipt: (file, data) => KnowledgeBasePlanRuntime.writeJSON(file, data),
       saveDatabase: () => Database.sharedInstance().savedb(),
-      logError: error => KnowledgeBaseUtils.addErrorLog(error, COMMAND_ID),
+      logError: error => KnowledgeBaseUtils.addErrorLog(
+        error,
+        COMMAND_ID,
+        error && error.detail ? { detail: error.detail } : undefined,
+        false
+      ),
     };
   }
 
@@ -238,7 +486,7 @@
     return processedNote;
   }
 
-  function runBridgeAction(note, params, requireSynchronous = false, template = KnowledgeBaseTemplate) {
+  function runBridgeAction(note, params, requireSynchronous = false, template = KnowledgeBaseTemplate, actionDeps = null) {
     if (!note || !params || !params.action) return null;
     if (params.action === 'makeCard') {
       return makeCardFromBroadcast(note, params, requireSynchronous, template);
@@ -387,6 +635,10 @@
       });
       return note;
     }
+    if (params.action === 'setWidth') {
+      const width = Number(params.width || 1072);
+      return applyBridgeSetWidth(note, width, template, actionDeps);
+    }
     return null;
   }
 
@@ -402,10 +654,38 @@
     return [{ id: COMMAND_ID, title }];
   }
 
+  function sameReceiptValue(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) {
+      return a.length === b.length && a.every((item, index) => sameReceiptValue(item, b[index]));
+    }
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    return aKeys.length === bKeys.length && aKeys.every(key =>
+      Object.prototype.hasOwnProperty.call(b, key) && sameReceiptValue(a[key], b[key])
+    );
+  }
+
+  function buildSetWidthReceiptDetails(result) {
+    if (!result || typeof result !== 'object') return {};
+    const details = {};
+    if (typeof result.width === 'number') details.width = result.width;
+    if (typeof result.applied === 'boolean') details.applied = result.applied;
+    if (typeof result.changed === 'boolean') details.changed = result.changed;
+    if (typeof result.unchanged === 'boolean') details.unchanged = result.unchanged;
+    if (typeof result.updated === 'number') details.updated = result.updated;
+    if (Array.isArray(result.skipped)) details.skipped = result.skipped;
+    if (typeof result.reason === 'string' && result.reason) details.reason = result.reason;
+    if (result.nativeResult && typeof result.nativeResult === 'object') details.nativeResult = result.nativeResult;
+    return details;
+  }
+
   function saveReceipt(file, receipt, deps) {
     if (deps.writeReceipt(file, receipt) === false) throw new Error('BRIDGE_RECEIPT_WRITE_FAILED');
     const actual = deps.readReceipt(file);
-    if (!actual || Object.keys(receipt).some(key => actual[key] !== receipt[key])) {
+    if (!actual || Object.keys(receipt).some(key => !sameReceiptValue(actual[key], receipt[key]))) {
       throw new Error('BRIDGE_RECEIPT_UNVERIFIED');
     }
   }
@@ -430,27 +710,38 @@
       if (!target) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
       const wrapped = deps.wrapNote(target);
       if (!wrapped || String(wrapped.noteId) !== params.noteId) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
+      const actionDeps = {
+        getStudyController: deps.getStudyController,
+        currentNotebookId: context.studySetId,
+      };
       const result = params.action === 'makeCard'
         ? deps.runMakeCard(wrapped, params)
-        : deps.runAction(wrapped, params);
-      if (!result?.noteId) {
-        saveReceipt(file, { ...receipt, state: 'skipped' }, deps);
+        : deps.runAction(wrapped, params, actionDeps);
+      const setWidthDetails = params.action === 'setWidth' ? buildSetWidthReceiptDetails(result) : {};
+      if (!result?.noteId || result.state === 'skipped') {
+        saveReceipt(file, { ...receipt, state: 'skipped', ...setWidthDetails }, deps);
         return false;
       }
       const resultNoteId = String(result.noteId);
-      if (deps.saveDatabase() === false) {
+      if (result.changed !== false && deps.saveDatabase() === false) {
         throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       }
       const saved = deps.getNote(resultNoteId);
       if (!saved || String(saved.noteId) !== resultNoteId || String(saved.notebookId) !== context.studySetId) {
         throw new Error('BRIDGE_RESULT_UNVERIFIED');
       }
-      saveReceipt(file, { ...receipt, state: 'completed', resultNoteId }, deps);
+      saveReceipt(file, { ...receipt, state: 'completed', resultNoteId, ...setWidthDetails }, deps);
       return true;
     } catch (error) {
       deps.logError(error);
       const state = error?.code === 'KB_MAKE_CARD_NOT_READY' ? 'deferred' : 'error';
-      try { saveReceipt(file, { ...receipt, state }, deps); } catch (receiptError) { deps.logError(receiptError); }
+      const errorDetails = {
+        error: String(error && error.message ? error.message : error).slice(0, 240),
+      };
+      if (error && error.detail && typeof error.detail === 'object') {
+        errorDetails.nativeResult = error.detail;
+      }
+      try { saveReceipt(file, { ...receipt, state, ...errorDetails }, deps); } catch (receiptError) { deps.logError(receiptError); }
       return false;
     } finally {
       active.delete(file);
@@ -458,7 +749,7 @@
   }
 
   const api = { COMMAND_ID, ADDON_OPTIONS_KEY, KEYS, parseBridgeActionMessage, makeCardFromBroadcast,
-    runBridgeAction, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
+    applyBridgeSetWidth, runBridgeAction, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
   root.KnowledgeBaseBridgeCardCommands = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

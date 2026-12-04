@@ -2227,7 +2227,8 @@ JSB.newAddon = function(mainPath){
             case 'moveComments':
             case 'renewLinks':
             case 'toNoExcerpt':
-            case 'ensureTemplateFields': {
+            case 'ensureTemplateFields':
+            case 'setWidth': {
               const parsed = KnowledgeBaseBridgeCardCommands.parseBridgeActionMessage(message)
               if (!parsed) {
                 MNUtil.showHUD('卡片操作参数无效：' + action)

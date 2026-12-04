@@ -28,6 +28,7 @@ const focusCalls = [];
 const notes = {
   'NOTE-1': {
     noteId: 'NOTE-1',
+    notebookId: 'STUDY',
     noteTitle: '【定义 >> 测试】; 局部逆',
     focusInMindMap(duration) {
       focusCalls.push({ noteId: 'NOTE-1', duration });
@@ -35,6 +36,7 @@ const notes = {
   },
   'FOCUS-1': {
     noteId: 'FOCUS-1',
+    notebookId: 'STUDY',
     noteTitle: '【命题 >> 焦点测试】结论成立',
     focusInMindMap(duration) {
       focusCalls.push({ noteId: 'FOCUS-1', duration });
@@ -42,6 +44,7 @@ const notes = {
   },
   'CLS-1': {
     noteId: 'CLS-1',
+    notebookId: 'STUDY',
     noteTitle: '“局部道路连通拓扑空间 X”相关命题',
     colorIndex: 0,
     focusInMindMap(duration) {
@@ -51,6 +54,8 @@ const notes = {
 };
 
 let currentFocus = notes['FOCUS-1'];
+let widthResult = { ok: true, updated: 1, skipped: [] };
+const widthCalls = [];
 
 const context = vm.createContext({
   self: owner,
@@ -64,6 +69,13 @@ const context = vm.createContext({
   },
   MNUtil: {
     currentWindow: windowObj,
+    currentNotebookId: 'STUDY',
+    studyController: {
+      setMindMapNodeWidths(updates, notebookId) {
+        widthCalls.push({ updates: JSON.parse(JSON.stringify(updates)), notebookId });
+        return widthResult;
+      },
+    },
     parseURL(urlString) {
       const url = new URL(urlString);
       const params = {};
@@ -90,6 +102,9 @@ const context = vm.createContext({
     makeCard(targetNote, addToReview, reviewEverytime, opts) {
       makeCalls.push({ noteId: targetNote.noteId, addToReview, reviewEverytime, opts });
       return targetNote;
+    },
+    setNewImportedCardWidth() {
+      throw new Error('导入卡片宽度设置失败，请撤销本批导入后检查');
     },
   },
   KnowledgeBaseUtils: {
@@ -186,9 +201,24 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   assert.equal(makeCalls[4].noteId, 'CLS-1');
   assert.equal(makeCalls[4].addToReview, false);
 
+  // 8. setWidth via broadcast handles normal, already-at-width, and folded/skipped without errors or HUD popups.
+  const hudBeforeSetWidth = hudMessages.length;
+  for (const res of [
+    { ok: true, updated: 1, skipped: [] },
+    { ok: true, updated: 0, skipped: [] },
+    { ok: true, updated: 0, skipped: [{ noteId: 'NOTE-1', reason: 'collapsed' }] },
+  ]) {
+    widthResult = res;
+    await context.receiver.onAddonBroadcast({
+      userInfo: { message: 'mnknowledgebase?action=setWidth&noteId=NOTE-1&width=1072' },
+    });
+  }
+  assert.equal(widthCalls.length, 3);
+  assert.equal(hudMessages.length, hudBeforeSetWidth);
+
   assert.deepEqual(errors, []);
 
-  console.log('broadcast-make-card-regression passed: 7/7 cases verified');
+  console.log('broadcast-make-card-regression passed: 8/8 cases verified');
 })().catch((err) => {
   console.error(err);
   process.exitCode = 1;

@@ -44,6 +44,8 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标，仅开放 `makeCard`（含不链接父卡的归类制卡）与 6 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`）。跨插件消息和其他未白名单化的知识库动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标，仅开放 `makeCard`（含不链接父卡的归类制卡）与 7 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未白名单化的知识库动作不会出现在该入口。
 
 回执保存在宿主本机数据库目录的 `data/mnkb-organization/bridge-rpc/` 下，按 `rpcId` 对账。只有回执进入 `completed` 并包含已核对的 `resultNoteId` 才能按完成处理。`skipped` 表示此次未执行动作，`deferred` 表示后台识别尚未完成且本次未排队。识别完成后用新编号提交。`running` 或 `error` 时先检查现场，再决定是否重试。已记录的编号不会再次执行。HTTP 请求成功或命令从菜单消失均不足以确认写入。
+
+对于 `setWidth` 原语（默认 `1072`，支持 `200`–`4000`），所有宽度统一调用原生 `StudyController.setMindMapNodeWidths([{ noteId, width }], notebookId)`，不再复用批量导入专用的 `setNewImportedCardWidth` 报错文案，且 Bridge RPC 后台日志关闭弹窗（`showHUD = false`）。回执附加结构化字段 `width`、`applied`、`changed`、`unchanged`、`updated`、`skipped`、`reason` 与 `nativeResult`：正常改宽为 `state: 'completed'` 且 `changed: true`；卡片已达目标宽度（`ok: true, updated: 0` 且无非幂等跳过）按幂等成功记为 `state: 'completed'`、`applied: true`、`changed: false`、`unchanged: true`；当折叠、未挂载、宿主不支持或学习集不一致导致节点被跳过时，记为 `state: 'skipped'`、`applied: false`、`changed: false` 并保留 `skipped` / `reason` / `nativeResult`，不弹窗报错。因宿主 JSB 仅暴露 `StudyController.setMindMapNodeWidths`（`MbBookNote` 无直接宽度属性），折叠/未加载子卡不会自动展开父分支或抢夺焦点。

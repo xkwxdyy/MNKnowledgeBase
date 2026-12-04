@@ -26,3 +26,5 @@ MNUtil.studyController.setMindMapDefaultNodeWidth(1072, notebookId, "");
 默认宽度接口第三参数为空字符串时修改学习集默认值；`null`／`undefined` 在本次实测返回 `invalidChildMindMapNote`。导入流程仅使用单卡接口。整个学习集默认宽度和模板卡片本身保持原值。
 
 Mac 验收包括新建导入、整批撤销重做、手动宽度调整后重复制卡及完成请求重放。手动调整使用原生接口写入与单卡宽度调整相同的覆盖值，未模拟鼠标拖拽。131/131 离线脚本及冻结包专项通过；本次未验收 iPad。私有运行证据位于项目 `.tmp/card-width-20261114/`，不打包。
+
+> **职责边界**：`KnowledgeBaseTemplate.setNewImportedCardWidth` 仅用于新建导入批次（失败时提示撤销本批导入）。Bridge 通用 `setWidth` 原语（`KnowledgeBaseBridgeCardCommands.applyBridgeSetWidth`）对全部合法宽度（含 `1072`）统一直接调用 `StudyController.setMindMapNodeWidths`，将“已达目标宽度”按幂等成功处理（`changed: false, unchanged: true`），将折叠/未挂载/不支持等跳过情况结构化返回 `state: 'skipped'` 且不弹窗报错，不自动展开折叠分支。

@@ -248,7 +248,7 @@ function lowLevelFixture(message, initialComments = [
   { type: 'PaintNote', text: '' },
   { type: 'HtmlNote', text: 'Remark：' },
   { type: 'TextNote', text: 'marginnote3app://note/OLD' },
-]) {
+], { widthResult = { ok: true, updated: 1, skipped: [] }, hasWidthApi = true } = {}) {
   const comments = initialComments.map(c => ({ ...c }));
   const native = {
     noteId: 'TARGET',
@@ -275,7 +275,15 @@ function lowLevelFixture(message, initialComments = [
   const notes = new Map([[native.noteId, native], [control.noteId, control]]);
   const receipts = new Map();
   const calls = [];
+  const widthCalls = [];
   const errors = [];
+  let dbSaves = 0;
+  const studyController = hasWidthApi ? {
+    setMindMapNodeWidths(updates, notebookId) {
+      widthCalls.push({ updates: JSON.parse(JSON.stringify(updates)), notebookId });
+      return typeof widthResult === 'function' ? widthResult(updates, notebookId) : widthResult;
+    },
+  } : {};
   const template = {
     types: { 命题: { colorIndex: 10 }, 定义: { colorIndex: 2 } },
     runUndoGroupingWithoutGlobalDBRefresh(fn, opts) { calls.push({ fn: 'undo', feature: opts && opts.feature }); return fn(); },
@@ -294,22 +302,28 @@ function lowLevelFixture(message, initialComments = [
       calls.push({ fn: 'moveCommentsArrToField', noteId: note.noteId, idxArg, field, flag });
       return field === '证明';
     },
+    setNewImportedCardWidth(note) {
+      calls.push({ fn: 'setNewImportedCardWidth', noteId: note.noteId });
+      throw new Error('导入卡片宽度设置失败，请撤销本批导入后检查');
+    },
   };
   const owner = {};
   const deps = {
     context: receiver => receiver === owner ? { studySetId: 'STUDY', database: 'test-db' } : null,
     getNote: id => notes.get(id),
     wrapNote: note => note,
+    getStudyController: () => studyController,
     runMakeCard: () => { throw new Error('should not invoke runMakeCard'); },
-    runAction: (note, params) => mod.runBridgeAction(note, params, true, template),
+    runAction: (note, params, actionDeps) => mod.runBridgeAction(note, params, true, template, actionDeps),
     receiptPath: (context, rpcId) => context.database + '/' + rpcId,
     readReceipt: file => receipts.get(file) || null,
     writeReceipt: (file, value) => receipts.set(file, structuredClone(value)),
-    saveDatabase: () => true,
+    saveDatabase: () => { dbSaves += 1; return true; },
     logError: error => errors.push(error),
   };
   return {
-    native, comments, request, calls, errors, notes, template, deps,
+    native, comments, request, calls, widthCalls, errors, notes, template, deps, studyController,
+    dbSaves: () => dbSaves,
     query: () => mod.queryCardCommandsForNote(owner, 'CARRIER', deps),
     run: () => mod.runCardCommandForNote(owner, COMMAND_ID, 'CARRIER', deps),
     receipt: () => receipts.get('test-db/' + request[KEYS.RPC_ID]),
@@ -412,4 +426,177 @@ test('renewLinks, toNoExcerpt, ensureTemplateFields and moveCommentToField execu
   const mf = lowLevelFixture('mnknowledgebase?action=moveCommentToField&noteId=TARGET&field=%E8%AF%81%E6%98%8E&index=5');
   assert.equal(mf.run(), true);
   assert.ok(mf.calls.some(c => c.fn === 'moveCommentsArrToField' && c.field === '证明' && Array.isArray(c.idxArg) && c.idxArg[0] === 4));
+
+  const sw = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET');
+  assert.equal(sw.run(), true);
+  assert.equal(sw.calls.some(c => c.fn === 'setNewImportedCardWidth'), false);
+  assert.deepEqual(sw.widthCalls, [{ updates: [{ noteId: 'TARGET', width: 1072 }], notebookId: 'STUDY' }]);
+  assert.equal(sw.dbSaves(), 1);
+  assert.equal(sw.receipt().state, 'completed');
+  assert.equal(sw.receipt().applied, true);
+  assert.equal(sw.receipt().changed, true);
+  assert.equal(sw.receipt().unchanged, false);
+  assert.equal(sw.receipt().updated, 1);
+  assert.deepEqual(sw.receipt().skipped, []);
+  assert.deepEqual(sw.errors, []);
+
+  const swExplicit = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET&width=1072');
+  assert.equal(swExplicit.run(), true);
+  assert.equal(swExplicit.calls.some(c => c.fn === 'setNewImportedCardWidth'), false);
+  assert.deepEqual(swExplicit.widthCalls, [{ updates: [{ noteId: 'TARGET', width: 1072 }], notebookId: 'STUDY' }]);
+
+  const swOther = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET&width=880');
+  assert.equal(swOther.run(), true);
+  assert.equal(swOther.calls.some(c => c.fn === 'setNewImportedCardWidth'), false);
+  assert.deepEqual(swOther.widthCalls, [{ updates: [{ noteId: 'TARGET', width: 880 }], notebookId: 'STUDY' }]);
+  assert.equal(swOther.receipt().width, 880);
+  assert.equal(swOther.receipt().changed, true);
+
+  const swOutOfRange = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET&width=50');
+  assert.deepEqual(swOutOfRange.query(), []);
+  assert.equal(swOutOfRange.run(), false);
+});
+
+test('setWidth treats already-at-width cards as idempotent success without errors or redundant saves', () => {
+  for (const widthResult of [
+    { ok: true, updated: 0, skipped: [] },
+    { ok: true, updated: 0, skipped: [{ noteId: 'TARGET', reason: 'unchanged' }] },
+  ]) {
+    const f = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET&width=1072', undefined, { widthResult });
+    assert.equal(f.run(), true);
+    assert.equal(f.dbSaves(), 0);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.calls.some(c => c.fn === 'setNewImportedCardWidth'), false);
+    const r = f.receipt();
+    assert.equal(r.state, 'completed');
+    assert.equal(r.resultNoteId, 'TARGET');
+    assert.equal(r.width, 1072);
+    assert.equal(r.applied, true);
+    assert.equal(r.changed, false);
+    assert.equal(r.unchanged, true);
+    assert.equal(r.updated, 0);
+    assert.equal(r.reason, 'unchanged');
+  }
+});
+
+test('setWidth returns structured skipped receipts for folded, unmounted, or unsupported cards without import errors or popups', () => {
+  const cases = [
+    {
+      name: 'ok=true skipped collapsed',
+      opts: { widthResult: { ok: true, updated: 0, skipped: [{ noteId: 'TARGET', reason: 'collapsed' }] } },
+      expectedReason: 'collapsed',
+    },
+    {
+      name: 'ok=false skipped unmounted',
+      opts: { widthResult: { ok: false, updated: 0, skipped: [{ noteId: 'TARGET', reason: 'not_in_mindmap' }] } },
+      expectedReason: 'not_in_mindmap',
+    },
+    {
+      name: 'ok=false folded top-level reason without skipped array',
+      opts: { widthResult: { ok: false, updated: 0, reason: 'folded' } },
+      expectedReason: 'folded',
+    },
+    {
+      name: 'ObjC NSDictionary proxy skipped entry',
+      opts: {
+        widthResult: {
+          objectForKey(k) {
+            return {
+              ok: true,
+              updated: 0,
+              skipped: [{ objectForKey: sk => ({ noteId: 'TARGET', reason: 'node_not_mounted' }[sk]) }],
+            }[k];
+          },
+        },
+      },
+      expectedReason: 'node_not_mounted',
+    },
+    {
+      name: 'host lacks setMindMapNodeWidths',
+      opts: { hasWidthApi: false },
+      expectedReason: 'unsupported',
+    },
+  ];
+  for (const c of cases) {
+    for (const widthParam of ['', '&width=1072', '&width=900']) {
+      const f = lowLevelFixture(`mnknowledgebase?action=setWidth&noteId=TARGET${widthParam}`, undefined, c.opts);
+      assert.equal(f.run(), false, c.name);
+      assert.deepEqual(f.errors, [], `${c.name} must not logError or pop HUD`);
+      assert.equal(f.dbSaves(), 0, c.name);
+      assert.equal(f.calls.some(call => call.fn === 'setNewImportedCardWidth'), false, c.name);
+      const r = f.receipt();
+      assert.equal(r.state, 'skipped', c.name);
+      assert.equal(r.applied, false, c.name);
+      assert.equal(r.changed, false, c.name);
+      assert.equal(r.unchanged, false, c.name);
+      assert.equal(r.updated, 0, c.name);
+      assert.equal(r.reason, c.expectedReason, c.name);
+      assert.deepEqual(r.skipped, [{ noteId: 'TARGET', reason: c.expectedReason }], c.name);
+    }
+  }
+});
+
+test('setWidth hard host failure never emits import-rollback wording and default Bridge logError disables HUD', () => {
+  const f = lowLevelFixture('mnknowledgebase?action=setWidth&noteId=TARGET&width=1072', undefined, {
+    widthResult: { ok: false, updated: 0, error: 'internal_layout_error' },
+  });
+  assert.equal(f.run(), false);
+  assert.equal(f.errors.length, 1);
+  assert.match(String(f.errors[0].message), /BRIDGE_SET_WIDTH_FAILED: internal_layout_error/);
+  assert.doesNotMatch(String(f.errors[0].message), /导入卡片宽度设置失败/);
+  assert.equal(f.receipt().state, 'error');
+  assert.match(String(f.receipt().error), /BRIDGE_SET_WIDTH_FAILED: internal_layout_error/);
+  assert.deepEqual(f.receipt().nativeResult, { ok: false, updated: 0, skipped: [], reason: 'internal_layout_error' });
+
+  // Verify production defaultDeps().logError suppresses showHUD on Bridge RPC errors.
+  const errorLogCalls = [];
+  const win = {};
+  const owner = { window: win };
+  const control = {
+    noteId: 'CARRIER',
+    notebookId: 'STUDY',
+    options: {
+      [ADDON_OPTIONS_KEY]: {
+        [KEYS.PENDING]: '1',
+        [KEYS.RPC_ID]: 'rpc-hud-guard',
+        [KEYS.MESSAGE]: 'mnknowledgebase?action=setWidth&noteId=TARGET&width=1072',
+      },
+    },
+  };
+  const target = { noteId: 'TARGET', notebookId: 'STUDY' };
+  const receipts = new Map();
+  const sandbox = vm.createContext({
+    MNUtil: {
+      currentWindow: win,
+      currentNotebookId: 'STUDY',
+      dbFolder: '/tmp/db',
+      studyController: { setMindMapNodeWidths: () => null },
+    },
+    Database: {
+      sharedInstance: () => ({
+        getNoteById: id => ({ CARRIER: control, TARGET: target }[id] || null),
+        savedb: () => true,
+      }),
+    },
+    MNNote: { new: n => n },
+    KnowledgeBaseTemplate: { runUndoGroupingWithoutGlobalDBRefresh: fn => fn() },
+    KnowledgeBasePlanRuntime: {
+      paths: () => ({ directory: '/tmp/plan' }),
+      readJSON: file => receipts.get(file) || null,
+      writeJSON: (file, value) => { receipts.set(file, structuredClone(value)); return true; },
+    },
+    KnowledgeBasePlanDigest: { sha256: s => 'hash-' + s.length },
+    KnowledgeBaseUtils: {
+      addErrorLog(error, source, info, showHUD) {
+        errorLogCalls.push({ message: error && error.message, source, info, showHUD });
+      },
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseBridgeCardCommands.js'), 'utf8'), sandbox);
+  assert.equal(sandbox.KnowledgeBaseBridgeCardCommands.runCardCommandForNote(owner, COMMAND_ID, 'CARRIER'), false);
+  assert.equal(errorLogCalls.length, 1);
+  assert.equal(errorLogCalls[0].source, COMMAND_ID);
+  assert.equal(errorLogCalls[0].showHUD, false);
+  assert.match(errorLogCalls[0].message, /BRIDGE_SET_WIDTH_FAILED/);
+  assert.doesNotMatch(errorLogCalls[0].message, /导入卡片宽度设置失败/);
 });
