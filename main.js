@@ -85,6 +85,8 @@ JSB.newAddon = function(mainPath){
   KnowledgeBaseResearchCore.trace('addon.loaded')
   JSB.require('toolbarUsageExport');
   JSB.require('KnowledgeBaseCommentMove');
+  JSB.require('KnowledgeBaseSummaryCard');
+  JSB.require('KnowledgeBaseExcerptRemoval');
   JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 
@@ -2094,6 +2096,7 @@ JSB.newAddon = function(mainPath){
                 : null
               KnowledgeBaseBridgeCardCommands.makeCardFromBroadcast(targetNote, {
                 addToReview, reviewEverytime, linkParentNote, noteType, focus: shouldFocus,
+                allowSummary: parseBool(config.params.allowSummary, false),
               })
               break
             }
@@ -2102,6 +2105,12 @@ JSB.newAddon = function(mainPath){
               const targetNote = noteId ? MNNote.new(noteId, false) : MNNote.getFocusNote()
               if (!targetNote || !targetNote.noteId) {
                 MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              if ((targetNote.note || targetNote).summary) {
+                if (!parseBool(config.params.allowSummary, false)) throw new Error('BRIDGE_SUMMARY_OPT_IN_REQUIRED')
+                // The generic image primitives (including clipboard and post-write checks) live in MNUtils.
+                MNUtil.postNotification('AddonBroadcast', {message: message.replace(/mnknowledgebase\?/i, 'mnutils?')})
                 break
               }
               const shouldFocus = parseBool(config.params.focus, false)
@@ -2162,6 +2171,12 @@ JSB.newAddon = function(mainPath){
                 MNUtil.showHUD('未找到目标卡片')
                 break
               }
+              if ((targetNote.note || targetNote).summary) {
+                if (!parseBool(config.params.allowSummary, false)) throw new Error('BRIDGE_SUMMARY_OPT_IN_REQUIRED')
+                // The generic image primitives (including clipboard and post-write checks) live in MNUtils.
+                MNUtil.postNotification('AddonBroadcast', {message: message.replace(/mnknowledgebase\?/i, 'mnutils?')})
+                break
+              }
               const comments = targetNote.comments || (targetNote.note && targetNote.note.comments) || []
               const idx0 = rawIndex - 1
               const targetComment = comments[idx0]
@@ -2202,6 +2217,12 @@ JSB.newAddon = function(mainPath){
               const targetNote = MNNote.new(noteId, false)
               if (!targetNote || !targetNote.noteId) {
                 MNUtil.showHUD('未找到目标卡片')
+                break
+              }
+              if ((targetNote.note || targetNote).summary) {
+                const parsed = KnowledgeBaseBridgeCardCommands.parseBridgeActionMessage(message)
+                if (!parsed) throw new Error('BRIDGE_SUMMARY_PARAMS_INVALID')
+                KnowledgeBaseBridgeCardCommands.runBridgeAction(targetNote, parsed, false)
                 break
               }
               const rawIndexParam = config.params.index === undefined ? 'Z' : String(config.params.index).trim()

@@ -12,11 +12,12 @@
   });
   const BOOLEAN_PARAMS = new Set([
     'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
-    'allowPaint', 'preserveLinks', 'setColor',
+    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary',
   ]);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote']),
     removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
+    removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
@@ -24,6 +25,7 @@
     ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor']),
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
+  for (const schema of Object.values(ACTION_ALLOWED_PARAMS)) schema.add('allowSummary');
   const active = new Set();
   const UNCHANGED_WIDTH_REASON_RE = /^(?:unchanged|no[_-]?change|already[_-]?(?:set|at[_-]?width|same)|same[_-]?width)$/i;
   const NON_FATAL_SKIP_WIDTH_REASON_RE = /^(?:skipped|unsupported|notebook[_-]?mismatch|collapsed|folded|branch[_-]?(?:closed|folded|collapsed)|hidden|unmounted|not[_-]?(?:mounted|visible|loaded|in[_-]?mindmap|on[_-]?map|found)|node[_-]?not[_-]?(?:mounted|visible|loaded|found)|reference|reference[_-]?note|invalid[_-]?target)$/i;
@@ -337,6 +339,17 @@
       if (params.noteType !== undefined && params.noteType.length > 128) return null;
       return params;
     }
+    if (action === 'removeExcerptComment') {
+      params.index = parsePositiveInt(params.index);
+      params.expectedCount = parsePositiveInt(params.expectedCount);
+      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+      if (!uuid.test(params.noteId) || !uuid.test(params.excerptId) ||
+          params.noteId.toUpperCase() === params.excerptId.toUpperCase() ||
+          !params.index || !params.expectedCount || params.index > params.expectedCount ||
+          !/^[0-9a-f]{64}$/i.test(params.expectedRevision) ||
+          !['preview', 'remove'].includes(params.mode)) return null;
+      return params;
+    }
     if (action === 'removeComments') {
       const indices = parseOneBasedIndices(params.indices);
       if (!indices) return null;
@@ -436,12 +449,12 @@
   function getWritableTarget(id, studySetId, deps) {
     const target = deps.getNote(id);
     if (!target || String(target.noteId) !== id || String(target.notebookId) !== studySetId ||
-        target.hidden || target.flashcard || target.summary || target.groupNoteId ||
+        target.hidden || target.flashcard || target.groupNoteId ||
         (target.originNoteId && String(target.originNoteId) !== id)) return null;
     return target;
   }
 
-  function getRequest(owner, id, deps) {
+  function getRequest(owner, id, deps, includeDenied = false) {
     const context = deps.context(owner);
     if (!context) return null;
     const anchor = deps.getNote(id);
@@ -451,11 +464,17 @@
     const rpcId = readKey(values, KEYS.RPC_ID);
     if (typeof rpcId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(rpcId)) return null;
     const params = parseBridgeActionMessage(readKey(values, KEYS.MESSAGE));
-    if (!params || !getWritableTarget(params.noteId, context.studySetId, deps)) return null;
+    const target = params && getWritableTarget(params.noteId, context.studySetId, deps);
+    if (!target || (target.summary && !params.allowSummary && !includeDenied)) return null;
     return { context, params, rpcId, file: deps.receiptPath(context, rpcId) };
   }
 
+  function summaryCard() {
+    return typeof KnowledgeBaseSummaryCard !== 'undefined' ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard');
+  }
+
   function makeCardFromBroadcast(note, params, requireSynchronous = false, template = KnowledgeBaseTemplate) {
+    if ((note.note || note).summary) return runBridgeAction(note, {...params, action:'makeCard'}, requireSynchronous, template);
     const addToReview = params.addToReview ?? true;
     const reviewEverytime = params.reviewEverytime ?? false;
     const linkParentNote = params.linkParentNote ?? true;
@@ -488,10 +507,23 @@
 
   function runBridgeAction(note, params, requireSynchronous = false, template = KnowledgeBaseTemplate, actionDeps = null) {
     if (!note || !params || !params.action) return null;
+    if ((note.note || note).summary) {
+      return summaryCard().run(note, params, template, actionDeps,
+        next => executeAction(note, next, requireSynchronous, {runUndoGroupingWithoutGlobalDBRefresh: fn => fn()}, actionDeps));
+    }
+    return executeAction(note, params, requireSynchronous, template, actionDeps);
+  }
+
+  function executeAction(note, params, requireSynchronous, template, actionDeps) {
     if (params.action === 'makeCard') {
       return makeCardFromBroadcast(note, params, requireSynchronous, template);
     }
     const getComments = () => Array.from(note.comments || (note.note && note.note.comments) || []);
+    if (params.action === 'removeExcerptComment' && requireSynchronous) {
+      const removal = typeof KnowledgeBaseExcerptRemoval !== 'undefined'
+        ? KnowledgeBaseExcerptRemoval : require('./KnowledgeBaseExcerptRemoval');
+      return removal.run(note, params, template, actionDeps, getCommentMoveHelper()?.signature);
+    }
     if (params.action === 'removeComments') {
       const comments = getComments();
       const beforeCount = comments.length;
@@ -694,7 +726,7 @@
     if (!handlesCommand(commandId)) return false;
     const deps = { ...defaultDeps(), ...customDeps };
     const anchorNoteId = String(noteId || '');
-    const request = getRequest(owner, anchorNoteId, deps);
+    const request = getRequest(owner, anchorNoteId, deps, true);
     if (!request || active.has(request.file) || deps.readReceipt(request.file) !== null) return false;
     const { context, file, params, rpcId } = request;
     const receipt = { rpcId, action: params.action, studySetId: context.studySetId, anchorNoteId, targetNoteId: params.noteId };
@@ -711,10 +743,13 @@
       const wrapped = deps.wrapNote(target);
       if (!wrapped || String(wrapped.noteId) !== params.noteId) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
       const actionDeps = {
+        getNote: deps.getNote,
         getStudyController: deps.getStudyController,
         currentNotebookId: context.studySetId,
       };
-      const result = params.action === 'makeCard'
+      if (target.summary && params.allowSummary !== true) throw new Error('BRIDGE_SUMMARY_OPT_IN_REQUIRED');
+      const links = target.summary ? summaryCard().snapshot(target) : null;
+      const result = !target.summary && params.action === 'makeCard'
         ? deps.runMakeCard(wrapped, params)
         : deps.runAction(wrapped, params, actionDeps);
       const setWidthDetails = params.action === 'setWidth' ? buildSetWidthReceiptDetails(result) : {};
@@ -730,12 +765,16 @@
       if (!saved || String(saved.noteId) !== resultNoteId || String(saved.notebookId) !== context.studySetId) {
         throw new Error('BRIDGE_RESULT_UNVERIFIED');
       }
-      saveReceipt(file, { ...receipt, state: 'completed', resultNoteId, ...setWidthDetails }, deps);
+      if (links !== null && (saved.summary !== true || saved.noteId !== target.noteId || summaryCard().snapshot(saved) !== links)) throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
+      if (params.action === 'removeExcerptComment') result.verifySaved?.(saved);
+      const excerptDetails = params.action === 'removeExcerptComment' ? { excerptRemoval: result.excerptRemoval } : {};
+      saveReceipt(file, { ...receipt, state: 'completed', resultNoteId, ...setWidthDetails, ...excerptDetails }, deps);
       return true;
     } catch (error) {
       deps.logError(error);
       const state = error?.code === 'KB_MAKE_CARD_NOT_READY' ? 'deferred' : 'error';
       const errorDetails = {
+        errorCode: error?.code || String(error?.message || error).split(':')[0],
         error: String(error && error.message ? error.message : error).slice(0, 240),
       };
       if (error && error.detail && typeof error.detail === 'object') {

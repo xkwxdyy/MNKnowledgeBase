@@ -363,6 +363,93 @@ test('removeComments deletes specified HtmlNote/TextNote indices and protects Li
   assert.match(String(mismatch.errors[0]), /BRIDGE_COMMENT_COUNT_MISMATCH/);
 });
 
+const excerptHostId = '11111111-1111-1111-1111-111111111111';
+const excerptMemberId = '22222222-2222-2222-2222-222222222222';
+const excerptRevision = 'a'.repeat(64);
+const excerptAction = 'mnknowledgebase?action=removeExcerptComment&noteId=' + excerptHostId +
+  '&excerptId=' + excerptMemberId + '&expectedRevision=' + excerptRevision + '&index=1&expectedCount=5';
+
+function excerptFixture(mode = 'remove') {
+  const f = lowLevelFixture(excerptAction + '&mode=' + mode);
+  f.notes.delete('TARGET');
+  f.native.noteId = excerptHostId;
+  f.notes.set(excerptHostId, f.native);
+  const member = {
+    noteId: excerptMemberId, notebookId: 'STUDY', groupNoteId: excerptHostId,
+    startPage: 43, startPos: '10,20', docMd5: 'book', childNotes: [],
+  };
+  f.notes.set(excerptMemberId, member);
+  f.comments[0].noteid = excerptMemberId;
+  f.native.commentState = () => ({
+    ok: true, noteid: excerptHostId, revision: excerptRevision,
+    comments: f.comments.map((_, index) => ({ index: index + 1 })),
+  });
+  const removed = [];
+  f.native.removeCommentByIndex = index => {
+    removed.push(index);
+    f.comments.splice(index, 1);
+  };
+  return { ...f, member, removed };
+}
+
+test('targeted excerpt command previews without saving and removes only its exact native LinkNote', () => {
+  const preview = excerptFixture('preview');
+  assert.equal(preview.run(), true);
+  assert.equal(preview.receipt().excerptRemoval.mode, 'preview');
+  assert.equal(preview.receipt().excerptRemoval.remainingCount, 5);
+  assert.equal(preview.dbSaves(), 0);
+  assert.deepEqual(preview.removed, []);
+  const f = excerptFixture();
+  const others = structuredClone(f.comments.slice(1));
+  assert.deepEqual(f.query().map(c => c.id), [COMMAND_ID]);
+  assert.equal(f.run(), true);
+  assert.equal(f.receipt().state, 'completed');
+  assert.deepEqual(f.receipt().excerptRemoval, {
+    excerptId: excerptMemberId, index: 1, previousCount: 5, remainingCount: 4, mode: 'remove',
+  });
+  assert.deepEqual(f.removed, [0]);
+  assert.deepEqual(f.comments, others);
+  assert.equal(f.dbSaves(), 1);
+  assert.equal(f.run(), false);
+});
+
+test('targeted excerpt command fails closed on stale state, competing identity or non-document rows', () => {
+  for (const [change, expected] of [
+    [f => { f.request[KEYS.MESSAGE] = f.request[KEYS.MESSAGE].replace(excerptRevision, 'b'.repeat(64)); }, /STATE_CHANGED/],
+    [f => { f.comments.push({ type: 'TextNote' }); }, /STATE_CHANGED/],
+    [f => { f.comments[0].type = 'TextNote'; }, /ROW_MISMATCH/],
+    [f => { f.comments[1].noteid = excerptMemberId; }, /ROW_MISMATCH/],
+    [f => { f.member.groupNoteId = 'OTHER'; }, /MEMBER_MISMATCH/],
+    [f => { f.member.startPage = null; }, /MEMBER_MISMATCH/],
+    [f => { f.member.childMindMap = {}; }, /MEMBER_MISMATCH/],
+    [f => { f.template.runUndoGroupingWithoutGlobalDBRefresh = () => {}; }, /UNDO_GROUP_NOT_ENTERED/],
+    [f => { f.template.runUndoGroupingWithoutGlobalDBRefresh = callback => { f.comments[1].text = 'new edit'; callback(); }; }, /STATE_CHANGED/],
+  ]) {
+    const f = excerptFixture();
+    change(f);
+    assert.equal(f.run(), false);
+    assert.equal(f.receipt().state, 'error');
+    assert.match(f.receipt().error, expected);
+    assert.deepEqual(f.removed, []);
+    assert.equal(f.dbSaves(), 0);
+  }
+  assert.equal(mod.parseBridgeActionMessage(excerptAction), null);
+  assert.equal(mod.parseBridgeActionMessage(excerptAction + '&mode=remove&indices=1,2'), null);
+  assert.equal(mod.parseBridgeActionMessage(excerptAction + '&mode=remove&allowPaint=true'), null);
+});
+
+test('targeted excerpt command rejects native deletion of the wrong row and inconsistent saved comments', () => {
+  const wrong = excerptFixture();
+  wrong.native.removeCommentByIndex = () => wrong.comments.pop();
+  assert.equal(wrong.run(), false);
+  assert.match(wrong.receipt().error, /REMOVAL_UNVERIFIED/);
+  assert.equal(wrong.dbSaves(), 0);
+  const changed = excerptFixture();
+  changed.deps.saveDatabase = () => { changed.comments[0].text = 'unexpected save'; return true; };
+  assert.equal(changed.run(), false);
+  assert.match(changed.receipt().error, /REMOVAL_UNVERIFIED/);
+});
+
 test('moveComments reorders contiguous and non-contiguous indices cleanly', () => {
   const f = lowLevelFixture('mnknowledgebase?action=moveComments&noteId=TARGET&indices=2,5&toIndex=1&expectedCount=5');
   assert.equal(f.run(), true);
@@ -599,4 +686,92 @@ test('setWidth hard host failure never emits import-rollback wording and default
   assert.equal(errorLogCalls[0].showHUD, false);
   assert.match(errorLogCalls[0].message, /BRIDGE_SET_WIDTH_FAILED/);
   assert.doesNotMatch(errorLogCalls[0].message, /导入卡片宽度设置失败/);
+});
+
+function summaryFixture(action, opt = '&allowSummary=1') {
+  const heading = text => ({type:'HtmlNote',text,html:'<!DOCTYPE html><html><head></head><body><p class="p1"><span>' + text + '</span></p></body></html>'});
+  const f = lowLevelFixture('mnknowledgebase?noteId=TARGET&action=' + action + opt, [
+    {type:'LinkNote',noteid:'NATIVE',commentId:'native-member'},
+    {type:'TextNote',text:'marginnote3app://note/A/summary/0',commentId:'summary-text'},
+    heading('证明'), {type:'TextNote',text:'A'}, {type:'TextNote',text:'marginnote3app://note/OLD'},
+    {type:'TextNote',text:'marginnote4app://note/MISSING'}, {type:'TextNote',text:'B'}
+  ]);
+  const source = {MNComments:[],comments:[heading('解释'),heading('证明'),heading('应用')]};
+  Object.assign(f.template, {
+    getNoteType:() => '命题', requireMakeCardTemplate:() => source,
+    parseNoteComments: n => ({htmlCommentsObjArr:n.comments.map((row,index) => ({...row,index})).filter(r => r.type === 'HtmlNote')}),
+    getRawCommentIndicesForManagerIndices: (_, indices) => indices, normalizeFieldName:t => t.trim(),
+    resolveFieldName:f => f, getFieldInsertionIndex:() => 3, assertSynchronousMakeAvailable() {},
+    changeTitle(n) { n.title = '制卡'; }, getFirstClassificationParentNote:() => null,
+    shouldAutoAddToReview:() => false, syncFinalMakeCardIndex:() => ({success:true})
+  });
+  Object.assign(f.native, {summary:true,
+    removeCommentByIndex(i) { f.comments.splice(i,1); },
+    appendHtmlComment(html,text) { f.comments.push({type:'HtmlNote',text,html}); },
+    appendNoteLink(n) { f.comments.push({type:'TextNote',text:'marginnote4app://note/' + n.noteId}); }
+  });
+  f.notes.set('OLD',{noteId:'OLD',groupNoteId:'NEW'});
+  f.notes.set('NEW',{noteId:'NEW'});
+  return f;
+}
+
+test('summary RPC opt-in covers the complete in-place action list and protects both native representations', () => {
+  const actions = [
+    ['makeCard&noteType=命题', f => { assert.equal(f.native.title,'制卡'); assert.equal(f.native.colorIndex,10); assert.deepEqual(f.comments.filter(c => c.type === 'HtmlNote').map(c => c.text),['解释','证明','应用']); }],
+    ['ensureTemplateFields&noteType=命题&preserveLinks=false', f => { assert.equal(f.comments[2].text,'解释'); assert.equal(f.comments.at(-1).text,'应用'); }],
+    ['moveComments&indices=7&toIndex=3', f => assert.equal(f.comments[3].text,'B')],
+    ['moveCommentToField&field=证明&index=4', f => assert.equal(f.comments.at(-1).text,'A')],
+    ['removeComments&indices=4,7', f => assert.equal(f.comments.length,5)],
+    ['renewLinks', f => { assert.ok(f.comments.some(r => r.text === 'marginnote4app://note/NEW')); assert.ok(!f.comments.some(r => r.text?.endsWith('MISSING'))); }],
+    ['setWidth&width=800', f => assert.equal(f.widthCalls.length,1)],
+  ];
+  for (const [action,check] of actions) {
+    const denied = summaryFixture(action,'');
+    const original = structuredClone(denied.comments);
+    assert.deepEqual(denied.query(),[]);
+    assert.equal(denied.run(),false);
+    assert.equal(denied.receipt().errorCode,'BRIDGE_SUMMARY_OPT_IN_REQUIRED');
+    assert.deepEqual(denied.comments,original);
+    const f = summaryFixture(action);
+    assert.equal(f.query().length,1);
+    assert.equal(f.run(),true,action + ': ' + f.receipt()?.error);
+    assert.deepEqual(f.comments.slice(0,2),original.slice(0,2));
+    check(f);
+  }
+});
+
+test('summary rejects protected members, crossing slots, replacement and stale native state', () => {
+  for (const [action,code] of [
+    ['removeComments&indices=4,1','LINK_PROTECTED'], ['removeComments&indices=7,2','LINK_PROTECTED'],
+    ['moveComments&indices=7,1&toIndex=6','LINK_PROTECTED'], ['moveComments&indices=7&toIndex=1','LINK_POSITION'],
+    ['moveCommentToField&field=证明&index=1','LINK_PROTECTED'], ['toNoExcerpt','MIGRATION_UNSAFE']
+  ]) {
+    const f = summaryFixture(action), original = structuredClone(f.comments);
+    assert.equal(f.run(),false);
+    assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_' + code);
+    assert.deepEqual(f.comments,original);
+    assert.equal(f.dbSaves(),0);
+  }
+  const f = summaryFixture('moveCommentToField&field=摘录');
+  f.template.getFieldInsertionIndex = () => 0;
+  assert.equal(f.run(),false);
+  assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_LINK_POSITION');
+  const stale = summaryFixture('removeComments&indices=7');
+  stale.template.runUndoGroupingWithoutGlobalDBRefresh = fn => { stale.comments.unshift({type:'LinkNote',noteid:'late'}); return fn(); };
+  assert.equal(stale.run(),false);
+  assert.equal(stale.receipt().errorCode,'BRIDGE_SUMMARY_STATE_CHANGED');
+  assert.equal(stale.comments.length,8);
+});
+
+test('summary document excerpt preview is read-only and targeted LinkNote removal always fails', () => {
+  for (const mode of ['preview','remove']) {
+    const f = excerptFixture(mode);
+    f.native.summary = true;
+    f.request[KEYS.MESSAGE] += '&allowSummary=true';
+    const before = structuredClone(f.comments);
+    assert.equal(f.run(),mode === 'preview');
+    if (mode === 'remove') assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_LINK_PROTECTED');
+    assert.deepEqual(f.comments,before);
+    assert.equal(f.dbSaves(),0);
+  }
 });

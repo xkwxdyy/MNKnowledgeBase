@@ -3,6 +3,8 @@
   "KnowledgeBaseCascadingMenu.js",
   "KnowledgeBaseChapterPrep.js",
   "KnowledgeBaseCommentMove.js",
+  "KnowledgeBaseExcerptRemoval.js",
+  "KnowledgeBaseSummaryCard.js",
   "KnowledgeBaseSynonymPhrase.js",
   "KnowledgeBaseDefinitionConcept.js",
   "KnowledgeBaseHandwritingDecoder.js",
