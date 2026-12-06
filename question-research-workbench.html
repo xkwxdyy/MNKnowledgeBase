@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <title>MNKnowledgeBase - 问题研究工作台</title>
+  <link rel="stylesheet" href="./styles/workbench-tokens.css" />
   <link rel="stylesheet" href="./styles/question-research-workbench.css" />
 </head>
 <body>
@@ -17,9 +18,9 @@
       <div class="top-actions">
         <span class="status" id="statusText" aria-live="polite">初始化中</span>
         <button type="button" id="discardBtn" class="ghost-danger" hidden>放弃修改</button>
-        <button type="button" id="refreshBtn">刷新</button>
+        <button type="button" id="refreshBtn" aria-label="刷新" title="刷新" class="icon-btn"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
         <button type="button" id="saveBtn" class="primary">保存修改</button>
-        <button type="button" id="closeBtn">关闭</button>
+        <button type="button" id="closeBtn" aria-label="关闭" title="关闭" class="icon-btn"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
     </header>
 
@@ -50,7 +51,7 @@
             <div>
               <div id="nodeRole" class="role-badge"></div>
               <h2 id="nodeTitle"></h2>
-              <p id="nodeMeta"></p>
+              <p id="nodeMeta" hidden></p>
             </div>
             <button type="button" id="focusBtn">在脑图中定位</button>
           </header>

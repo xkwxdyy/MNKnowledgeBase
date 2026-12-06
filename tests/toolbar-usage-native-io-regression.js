@@ -53,7 +53,7 @@ const store = toolbar.getStore();
 store.clock = () => new Date('2026-10-26T10:00:00Z');
 store.record({ actionId: 'makeNote', buttonId: 'custom5', menuId: 'menu_card', entryKey: 'make',
   gesture: 'click', eventKind: 'action', label: '制卡' }, {});
-const day = '/db/data/mntoolbar-usage/2026-10-26.json';
+const day = '/db/data/mntoolbar-usage/part-0001.json';
 const settings = files.get('/db/data/mntoolbar-usage/settings.json');
 const savedDay = files.get(day);
 assert.equal(JSON.parse(savedDay).events.length, 1);
@@ -79,6 +79,13 @@ context.MNUtil.postNotification = (name, data) => {
   if (data.message.startsWith('mntoolbar?')) toolbar.handleBroadcast({ params }, { window: 'W1' });
   else exporter.receive(params);
 };
+let completed = false;
+process.on('beforeExit', () => {
+  if (!completed && !process.exitCode) {
+    console.error('Async regression exited before completing all assertions');
+    process.exitCode = 1;
+  }
+});
 (async () => {
   assert.equal(await exporter.exportUsage(), true, 'Export must work without NSString file selectors or NSFileHandle');
   const result = JSON.parse(files.get(shared));
@@ -142,5 +149,40 @@ context.MNUtil.postNotification = (name, data) => {
   assert(diagnosticLogs.every(row => row[2].errorMessage.includes('usage write failed')));
   assert.equal(saves, before, 'A rejected snapshot must not export saved history as a fresh snapshot');
   assert.equal(store.enabled(), true, 'A rejected switch update must preserve enabled state');
-  console.log('Toolbar native usage IO: exported SDK selectors, void mkdir return, persistence, snapshot, JSON export without NSFileHandle, failed writes and history preservation passed');
+
+  // Fixed-slot overwrite reset via nativeIO().remove + main.js resetToolbarUsage handler.
+  failedWrite = '';
+  store.record({ actionId: 'secondAction', buttonId: 'custom8', menuId: 'menu_proof', entryKey: 'second', gesture: 'click', eventKind: 'action', label: '' }, {});
+  assert(files.has('/db/data/mntoolbar-usage/active.backup'), 'updating fixed slot must maintain single active.backup');
+  assert(mainSource.includes("this.tableItem('🔄 清空并开启新一轮统计', 'resetToolbarUsage:', button)"));
+  context.MNUtil.confirm = async () => false;
+  const hudBeforeCancel = huds.length;
+  await context.handlers.resetToolbarUsage();
+  assert.equal(huds.length, hudBeforeCancel);
+  assert.equal(JSON.parse(files.get(day)).events.length, 2, 'cancelled reset must keep existing events');
+
+  context.MNUtil.confirm = async () => true;
+  await context.handlers.resetToolbarUsage();
+  assert.match(huds.at(-1), /已清理 1 个旧分片，新一轮将从 part-0001 原地重计/);
+  assert.equal(JSON.parse(files.get(day)).events.length, 0, 'part-0001.json must be overwritten empty in place');
+  assert.equal(JSON.parse(files.get('/db/data/mntoolbar-usage/settings.json')).activeParts, 0);
+  assert(![...files.keys()].some(name => name.includes('/archives/')), 'must not hoard archives/');
+  assert(!files.has('/db/data/mntoolbar-usage/active.backup'), 'active.backup must be retired on reset');
+
+  store.clock = () => new Date('2026-11-25T09:00:00Z');
+  store.record({ actionId: 'v2Proof', buttonId: 'custom8', menuId: 'menu_proof', entryKey: 'v2proof', gesture: 'click', eventKind: 'action', label: '' }, {});
+  assert.equal(JSON.parse(files.get(day)).events.length, 1, 'V2 must reuse the same part-0001.json filename');
+  assert.equal(await exporter.exportUsage(), true);
+  const v2Native = JSON.parse(files.get(shared));
+  assert.equal(v2Native.summary.totalActions, 1);
+  assert.equal(v2Native.events[0].actionId, 'v2Proof');
+  assert(v2Native.metadata.roundId);
+  assert(v2Native.metadata.roundStartedAt);
+
+  failedWrite = 'settings.json';
+  await context.handlers.resetToolbarUsage();
+  assert.match(huds.at(-1), /重置工具栏统计失败.*usage write failed/);
+  assert.equal(diagnosticLogs.at(-1)[2].action, 'resetUsage');
+  completed = true;
+  console.log('Toolbar native usage IO: exported SDK selectors, void mkdir return, persistence, snapshot, JSON export without NSFileHandle, fixed-slot overwrite reset, failed writes and history preservation passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

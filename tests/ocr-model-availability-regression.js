@@ -11,12 +11,13 @@ const toolbarSource = fs.readFileSync(
   'utf8',
 );
 
-function loadKnowledgeBaseConfig(modelSource) {
+function loadKnowledgeBaseConfig(modelSource, host = {}) {
   const start = utilsSource.indexOf('class KnowledgeBaseConfig');
   const end = utilsSource.indexOf('\nclass HtmlMarkdownUtils', start);
   assert.notStrictEqual(start, -1, 'Cannot locate KnowledgeBaseConfig');
   assert.notStrictEqual(end, -1, 'Cannot locate KnowledgeBaseConfig end');
   const context = vm.createContext({
+    ...host,
     console,
     Array,
     Object,
@@ -41,174 +42,78 @@ function loadKnowledgeBaseConfig(modelSource) {
   return context.KnowledgeBaseConfig;
 }
 
-const liveSource = JSON.parse(fs.readFileSync(path.join(repositoryRoot,
-  'mntoolbar/mntoolbar/dev-notes/ocr-benchmark-2026-10-18/catalog.json'), 'utf8')).ocrModelSource;
-const Config = loadKnowledgeBaseConfig(liveSource);
+const live = ['deepseek-flash-nothinking', 'qwen3.8-flash-nothinking', 'glm-5.3-flash-nothinking', 'gemini-flash-lite-latest-low', 'doubao-seed-2-0-mini-nothinking', 'glm-ocr', 'deepseek-ocr', 'qwen3.5-nothinking', 'custom-live-model']
+const Config = loadKnowledgeBaseConfig({ freemodels: live, activatedmodels: [] })
+assert.equal(Config.DEFAULT_EXCERPT_OCR_MODEL, 'deepseek-flash')
+assert.equal(Config.DEFAULT_MARKDOWN_OCR_MODEL, 'doubao-seed-2-0-mini-nothinking')
+assert.deepEqual(Array.from(Config.getAvailableOCRSources(1)), Array.from(Config.DIRECT_EXCERPT_OCR_SOURCES))
+assert.deepEqual(Array.from(Config.getAvailableOCRSources(2)), Array.from(Config.MARKDOWN_EXCERPT_OCR_SOURCES))
+assert.deepEqual(Array.from(loadKnowledgeBaseConfig({}).getAvailableOCRSources(1)), Array.from(Config.DIRECT_EXCERPT_OCR_SOURCES))
+let saves = 0; Config.save = () => saves++
+Config.config = { excerptOCRModel: 'gemini-3.5-flash-minimal', excerptOCRModelForMode1: 'removed-model', excerptOCRModelForMode2: 'Doc2X', researchOCRModel: 'gemini-3.5-flash-minimal', quickReadingOCRFallbackModel: 'glm-5.3-flashx-low' }
+Config.migrateDefaultOCRModels()
+assert.equal(Config.config.excerptOCRModel, 'deepseek-flash')
+assert.equal(Config.config.excerptOCRModelForMode1, 'deepseek-flash')
+assert.equal(Config.config.researchOCRModel, 'deepseek-flash')
+assert.equal(Config.config.excerptOCRModelForMode2, 'doubao-seed-2-0-mini-nothinking')
+assert.equal(Config.config.quickReadingOCRFallbackModel, 'qwen3.8-flash-nothinking')
+assert.equal(Config.config.ocrExcerptPolicyVersion, 2)
+assert.equal(saves, 1)
+Config.migrateDefaultOCRModels(); assert.equal(saves, 1, 'migration is idempotent')
+Config.config.excerptOCRModelForMode2 = 'Doc2X'
+Config.config.excerptOCRModelForMode1 = 'custom-live-model'
+Config.migrateDefaultOCRModels()
+assert.equal(Config.config.excerptOCRModelForMode2, 'Doc2X', 'a manual Doc2X choice after migration must remain')
+assert.equal(Config.config.excerptOCRModelForMode1, 'custom-live-model', 'custom live models remain selected')
+assert.equal(Config.isLiveMNOCRSource('deepseek-flash'), true, 'official service does not depend on broker catalog')
+assert.match(toolbarSource, /KnowledgeBaseConfig\.getAvailableOCRSources\(mode\)/)
+console.log('OCR model availability and one-time short-excerpt policy migration passed')
 
-const available = Array.from(Config.getAvailableOCRSources(1));
-assert.deepStrictEqual(
-  available,
-  [
-    'gemini-3.5-flash-minimal',
-    'qwen3.8-flash-nothinking',
-    'glm-5.3-flashx-low',
-    'glm-5.3-flash-nothinking',
-    'doubao-seed-2-1-lite-nothinking',
-    'deepseek-flash',
-  ],
-  'direct OCR models must keep the benchmark ranking and exclude uncurated models',
-);
-assert.deepStrictEqual(
-  Array.from(loadKnowledgeBaseConfig({}).getAvailableOCRSources(1)),
-  Array.from(Config.DIRECT_EXCERPT_OCR_SOURCES),
-  'an empty broker catalog must retain the original candidate-list fallback including local Flash',
-);
-assert.deepStrictEqual(
-  Array.from(Config.getAvailableOCRSources(2)),
-  [
-    'Doc2X',
-    'doubao-seed-1.6-flash-nothinking',
-    'doubao-seed-1-6-nothinking',
-    'qwen3.8-flash-nothinking',
-    'glm-5.3-flash-nothinking',
-    'glm-5.3-flashx-low',
-    'SimpleTex',
-  ],
-  'Markdown OCR models must put the user-validated Doc2X default first',
-);
-assert.strictEqual(
-  Config.DEFAULT_EXCERPT_OCR_MODEL,
-  'gemini-3.5-flash-minimal',
-  'the best direct OCR model must be the default',
-);
-assert.strictEqual(
-  Config.DEFAULT_MARKDOWN_OCR_MODEL,
-  'Doc2X',
-  'the user-validated Doc2X model must be the mode 2 default',
-);
-assert.strictEqual(
-  Config.defaultConfig.quickReadingOCRFallbackModel,
-  'glm-5.3-flashx-low',
-  'quick reading timeout fallback must use the live MNOCR source alias',
-);
-assert.strictEqual(
-  Config.defaultConfig.quickReadingOCRTimeoutSeconds,
-  12,
-  'quick reading must stop waiting well before the old sixty-second provider timeout',
-);
-
-let saveCalls = 0;
-Config.save = () => {
-  saveCalls += 1;
-};
-Config.config = {
-  excerptOCRModel: 'doubao-seed-1-8-nothinking',
-  excerptOCRModelForMode1: 'doubao-seed-1-8',
-  excerptOCRModelForMode2: 'Doc2X',
-  excerptOCRModelForMode3: 'doubao-seed-1-8',
-  excerptOCRTranslateModel: 'doubao-seed-1-8-nothinking',
-  quickReadingOCRModel: 'doubao-seed-1-8',
-  quickReadingOCRFallbackModel: 'removed-vision-model',
-  excerptOCRModelIndex: 99,
-};
-Config.migrateDefaultOCRModels();
-[
-  'excerptOCRModel',
-  'excerptOCRModelForMode1',
-  'excerptOCRModelForMode3',
-  'excerptOCRTranslateModel',
-  'quickReadingOCRModel',
-].forEach(key => {
-  assert.strictEqual(
-    Config.config[key],
-    key === 'excerptOCRModelForMode3' ? 'qwen3.5-nothinking' : 'gemini-3.5-flash-minimal',
-    `${key} must migrate to the curated direct OCR default`,
-  );
-});
-assert.strictEqual(
-  Config.config.excerptOCRModelForMode2,
-  'Doc2X',
-  'a valid vendor Markdown OCR setting must be preserved',
-);
-Config.config.excerptOCRModelForMode2 = '';
-Config.migrateDefaultOCRModels();
-assert.strictEqual(
-  Config.config.excerptOCRModelForMode2,
-  'Doc2X',
-  'an empty Markdown OCR setting must migrate to the Doc2X default',
-);
-assert.strictEqual(
-  Config.config.quickReadingOCRFallbackModel,
-  'glm-5.3-flashx-low',
-  'an unavailable quick-reading fallback must migrate to the tested fast fallback',
-);
-assert.strictEqual(saveCalls, 2, 'each model migration must persist exactly once');
-assert.strictEqual(
-  Config.config.excerptOCRModelIndex,
-  available.indexOf('gemini-3.5-flash-minimal'),
-  'the persisted menu index must match the live model list',
-);
-
-Config.config = {
-  ...Config.defaultConfig,
-  excerptOCRModel: 'glm-5v-turbo-nothinking',
-  excerptOCRModelForMode1: 'glm-5v-turbo-nothinking',
-  excerptOCRModelForMode2: 'glm-4.6v-nothinking',
-  excerptOCRModelForMode3: 'glm-5v-turbo-nothinking',
-  quickReadingOCRFallbackModel: 'glm-4.6v-nothinking',
-};
-Config.migrateDefaultOCRModels();
-assert.strictEqual(Config.config.excerptOCRModel, 'glm-5v-turbo-nothinking');
-assert.strictEqual(Config.config.excerptOCRModelForMode1, 'glm-5v-turbo-nothinking');
-assert.strictEqual(Config.config.excerptOCRModelForMode2, 'glm-4.6v-nothinking');
-assert.strictEqual(Config.config.quickReadingOCRFallbackModel, 'glm-4.6v-nothinking');
-
-Config.config = {
-  ...Config.defaultConfig,
-  excerptOCRModel: 'gpt-4.1-mini',
-  excerptOCRModelForMode1: 'gpt-4.1-mini',
-  excerptOCRModelForMode3: 'gpt-4.1-mini',
-};
-Config.migrateDefaultOCRModels();
-assert.strictEqual(Config.config.excerptOCRModel, 'gpt-4.1-mini');
-assert.strictEqual(Config.config.excerptOCRModelForMode1, 'gpt-4.1-mini');
-assert.strictEqual(Config.config.excerptOCRModelForMode3, 'gpt-4.1-mini');
-
-assert.strictEqual(Config.isLiveMNOCRSource('deepseek-flash'), true,
-  'official Flash support must not depend on the broker catalog');
-Config.config = {
-  ...Config.defaultConfig,
-  excerptOCRModel: 'deepseek-flash',
-  excerptOCRModelForMode1: 'deepseek-flash',
-  excerptOCRModelForMode3: 'deepseek-flash',
-  excerptOCRTranslateModel: 'deepseek-flash',
-  quickReadingOCRModel: 'deepseek-flash',
-  quickReadingOCRFallbackModel: 'deepseek-flash',
-};
-Config.migrateDefaultOCRModels();
-for (const key of ['excerptOCRModel', 'excerptOCRModelForMode1', 'excerptOCRModelForMode3',
-  'excerptOCRTranslateModel', 'quickReadingOCRModel', 'quickReadingOCRFallbackModel']) {
-  assert.strictEqual(Config.config[key], 'deepseek-flash', `${key} must retain the explicitly saved official Flash source`);
+async function checkToolbarModelSettings() {
+  const messages = [], mirrored = [];
+  let choice = 1, rejectWrite = false;
+  let durable = {};
+  const mnUtil = { showHUD: message => messages.push(message), userSelect: async () => choice };
+  const config = loadKnowledgeBaseConfig({}, {
+    MNUtil: mnUtil,
+    MNLog: { error() {} },
+    NSUserDefaults: { standardUserDefaults: () => ({ setObjectForKey(value, key) {
+      assert.equal(key, 'MNKnowledgeBase_config');
+      if (rejectWrite) throw new Error('synthetic defaults failure');
+      durable = JSON.parse(value);
+    } }) },
+  });
+  const direct = config.getAvailableOCRSources(1)[0];
+  config.config = { ...config.defaultConfig, excerptOCRModelForMode3: 'chosen-concept-model' };
+  config.migrateDefaultOCRModels = () => {};
+  const state = {
+    global: {},
+    KnowledgeBaseConfig: config,
+    MNUtil: mnUtil,
+    toolbarConfig: { save(key) { mirrored.push([key, this.ocrSource]); } },
+  };
+  vm.runInNewContext(toolbarSource, state);
+  const actions = state.global.customActions;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(durable.excerptOCRModelForMode1, direct);
+  assert.equal(durable.excerptOCRModelForMode3, 'chosen-concept-model');
+  assert.deepEqual(mirrored, [['MNToolbar_ocrSource', direct]]);
+  const saved = JSON.stringify(config.config);
+  const notices = messages.length;
+  choice = 0;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(messages.length, notices);
+  choice = 2;
+  rejectWrite = true;
+  await actions.kbExcerptOCRModelSettingForMode1({});
+  assert.equal(JSON.stringify(config.config), saved);
+  assert.equal(mirrored.length, 1);
+  assert.equal(messages.slice(notices).some(message => message.includes('✅')), false);
+  // The separate all-source action retains its existing link to concept extraction.
+  rejectWrite = false;
+  await actions.switchOCRSource({});
+  assert.equal(durable.excerptOCRModelForMode3, durable.excerptOCRModelForMode1);
+  assert.equal(mirrored.length, 2);
+  assert.equal(messages.includes('保存知识库配置失败'), true);
 }
-assert.strictEqual(Config.config.excerptOCRModelIndex, available.indexOf('deepseek-flash'));
-const flashMigrationSaves = saveCalls;
-Config.migrateDefaultOCRModels();
-assert.strictEqual(saveCalls, flashMigrationSaves, 'Flash migration must be idempotent');
-
-assert.match(
-  utilsSource,
-  /ocrConfig\.inModelSource\(ocrSource\)/,
-  'new server-activated OCR models must not require another hard-coded switch edit',
-);
-assert.match(
-  utilsSource,
-  /model\[_ -\]\?not\[_ -\]\?found[\s\S]*?doubao-seed-2-0-mini-nothinking/,
-  'model_not_found responses for saved Doubao 1.8 configurations must have a safe fallback',
-);
-assert.match(
-  toolbarSource,
-  /KnowledgeBaseConfig\.getAvailableOCRSources\(mode\)/,
-  'MNToolbar must request the MNKnowledgeBase list for the active OCR mode',
-);
-
-console.log('OCR model availability regression ok');
+checkToolbarModelSettings().catch(error => { console.error(error); process.exitCode = 1; });

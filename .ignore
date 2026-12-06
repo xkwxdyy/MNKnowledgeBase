@@ -1,6 +1,5 @@
-# Preserve authored resources/; omit temporary snapshots and generated packages.
-/.tmp/
-/.ci-output/
-/dist/
-/artifacts/
-/output/
+# 日常代码与规范检索降噪（不影响 Git 追踪）
+# 显式传入路径仍可直接读取历史归档或场景设计原型
+docs/archive/
+resources/scene-workflow-design/
+.tmp/

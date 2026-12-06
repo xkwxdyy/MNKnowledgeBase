@@ -13,53 +13,8 @@ const toolbarSource = fs.readFileSync(
   'utf8',
 );
 
-function encodeVarint(value) {
-  const bytes = [];
-  let current = value;
-  do {
-    let byte = current & 0x7f;
-    current = Math.floor(current / 128);
-    if (current > 0) byte |= 0x80;
-    bytes.push(byte);
-  } while (current > 0);
-  return Buffer.from(bytes);
-}
-
-function bytesField(number, payload) {
-  return Buffer.concat([encodeVarint(number * 8 + 2), encodeVarint(payload.length), payload]);
-}
-
-function varintField(number, value) {
-  return Buffer.concat([encodeVarint(number * 8), encodeVarint(value)]);
-}
-
-function floatField(number, value) {
-  const payload = Buffer.alloc(4);
-  payload.writeFloatLE(value);
-  return Buffer.concat([encodeVarint(number * 8 + 5), payload]);
-}
-
-function doubleField(number, value) {
-  const payload = Buffer.alloc(8);
-  payload.writeDoubleLE(value);
-  return Buffer.concat([encodeVarint(number * 8 + 1), payload]);
-}
-
-function createInkArchive(pointStride = 12) {
-  const pointData = Buffer.alloc(pointStride * 2);
-  pointData.writeFloatLE(1, 0);
-  pointData.writeFloatLE(2, 4);
-  pointData.writeFloatLE(0, 8);
-  pointData.writeFloatLE(3, pointStride);
-  pointData.writeFloatLE(4, pointStride + 4);
-  pointData.writeFloatLE(0.5, pointStride + 8);
-  const strokeData = Buffer.concat([varintField(3, 2), bytesField(7, pointData)]);
-  const transform = Buffer.concat([floatField(5, 10), floatField(6, 20)]);
-  const stroke = Buffer.concat([bytesField(5, strokeData), bytesField(7, transform)]);
-  const metadata = doubleField(8, 3);
-  const protobuf = Buffer.concat([bytesField(4, metadata), bytesField(5, stroke)]);
-  return Buffer.concat([Buffer.from([119, 114, 100, 0, 0, 0]), protobuf]).toString('base64');
-}
+const { drawing, field } = require('./fixtures/handwriting.js');
+function createInkArchive() { return drawing().toString('base64'); }
 
 function loadHandwritingService(mediaById = {}, runtime = {}) {
   const contextValues = {
@@ -84,6 +39,7 @@ function loadHandwritingService(mediaById = {}, runtime = {}) {
   };
   Object.assign(contextValues, runtime.globals || {});
   const context = vm.createContext(contextValues);
+  vm.runInContext(fs.readFileSync(path.join(addonRoot, 'KnowledgeBaseHandwritingDecoder.js'), 'utf8'), context);
   vm.runInContext(`${handwritingSource}\nthis.service = KnowledgeBaseHandwritingOCR;`, context, {
     filename: path.join(addonRoot, 'KnowledgeBaseHandwritingOCR.js'),
   });
@@ -232,7 +188,7 @@ function loadKnowledgeBaseNetwork(runtime = {}) {
 }
 
 async function run() {
-  const validDrawing = createInkArchive(48);
+  const validDrawing = createInkArchive();
   const service = loadHandwritingService({
     excerpt: { id: 'excerpt-data' },
     firstPaint: { id: 'first-paint-data' },
@@ -242,9 +198,30 @@ async function run() {
   const rendered = service.renderDrawingDataURI(validDrawing);
   const svg = Buffer.from(rendered.dataURI.split(',')[1], 'base64').toString('utf8');
   assert.strictEqual(rendered.strokeCount, 1, 'valid Apple Ink data must render one stroke');
-  assert.strictEqual(rendered.pointCount, 2, 'declared point count must support 48-byte point records');
+  assert.strictEqual(rendered.pointCount, 2, 'declared point count must follow the supported channel layout');
   assert.match(svg, /d="M 11\.00 22\.00 L 13\.00 24\.00"/, 'transformed points must be preserved in SVG');
   assert.match(svg, /fill="white"/, 'SVG must include a white OCR background');
+  assert.match(svg, /stroke="#ff0000"/, 'previews must retain the original ink color');
+  const ocrSVG = Buffer.from(service.renderDrawingDataURI(validDrawing, { purpose: 'ocr' }).dataURI.split(',')[1], 'base64').toString('utf8');
+  assert.match(ocrSVG, /stroke="#1d1d1f"/, 'OCR must use dark ink');
+  assert.doesNotMatch(ocrSVG, /#ff0000/, 'OCR must not inherit preview colors');
+  for (const value of [drawing({ commonLength: 18, marker: 321, pathFields: [field(8, 0, 1)] }), drawing({ commonLength: 19 })]) {
+    const compatible = service.renderDrawingDataURI(value.toString('base64'), { purpose: 'ocr' });
+    assert.strictEqual(compatible.pointCount, 2);
+    assert.strictEqual(compatible.previewOnly, false);
+    assert.strictEqual(compatible.diagnostics[0].code, 'legacy-preview');
+    assert.match(Buffer.from(compatible.dataURI.split(',')[1], 'base64').toString(), /d="M 11\.00 22\.00 L 13\.00 24\.00"/);
+    assert.throws(() => service.renderDrawingDataURI(value.toString('base64'), { purpose: 'export' }));
+  }
+  assert.throws(() => service.renderDrawingDataURI(drawing({ commonLength: 19, declaredPoints: 3 }).toString('base64'), { purpose: 'ocr' }), e => e.code === 'invalid-point-count');
+  assert.throws(() => service.renderDrawingDataURI(drawing({ commonLength: 19, points: [[NaN, 2, 3]] }).toString('base64'), { purpose: 'ocr' }), e => e.code === 'invalid-point');
+  let rejectedRasterCreates = 0;
+  const restrictedService = loadHandwritingService({
+    restricted: { base64Encoding: () => drawing({ marker: 99 }).toString('base64') },
+  }, { globals: { UIWebView: function () { rejectedRasterCreates += 1; } } });
+  await assert.rejects(restrictedService.resolveManualImageInput({ comments: [{ type: 'PaintNote', drawing: 'restricted' }] }), error => error.code === 'drawing-preview-only');
+  assert.strictEqual(rejectedRasterCreates, 0, 'restricted drawings must stop before rasterization');
+
   assert.match(handwritingSource, /RASTER_TARGET_LONG_EDGE = 2048/, 'handwriting rasterization must cap the long edge at 2048 px');
   assert.match(handwritingSource, /RASTER_MAX_PIXELS = 4 \* 1024 \* 1024/, 'handwriting rasterization must stay near 4 MP');
   assert.match(
@@ -263,7 +240,7 @@ async function run() {
     /MNKB Handwriting OCR Performance/,
     'drawing parsing and rasterization must emit phase timings',
   );
-  assert.match(utilsSource, /MNKB OCR Performance/, 'network/provider OCR must emit a separate timing');
+  assert.match(utilsSource, /logOCRStage\('network.finished', \{ provider, durationMs:/, 'network/provider OCR must emit a separate timing');
   assert.throws(
     () => service.renderDrawingDataURI('%%%'),
     /Base64|base64/,
@@ -329,8 +306,9 @@ async function run() {
       height: 480,
     }));
   };
+  let decodeReads = 0;
   const rasterService = loadHandwritingService(
-    { drawing: { base64Encoding: () => validDrawing } },
+    { drawing: { base64Encoding: () => { decodeReads++; return validDrawing; } } },
     {
       MNUtil: {
         studyView: { addSubview() {} },
@@ -354,17 +332,59 @@ async function run() {
       },
     },
   );
-  const firstRaster = await rasterService.resolveManualImageInput({
-    comments: [{ type: 'PaintNote', drawing: 'drawing' }],
-  });
-  const cachedRaster = await rasterService.resolveManualImageInput({
-    comments: [{ type: 'PaintNote', drawing: 'drawing' }],
-  });
+  const inkNote = { comments: [{ type: 'PaintNote', drawing: 'drawing' }] };
+  const [firstRaster, parallelRaster] = await Promise.all([
+    rasterService.resolveManualImageInput(inkNote), rasterService.resolveManualImageInput(inkNote),
+  ]);
+  const cachedRaster = await rasterService.resolveManualImageInput(inkNote);
+  assert.strictEqual(decodeReads, 1);
+  assert.strictEqual(parallelRaster.data, firstRaster.data);
+  assert.strictEqual(cachedRaster.pointCount, firstRaster.pointCount);
   assert.strictEqual(firstRaster.mimeType, 'image/jpeg', 'drawing rasterization must return a JPEG');
   assert.strictEqual(firstRaster.width, 640, 'raster dimensions must be retained for diagnostics');
   assert.strictEqual(cachedRaster.cacheHit, true, 'the second OCR of the same drawing must hit the cache');
   assert.strictEqual(cachedRaster.data, firstRaster.data, 'the cached native JPEG must be reused');
   assert.strictEqual(webViewCreates, 1, 'a cache hit must not create another UIWebView');
+
+  let now = 0, created = 0, removed = 0, invalidated = 0, lateCallback;
+  const ticks = [];
+  function HangingFirstWebView() {
+    FakeUIWebView.call(this);
+    if (++created === 1) this.evaluateJavaScript = (_, callback) => { lateCallback = callback; };
+  }
+  HangingFirstWebView.prototype = Object.create(FakeUIWebView.prototype);
+  HangingFirstWebView.prototype.removeFromSuperview = () => { removed++; };
+  const media = { base64Encoding: () => validDrawing };
+  const timedService = loadHandwritingService({ drawing: media, other: media }, {
+    MNUtil: { studyView: { addSubview() {} } },
+    globals: {
+      Date: { now: () => now }, UIWebView: HangingFirstWebView, NSURL: { URLWithString: v => v },
+      NSData: { dataWithContentsOfURL: v => ({ encodedURL: v }) },
+      NSTimer: { scheduledTimerWithTimeInterval(_, __, callback) {
+        ticks.push(callback);
+        return { isValid: true, invalidate() { invalidated++; this.isValid = false; } };
+      } },
+    },
+  });
+  const failed = timedService.resolveManualImageInput(inkNote).catch(e => e.code);
+  const queued = timedService.resolveManualImageInput({ comments: [{type: 'PaintNote', drawing: 'other'}] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  ticks[0]();
+  now = 15001;
+  ticks[0]();
+  await flush();
+  assert.equal(invalidated, 1, 'a missing WebView callback must not defeat the timeout');
+  assert.equal(removed, 1);
+  assert.equal(await failed, 'raster-timeout');
+  assert.equal(ticks.length, 2, 'the next distinct drawing must leave the serial queue');
+  lateCallback('{"status":"done"}');
+  ticks[1](); ticks[1]();
+  assert.equal((await queued).width, 640);
+  const retried = timedService.resolveManualImageInput(inkNote);
+  await flush(); ticks[2](); ticks[2]();
+  assert.equal((await retried).width, 640, 'failed hashes must be retryable');
+  assert.equal(removed, 3);
 
   let legacyImageCalls = 0;
   let handwritingCalls = 0;
@@ -484,14 +504,14 @@ async function run() {
   assert.strictEqual(documentImageCalls, 0, 'strict manual policy must not replace card input with a document screenshot');
   assert.deepStrictEqual(clipboardRuntime.copied, ['剪贴板结果'], 'clipboard action must keep its output semantics');
   assert.deepStrictEqual(
-    clipboardRuntime.hudEvents.slice(-3),
-    ['wait:OCR By Doc2X', 'stop', 'show:✅ 已复制到剪贴板\n\n剪贴板结果'],
-    'clipboard OCR must fully dismiss the progress HUD before showing its success HUD',
+    clipboardRuntime.hudEvents,
+    ['wait:OCR By Doc2X', 'stop'],
+    'clipboard OCR must dismiss provider progress without adding a success HUD',
   );
   assert.deepStrictEqual(
-    clipboardRuntime.hudCalls.at(-1),
-    { message: '✅ 已复制到剪贴板\n\n剪贴板结果', duration: 1 },
-    'clipboard OCR HUD must dismiss after one second',
+    clipboardRuntime.hudCalls,
+    [],
+    'successful clipboard OCR must remain silent',
   );
 
   let failedOCRCalls = 0;

@@ -78,6 +78,17 @@ for (const [application, expected] of [
 }
 
 for (const method of ['makeCard', 'makeNote']) {
+  // Plan imports pass false explicitly, including in the intensive learning
+  // scene where ordinary card creation would otherwise add to review.
+  for (const scene of ['intensive', 'research']) {
+    const imported = harness(snapshotApi({ allowed: true, config: { scene } }))
+    imported.Template.addToReview = () => { throw Error('Plan imports must never add to review') }
+    imported.context.NSNotificationCenter = { defaultCenter() { throw Error('Plan imports must not send review notifications') } }
+    const made = runEntry(imported.Template, method, false)
+    assert.equal(made.result, made.note)
+    assert.ok(imported.operations.includes('fields'), 'Import must still create the template fields in ' + scene)
+    assert.deepEqual(imported.commands, [], 'Import must not send review commands in ' + scene)
+  }
   const broad = harness(snapshotApi({ allowed: true, config: { scene: 'broad' } }))
   runEntry(broad.Template, method)
   assert.deepEqual(broad.commands, [], 'Broad full card processing never adds to review')

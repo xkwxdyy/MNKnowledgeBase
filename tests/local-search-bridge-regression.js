@@ -32,8 +32,7 @@ assert.match(bridge, /const params = \{[\s\S]*?id,[\s\S]*?requestId,[\s\S]*?usag
 assert.match(bridge, /getDescendantCardIds', params/);
 assert.match(core, /responseRequestId/);
 assert.match(core, /过期局部搜索响应/);
-assert.match(aiSearch, /candidateCards = state\.localSearchRootId/);
-assert.match(aiSearch, /eligibleCards = applyCurrentNegativeFilters\(candidateCards/);
-assert.match(aiSearch, /rankKnowledgeCards\(\s*eligibleCards/);
+assert.match(aiSearch, /scopedCards = state\.localSearchRootId/);
+assert.match(aiSearch, /rankKnowledgeCards\(\s*applyCurrentNegativeFilters\(scopedCards/);
 
 console.log('local search bridge regression ok');

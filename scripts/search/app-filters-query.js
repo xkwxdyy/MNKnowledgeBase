@@ -3,6 +3,7 @@
 // U+2061–U+2064 are invisible mathematical operators. Treat them like other
 // invisible formatting characters so copied formulas can match visible titles.
 const SEARCH_IGNORED_INVISIBLE_CHARACTERS = /[\u00AD\u034F\u061C\u180E\u200B-\u200D\u2060-\u2064\uFEFF]/g;
+const SEARCH_CARD_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function normalizeSearchText(text) {
   return String(text || '').replace(SEARCH_IGNORED_INVISIBLE_CHARACTERS, '');
@@ -177,10 +178,13 @@ function splitQueryInputSegments(rawInput) {
   return segments;
 }
 
+function unquotedTermSeparator(segments, legacyGrouping) {
+  return legacyGrouping && segments.some(segment => !segment.quoted && /\s{2,}/.test(segment.value)) ? /\s{2,}/ : /\s+/;
+}
+
 function parseQueryTerms(rawInput, options = {}) {
   const segments = splitQueryInputSegments(rawInput);
-  const preserveLegacySingleSpaces = options.legacyDoubleSpaceGrouping === true
-    && segments.some((segment) => !segment.quoted && /\s{2,}/.test(segment.value));
+  const separator = unquotedTermSeparator(segments, options.legacyDoubleSpaceGrouping === true);
   const terms = [];
   const seen = new Set();
 
@@ -200,7 +204,6 @@ function parseQueryTerms(rawInput, options = {}) {
       return;
     }
 
-    const separator = preserveLegacySingleSpaces ? /\s{2,}/ : /\s+/;
     segment.value.split(separator).forEach((part) => appendTerm(part, false));
   });
 
@@ -241,7 +244,7 @@ function normalizeSynonymGroup(group) {
   const words = [];
   group.words.forEach((word) => {
     const value = normalizeSynonymWord(word);
-    const key = value.toLowerCase();
+    const key = group.caseSensitive ? value : value.toLowerCase();
     if (!value || seen.has(key)) return;
     seen.add(key);
     words.push(value);
@@ -311,7 +314,7 @@ function buildPatternVariants(token, group) {
   return Array.from(output);
 }
 
-function buildSearchTokenGroup(token, synonymGroups, context = '') {
+function buildSearchTokenGroup(token, synonymGroups, context = '', phraseAliases = []) {
   const seen = new Set();
   const output = [];
   const append = (value) => {
@@ -323,16 +326,12 @@ function buildSearchTokenGroup(token, synonymGroups, context = '') {
   };
 
   append(token);
+  for (const alias of phraseAliases) append(alias);
   synonymGroups.forEach((group) => {
     if (!synonymGroupContextAllowed(group, context)) return;
     const tokenMatch = groupContainsToken(group, token);
-    const phraseMatch = group.words.some((word) => (
-      /\s/.test(word)
-      && String(context || '').toLowerCase().includes(word.toLowerCase())
-    ));
     const patternVariants = buildPatternVariants(token, group);
-    if (!tokenMatch && !phraseMatch && patternVariants.length === 0) return;
-    if (tokenMatch || phraseMatch) group.words.forEach(append);
+    if (tokenMatch) group.words.filter(word => !group.patternMode || !word.includes('{{}}')).forEach(append);
     patternVariants.forEach(append);
   });
 
@@ -341,10 +340,14 @@ function buildSearchTokenGroup(token, synonymGroups, context = '') {
 
 function buildSearchTokenGroups(tokens, phraseTokenGroupIndexes = [], context = '') {
   const synonymGroups = getSearchSynonymGroups();
+  const segments = splitQueryInputSegments(context);
+  const separator = unquotedTermSeparator(segments, true);
+  const runs = segments.filter(segment => !segment.quoted).map(segment => segment.value.trim().split(separator));
+  const phrases = KnowledgeBaseSynonymPhrase.aliasesByTerm(runs, synonymGroups, group => synonymGroupContextAllowed(group, context));
   const phraseIndexes = new Set(phraseTokenGroupIndexes || []);
   return (tokens || []).map((token, index) => {
     if (phraseIndexes.has(index)) return [normalizeSynonymWord(token)].filter(Boolean);
-    return buildSearchTokenGroup(token, synonymGroups, context);
+    return buildSearchTokenGroup(token, synonymGroups, context, phrases.get(token));
   });
 }
 
@@ -712,6 +715,32 @@ function scheduleChunkedFilterLoop(context) {
   pendingFilterTaskHandle = queueFilterFrame(runChunk);
 }
 
+function completeSearchCardLookup({ requestId, card } = {}) {
+  const lookup = pendingSearchCardLookup;
+  if (!lookup || requestId !== lookup.requestId) return false;
+  clearTimeout(lookup.timeout);
+  pendingSearchCardLookup = null;
+
+  if (state.userInput !== lookup.query.rawInput
+    || (dom.searchInput && dom.searchInput.value.trim() !== lookup.query.rawInput)) return false;
+
+  const exactCard = typeof card?.id === 'string' && card.id.toLowerCase() === lookup.noteId.toLowerCase()
+    ? card
+    : null;
+  applyFilters(lookup.query, { exactCard, cardLookupComplete: true });
+  return true;
+}
+
+function requestSearchCardLookup(noteId, query, taskToken) {
+  const requestId = String(taskToken);
+  const timeout = setTimeout(() => completeSearchCardLookup({ requestId }), 2000);
+  pendingSearchCardLookup = { noteId, query, requestId, timeout };
+  if (postBridge('lookupSearchCardById', { noteId, requestId })) return true;
+  clearTimeout(timeout);
+  pendingSearchCardLookup = null;
+  return false;
+}
+
 function applyFilters(payload, options = {}) {
   const perfStart = getPerfNow();
   const taskToken = ++activeFilterTaskToken;
@@ -737,6 +766,18 @@ function applyFilters(payload, options = {}) {
       applyLocateOnlyFilter(context);
       return;
     }
+
+    const cardId = normalizeCardId(query.rawInput);
+    const isUUID = SEARCH_CARD_UUID.test(cardId);
+    const exactCard = state.cardLookup?.get(cardId)
+      || (isUUID && (state.cardLookup?.get(cardId.toUpperCase()) || state.cardLookup?.get(cardId.toLowerCase())))
+      || options.exactCard;
+    if (exactCard) {
+      context.results.push(exactCard);
+      finalizeFilterResults(context);
+      return;
+    }
+    if (isUUID && !options.cardLookupComplete && requestSearchCardLookup(cardId, query, taskToken)) return;
 
     if (!context.useChunkedLoop) {
       context.cards.forEach((card) => {

@@ -4,7 +4,7 @@
   const Core = window.KnowledgeBaseOrganization;
   if (!Core) return;
   const payloads = new Map(), pending = new Map();
-  let source = null, epoch = 0, busy = false, editor = null, lastTarget = null;
+  let source = null, epoch = 0, busy = false, editor = null, lastTarget = null, executionRequestId = null;
   const $ = id => document.getElementById(id);
   const panel = $('organizationPanel'), status = $('organizationStatus');
   function el(tag, text, className) {
@@ -16,24 +16,57 @@
     if (title) { node.title = title; node.setAttribute('aria-label', title); }
     node.addEventListener('click', () => Promise.resolve().then(handler).catch(fail)); return node;
   }
+  function prependSvgIcon(node, kind) {
+    if (typeof document.createElementNS !== 'function') return node;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ui-icon');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    if (kind === 'sparkle') {
+      const p1 = document.createElementNS(ns, 'path');
+      p1.setAttribute('d', 'M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9Z');
+      const p2 = document.createElementNS(ns, 'path');
+      p2.setAttribute('d', 'M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z');
+      svg.append(p1, p2);
+    } else if (kind === 'locate') {
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', '12'); c.setAttribute('cy', '10'); c.setAttribute('r', '3');
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', 'M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z');
+      svg.append(c, p);
+    }
+    node.prepend(svg);
+    return node;
+  }
   function fail(error) { status.textContent = error.message || String(error); }
   function request(action, payload = {}) {
     const requestId = 'organization-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     payloads.set(requestId, { ...payload, requestId });
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(requestId); payloads.delete(requestId); reject(new Error('整理请求超时；执行结果未知时请先刷新核对，勿重复提交')); }, 90000);
+      const timer = setTimeout(() => {
+        pending.delete(requestId); payloads.delete(requestId);
+        const error = new Error('整理请求超时；执行结果未知时请先刷新核对，勿重复提交');
+        error.resultUnknown = true; reject(error);
+      }, 90000);
       pending.set(requestId, { resolve, reject, timer, action });
+      if (action === 'organizationExecute') executionRequestId = requestId;
       if (!postToAddon(action, { requestId })) { clearTimeout(timer); pending.delete(requestId); payloads.delete(requestId); reject(new Error('无法连接 MarginNote')); }
     });
   }
   function base() { return { sourceId: source.id, sourceRevision: source.revision }; }
   function modelChoice() { return { modelSource: state.aiCardSearch.selectedSource, model: state.aiCardSearch.selectedModel }; }
   async function readSource() {
+    if (busy || window.__MNKBOrganizationMutationPending || (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending())) {
+      throw new Error('已有卡片修改结果尚未确认，请先核对执行结果');
+    }
     const current = ++epoch;
     const result = await request('organizationContext');
     if (current !== epoch) throw new Error('整理来源请求已失效');
     source = result.source;
-    $('organizationSource').textContent = '待整理 B：' + (source.title || '无标题') + ' · ' + (source.type || '类型待确认');
+    const sourceNode = $('organizationSource');
+    sourceNode.textContent = '待整理 B：' + (source.title || '无标题') + ' · ' + (source.type || '类型待确认');
+    sourceNode.classList.add('is-loaded');
     status.textContent = '先查找等价卡片；没有合适结果时查找上级归类。';
     updateSelection(); return source;
   }
@@ -62,18 +95,30 @@
       }
     }
     const bothClass = source && source.type === '归类' && selected && selected.type === '归类';
+    const canMerge = source && selected && source.id !== selected.id
+      && (bothClass || (typeof Core.canMergeTypes === 'function' ? Core.canMergeTypes(source.type, selected.type) : source.type === selected.type));
     $('organizationMerge').textContent = bothClass ? '合并重复归类' : '合并重复知识点';
-    $('organizationMerge').disabled = busy || !selected || (source && (source.id === selected.id || source.type !== selected.type));
+    $('organizationMerge').disabled = busy || !canMerge;
     $('organizationMove').disabled = busy || !selected || selected.type !== '归类';
     $('organizationProof').hidden = !selected || !['命题', '例子', '反例', '思想方法'].includes(selected.type);
     $('organizationProof').disabled = busy;
+    const candidateList = $('organizationCandidates');
+    if (candidateList) {
+      candidateList.querySelectorAll('.organization-candidate').forEach(node => {
+        node.classList.toggle('is-selected', Boolean(state.selectedCardId && node.dataset.cardId === String(state.selectedCardId)));
+      });
+    }
+  }
+  function compatibleEquivalentTypes(type) {
+    return (type === '思想方法' || type === '命题') ? ['思想方法', '命题'] : [type];
   }
   function localCandidates(stage) {
     const query = [source.title, source.excerpt].filter(Boolean).join(' ').slice(0, 500);
     const tokens = query.toLowerCase().match(/[a-z0-9]+|[\u4e00-\u9fff]{2}/g) || [];
+    const allowedEq = compatibleEquivalentTypes(source.type);
     const candidates = state.cards.filter(card => card.id !== source.id && passesSearchSourceFilter(card)
       && (!state.localSearchRootId || state.localSearchDescendantIds.has(String(card.id)))
-      && (stage === 'container' ? card.type === '归类' : card.type === source.type));
+      && (stage === 'container' ? card.type === '归类' : allowedEq.includes(card.type)));
     const filtered = applyCurrentNegativeFilters(candidates, buildQueryPayload());
     const scored = filtered.map(card => ({ card, score: tokens.reduce((sum, token) => sum + (JSON.stringify([card.title, card.prefix, card.titleLinkWords]).toLowerCase().includes(token) ? 1 : 0), 0) }));
     scored.sort((a, b) => b.score - a.score);
@@ -94,10 +139,11 @@
       if (!isCurrent()) return;
       const query = [source.title, source.excerpt].filter(Boolean).join(' ').slice(0, 500);
       const analysis = window.MNKBMathTermSearch.queryRuntime(engine, query);
+      const allowedEq = compatibleEquivalentTypes(source.type);
       const pool = applyCurrentNegativeFilters(state.cards.filter(card => card.id !== source.id
         && passesSearchSourceFilter(card) && (!state.localSearchRootId || state.localSearchDescendantIds.has(String(card.id)))
-        && (stage === 'container' ? card.type === '归类' : card.type === source.type)), buildQueryPayload());
-      const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(pool, analysis, query, { maxCards: 40, allowedTypes: [stage === 'container' ? '归类' : source.type] });
+        && (stage === 'container' ? card.type === '归类' : allowedEq.includes(card.type))), buildQueryPayload());
+      const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(pool, analysis, query, { maxCards: 40, allowedTypes: stage === 'container' ? ['归类'] : allowedEq });
       candidates = Array.from(new Map([...ranked.cards, ...candidates].map(card => [card.id, card])).values()).slice(0, 40);
     } catch (_) { /* Existing local index remains available when the term corpus cannot load. */ }
     if (!isCurrent()) return;
@@ -126,8 +172,18 @@
         state.selectedCardId = card.id; setSelectedCardElement(getRenderedCardElementById(card.id));
         updateSelectionInfo(); updateActionButtonsState(); openSidebar();
       });
+      const relationKey = row.relation || 'uncertain';
       item.classList.add('organization-candidate');
-      item.append(el('span', labels[row.relation], 'organization-relation'), el('strong', card.title || '无标题'), el('small', row.reason));
+      item.dataset.cardId = String(card.id);
+      item.dataset.relation = relationKey;
+      item.classList.toggle('is-selected', Boolean(state.selectedCardId && String(state.selectedCardId) === String(card.id)));
+      const badge = el('span', labels[relationKey] || labels.uncertain, 'organization-relation');
+      badge.dataset.relation = relationKey;
+      const parsedCard = typeof window.parseCardDisplay === 'function' ? window.parseCardDisplay(card) : null;
+      const displayTitle = parsedCard?.primaryTitle || card.title || '无标题';
+      item.title = card.title || '无标题';
+      item.setAttribute('aria-label', (labels[relationKey] || labels.uncertain) + '：' + (card.title || '无标题'));
+      item.append(badge, el('strong', displayTitle), el('small', row.reason));
       list.append(item);
     });
   }
@@ -137,7 +193,7 @@
     if (!source) await readSource();
     if (targetId !== state.selectedCardId) return;
     const current = ++epoch;
-    const result = await request('organizationModel', { ...base(), targetId });
+    const result = await request('organizationModel', { ...base(), targetId, intent });
     if (current !== epoch) return;
     const model = result.model;
     if (intent === 'merge' && model.sourceNodes[0].type === '归类' && model.targetNodes[0].type === '归类') intent = 'classification';
@@ -184,13 +240,18 @@
         if (select.value) editor.choices[row.source.id] = select.value; else delete editor.choices[row.source.id];
         editor.revision++; renderReview();
       });
-      box.append(select, button('✦', async () => {
+      const aiCheckBtn = button('AI 核对', async () => {
         const active = editor, version = editor.revision;
         const result = await request('organizationSearch', { ...base(), ...modelChoice(), targetId: editor.model.targetId,
           pairSourceId: row.source.id, choices: editor.choices, stage: 'equivalent' });
         if (editor !== active || editor.revision !== version) return;
         editor.suggestions[row.source.id] = result.ranked; renderReview();
-      }, 'AI 核对重复归类'));
+      }, 'AI 核对重复归类');
+      aiCheckBtn.classList.add('organization-ai-check-btn');
+      prependSvgIcon(aiCheckBtn, 'sparkle');
+      const controls = el('div', null, 'organization-review-controls');
+      controls.append(select, aiCheckBtn);
+      box.append(controls);
       (editor.suggestions[row.source.id] || []).forEach(suggestion => {
         const target = row.candidates.find(n => n.id === suggestion.id);
         if (target) box.append(el('p', (suggestion.relation === 'equivalent' ? '可能等价：' : '需核对：') + target.path + '；' + suggestion.reason));
@@ -198,8 +259,12 @@
       body.append(box);
     });
     if (!reviewed.rows.length) body.append(el('p', '没有需要配对的下级归类，内容与普通子卡片将进入合并预览。'));
-    const next = button('查看完整预览', preview); next.disabled = reviewed.pending.length > 0;
-    body.append(next, button('取消', cancel));
+    const next = button('查看完整预览', preview);
+    next.classList.add('primary');
+    next.disabled = reviewed.pending.length > 0;
+    const footer = el('div', null, 'organization-dialog-footer');
+    footer.append(button('取消', cancel), next);
+    body.append(footer);
   }
   async function preview() {
     const active = editor;
@@ -228,29 +293,54 @@
     body.append(list);
     if (result.plan.deletedIds.length) body.append(el('p', '内容和子树迁移完成后移除来源：' + result.plan.deletedIds.map(title).join('；'), 'organization-removal'));
     body.append(el('p', '本次操作使用同一撤销分组。执行失败时停止后续操作，并提示撤销；不自动重试。'));
+    const footer = el('div', null, 'organization-dialog-footer');
+    const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
     const execute = button('确认执行', async () => {
-      busy = true; execute.disabled = true; back.disabled = true; updateSelection();
+      if (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending()) throw new Error('已有卡片修改请求尚未完成，请先核对执行结果');
+      window.__MNKBOrganizationMutationPending = true;
+      busy = true; execute.disabled = true; back.disabled = true;
+      $('organizationDialog')?.setAttribute('closedby', 'none');
+      updateSelection();
       try {
         const done = await request('organizationExecute', { ...base(), targetId: active.model.targetId,
           previewToken: active.previewToken, executionId: active.executionId });
         if (done.requiresUndo) throw new Error(done.error);
         closeDialog(); editor = null; source = null;
-        $('organizationSource').textContent = '整理完成；下次操作将重新读取脑图选卡。';
+        const sourceNode = $('organizationSource');
+        sourceNode.textContent = '整理完成；下次操作将重新读取脑图选卡。';
+        sourceNode.classList.remove('is-loaded');
         $('organizationCandidates').replaceChildren();
         status.textContent = done.indexWarning || '整理完成。';
-        const locate = button('⌖', () => postToAddon('focusCardInMindMap', { noteId: done.targetId }), '定位处理后的卡片');
+        const locate = button('定位', () => postToAddon('focusCardInMindMap', { noteId: done.targetId }), '定位处理后的卡片');
+        locate.classList.add('organization-locate-btn');
+        prependSvgIcon(locate, 'locate');
         status.append(' ', locate);
-      } catch (error) { body.append(el('p', error.message, 'organization-removal'), button('关闭预览', cancel)); status.textContent = error.message; }
-      finally { busy = false; updateSelection(); }
+      } catch (error) {
+        if (!error.resultUnknown) { window.__MNKBOrganizationMutationPending = false; executionRequestId = null; }
+        body.insertBefore(el('p', error.message, 'organization-removal'), footer);
+        footer.replaceChildren(button('关闭预览', cancel));
+        status.textContent = error.message;
+      }
+      finally {
+        busy = false;
+        $('organizationDialog')?.setAttribute('closedby', 'any');
+        updateSelection();
+      }
     });
-    const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
-    body.append(execute, back);
+    execute.classList.add('primary');
+    footer.append(back, execute);
+    body.append(footer);
   }
   window.MNKBOrganizationUI = {
     takePayload(id) { const payload = payloads.get(id); payloads.delete(id); return payload ? JSON.stringify(payload) : ''; },
-    complete(result) { const waiter = pending.get(result.requestId); if (!waiter) return false;
+    complete(result) {
+      const resultUnknown = result.requiresUndo === true || result.uncertain === true;
+      if (executionRequestId === result.requestId && !resultUnknown) { executionRequestId = null; window.__MNKBOrganizationMutationPending = false; }
+      const waiter = pending.get(result.requestId); if (!waiter) return false;
       clearTimeout(waiter.timer); pending.delete(result.requestId);
-      if (result.success === false) waiter.reject(new Error(result.error || '整理操作未完成')); else waiter.resolve(result); return true; },
+      if (result.success === false || resultUnknown) {
+        const error = new Error(result.error || '整理操作未完成'); error.resultUnknown = resultUnknown; waiter.reject(error);
+      } else waiter.resolve(result); return true; },
     updateSelection, readSource, find, start, cancel, cancelSearch,
   };
   $('organizationReadSource').addEventListener('click', () => readSource().catch(fail));
@@ -259,8 +349,38 @@
   $('organizationMerge').addEventListener('click', () => start('merge').catch(fail));
   $('organizationMove').addEventListener('click', () => start('move').catch(fail));
   $('organizationProof').addEventListener('click', () => start('proof').catch(fail));
-  $('organizationModels').addEventListener('click', () => { dom.aiCardSearchPanel.hidden = false; requestAICardSearchModelCatalog(); });
-  $('organizationDialog').addEventListener('cancel', event => { event.preventDefault(); if (!busy) cancel(); });
+  $('organizationModels').addEventListener('click', () => {
+    if (dom.sidebar?.classList.contains('show') && typeof closeSidebar === 'function') {
+      closeSidebar({ restoreFocus: false });
+    }
+    dom.aiCardSearchPanel.hidden = false;
+    requestAICardSearchModelCatalog();
+    const target = (dom.aiCardSearchModelSelect && !dom.aiCardSearchModelSelect.disabled)
+      ? dom.aiCardSearchModelSelect
+      : dom.aiCardSearchRefreshModelsBtn;
+    target?.focus?.({ preventScroll: true });
+  });
+  const orgDialog = $('organizationDialog');
+  orgDialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) cancel(); });
+  orgDialog.addEventListener('close', () => { if (editor && !busy) cancel(); });
+  if (typeof HTMLDialogElement === 'undefined' || !('closedBy' in HTMLDialogElement.prototype)) {
+    const outsideDialog = (e, d) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    orgDialog.addEventListener('pointerdown', e => {
+      pressedOutside = orgDialog.open && orgDialog.getAttribute('closedby') === 'any' && outsideDialog(e, orgDialog);
+    });
+    orgDialog.addEventListener('pointerup', e => {
+      if (pressedOutside && !busy && orgDialog.open && orgDialog.getAttribute('closedby') === 'any' && outsideDialog(e, orgDialog)) {
+        pressedOutside = false;
+        cancel();
+      } else {
+        pressedOutside = false;
+      }
+    });
+  }
   const custom = $('organizationCustom');
   document.querySelectorAll('[data-operation-group="merge"], [data-operation-group="move"], [data-operation-group="template"]').forEach(group => custom.append(group));
   custom.querySelectorAll('.sidebar-merge-card-desc').forEach(node => { node.textContent = '本次自定义；切换目标后恢复默认设置。'; });

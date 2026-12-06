@@ -13,7 +13,8 @@ assert(files.includes('scripts/proof-structure-workbench/vendor/mathjax-tex-svg.
 assert(files.every(file => !/^(tests|docs|mncardbox|MEMORY|Resources|node_modules|artifacts)\//.test(file)));
 const manifest = require('./manifest.json');
 const listed = [...manifest.offline, ...manifest.integration, ...manifest.browser].sort();
-const actual = fs.readdirSync(__dirname).filter(file => file.endsWith('-regression.js') || file.endsWith('.browser.mjs')).sort();
+const actual = fs.readdirSync(__dirname).filter(file =>
+  file.endsWith('-regression.js') || file.endsWith('.browser.mjs') || /^test-.*\.js$/.test(file)).sort();
 assert.deepEqual(listed, actual, 'Every retained regression must have an explicit suite');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mnkb-reference-profile-test-'));
 try {

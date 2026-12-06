@@ -3,32 +3,43 @@
   'use strict';
   const id = node => String(node && (node.id || node.noteId) || '');
   const isClass = node => node && node.type === '归类';
+  function canMergeTypes(sourceType, targetType) {
+    if (!sourceType || !targetType || sourceType === '归类' || targetType === '归类') return false;
+    if (sourceType === targetType) return true;
+    return (sourceType === '思想方法' && targetType === '命题') || (sourceType === '命题' && targetType === '思想方法');
+  }
   function nodes(model) { return new Map([...(model.sourceNodes || []), ...(model.targetNodes || [])].map(n => [id(n), n])); }
   function descendants(map, rootId, stopAtClassification) {
     const result = [], seen = new Set([rootId]);
-    const visit = parent => (map.get(parent)?.children || []).forEach(childId => {
+    const root = map.get(rootId);
+    if (!root) throw new Error('子树数据不完整，请刷新');
+    const pending = (root.children || []).slice().reverse();
+    while (pending.length) {
+      const childId = pending.pop();
       if (seen.has(childId)) throw new Error('卡片结构存在循环或重复归属');
       seen.add(childId);
       const child = map.get(childId);
       if (!child) throw new Error('子树数据不完整，请刷新');
       result.push(child);
-      if (!stopAtClassification || !isClass(child)) visit(childId);
-    });
-    visit(rootId);
+      if (!stopAtClassification || !isClass(child)) {
+        const children = child.children || [];
+        for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+      }
+    }
     return result;
   }
   function review(model, choices = {}) {
     const map = nodes(model), pairs = [{ sourceId: model.sourceId, targetId: model.targetId }];
-    const rows = [], visited = new Set();
+    const rows = [], visited = new Set(), sourceIds = new Set((model.sourceNodes || []).map(id));
     for (let index = 0; index < pairs.length; index++) {
       const pair = pairs[index];
       if (visited.has(pair.sourceId)) throw new Error('来源归类重复配对');
       visited.add(pair.sourceId);
-      const candidates = descendants(map, pair.targetId, false).filter(isClass)
-        .filter(n => !(model.sourceNodes || []).some(source => id(source) === id(n)));
+      const candidates = descendants(map, pair.targetId, false).filter(n => isClass(n) && !sourceIds.has(id(n)));
+      const candidateIds = new Set(candidates.map(id));
       for (const source of descendants(map, pair.sourceId, true).filter(isClass)) {
         const chosen = choices[id(source)];
-        if (chosen && chosen !== 'move' && !candidates.some(n => id(n) === chosen)) throw new Error('归类配对超出当前目标子树');
+        if (chosen && chosen !== 'move' && !candidateIds.has(chosen)) throw new Error('归类配对超出当前目标子树');
         rows.push({ source, targetParentId: pair.targetId, candidates, choice: chosen || '', level: index });
         if (chosen && chosen !== 'move') pairs.push({ sourceId: id(source), targetId: chosen });
       }
@@ -44,7 +55,7 @@
     if (descendants(map, model.sourceId, false).some(n => id(n) === model.targetId)) throw new Error('不能把来源卡片移入或合并到其子孙');
     if (intent === 'classification' && (!isClass(source) || !isClass(target))) throw new Error('合并归类要求两端均为归类卡片');
     if (intent === 'move' && !isClass(target)) throw new Error('归入操作的目标必须是归类卡片');
-    if (intent === 'merge' && (!source.type || !target.type || isClass(source) || isClass(target) || source.type !== target.type)) throw new Error('重复知识点合并要求相同知识类型');
+    if (intent === 'merge' && (isClass(source) || isClass(target) || !canMergeTypes(source.type, target.type))) throw new Error('重复知识点合并要求相同知识类型（或思想方法与命题互转合并）');
     if (intent === 'proof' && !['命题', '例子', '反例', '思想方法'].includes(target.type)) throw new Error('目标卡片不支持证明字段');
     const reviewed = intent === 'classification' ? review(model, choices) : { pairs: [{ sourceId: model.sourceId, targetId: model.targetId }], pending: [] };
     if (reviewed.pending.length) throw new Error('仍有下级归类尚未确认');
@@ -92,7 +103,7 @@
       JSON.stringify({ stage, source, candidates })
     ].join('\n');
   }
-  const api = { review, buildPlan, descendants, parseRelations, rankCandidates, prompt };
+  const api = { review, buildPlan, descendants, parseRelations, rankCandidates, prompt, canMergeTypes };
   root.KnowledgeBaseOrganization = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

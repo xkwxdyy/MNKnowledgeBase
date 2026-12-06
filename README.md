@@ -1,50 +1,96 @@
 # MN KnowledgeBase
 
-MN KnowledgeBase 为 MarginNote 提供知识卡片检索、结构化评论编辑、模板制卡和 OCR 工作流程。插件标识与版本以 `mnaddon.json` 为准。
+在 MarginNote 中检索知识卡片、按模板整理摘录，并编辑结构化评论。OCR 与 AI 检索按配置接入相应服务。
 
-运行入口位于 `main.js`，主要逻辑位于 `utils.js` 和 `knowledgebaseWebController.js`。网页界面使用根目录的 HTML 文件，以及 `scripts/`、`styles/` 和 `resources/` 中的本地资源。部分运行功能需要已安装的 MNUtils、MNOCR 或 MNChatAI；本地构建不读取其他插件的源码。
+[开始使用](#开始使用) · [功能与工作台](#功能与工作台) · [本地检查与打包](#本地检查与打包) · [反馈问题](https://github.com/xkwxdyy/MNKnowledgeBase/issues)
+
+![MN KnowledgeBase 功能示意：原文与摘录经过模板制卡，整理后的卡片可用于知识检索和来源定位。](assets/readme/hero.svg)
+
+原文与摘录提供内容和来源；模板决定卡片类型与评论字段；搜索索引支持查找整理后的卡片。上图为功能示意，具体界面与可用操作取决于插件配置和宿主能力。
+
+## 开始使用
+
+1. 安装已有 `.mnaddon` 安装包，或按[本地检查与打包](#本地检查与打包)生成公共安装包，再导入 MarginNote。启用 MNUtils 和 MN KnowledgeBase；OCR、AI 等功能需要另外配置对应依赖与服务。
+2. 打开知识库入口，选择需要检索的知识库根目录。公开源码不预设学习集、搜索看板或模板卡片。
+3. 使用“索引主知识库”建立索引，再打开“可视化搜索”，尝试查询已知卡片并定位来源。
+4. 需要模板制卡、结构化评论或自动化处理时，再配置对应模板、字段和处理范围。
+
+插件身份、源码版本及声明的最低宿主版本以 [mnaddon.json](mnaddon.json) 为准。开发分支中的功能与正式安装包可能存在差异，最低宿主版本也不表示全部功能已在该版本完成验收。
+
+## 功能与工作台
+
+- **知识检索**：建立主知识库、文献归类或所选子脑图的索引，通过可视化搜索查找卡片。数学术语库提供词条、别名与检索规则；AI 找卡片另需模型配置。
+- **模板制卡**：使用配置的卡片类型、字段模板与根目录整理摘录，保留来源关系。缺少所需模板或看板配置时，相关操作提示配置要求并停止。
+- **评论编辑**：在评论管理界面中查看和处理卡片评论，并使用结构化字段与模板组织内容。
+- **阅读与研究**：按配置进行 OCR、阅读跟随和卡片预处理，或打开问题研究、证明结构及定义归类等工作台。
+
+各入口读取当前配置和宿主能力。MNUtils 提供共享运行能力，MNOCR、MNChatAI 等依赖按具体功能使用；本地打包不读取其他插件的源码。
 
 ## 本地检查与打包
 
-构建环境需要 Node.js 24，以及 `zip` 和 `unzip` 命令。当前构建没有需要安装的 npm 依赖。
+构建环境需要 **Node.js 24**、`zip` 和 `unzip`。当前构建没有需要安装的 npm 依赖。在仓库根目录执行：
 
 ```sh
 npm test
-npm run pack
+npm run pack -- --public
 ```
 
-`npm test` 仅运行 `tests/manifest.json` 中的离线测试清单。`npm run pack` 按 `build/payload.json` 打包，并验证归档完整性、文件清单和逐文件源码一致性。输出位于 `dist/`，打包过程保留现有插件版本，不上传、部署或安装插件。
+`npm test` 运行 `tests/manifest.json` 中的离线清单。公共打包依据 [build/payload.json](build/payload.json) 收集运行文件，验证 ZIP 完整性、文件清单和逐文件源码一致性。安装包位于 `dist/`，名称中的版本取自插件清单；打包保留现有版本，不上传、部署或安装。
 
-单独复核已有包时，执行以下命令：
+复核已有公共安装包时，在同一命令中使用 `--public --verify` 并提供实际安装包路径。跨仓库、浏览器和设备检查另见[测试说明](TESTING.md)，不计入普通离线回归。
 
-```sh
-node build/build.js --verify dist/mnknowledgebase_v1_87.mnaddon
-```
+<details>
+<summary>运行配置与个人安装包</summary>
 
-## 运行配置
+### 根目录、模板与看板
 
-公开源码不预设学习集、搜索看板或模板卡片。已有搜索配置继续通过 `KnowledgeBaseTemplate_SearchConfig` 读取；首次使用时，需要选择知识库根目录。
+已有搜索配置继续通过 `KnowledgeBaseTemplate_SearchConfig` 读取。首次使用需要选择知识库根目录；通用术语库不预设个人笔记来源绑定。
 
-通用术语库保留数学词条、别名和检索规则，不预设笔记来源绑定。
+模板和看板标识保存在 `KnowledgeBaseConfig.config.referenceNoteIds` 中：
 
-模板和看板标识保存在现有 `KnowledgeBaseConfig.config.referenceNoteIds` 配置对象中。该对象包含 `templates`、`htmlCommentTemplates`、`keywordTemplateNoteId`、`simpleClassificationTemplateNoteId`、`relatedLinksTemplateNoteId`、`searchBoardId` 和 `roots`。`roots` 使用 `main.js` 中列出的根目录名称作为键。`circularScanRootIds` 用于单独指定循环引用扫描范围。`templates` 以卡片类型作为键，`htmlCommentTemplates` 以字段名称作为键。配置完成后，可使用现有 `KnowledgeBaseConfig.save()` 保存。缺少模板或看板配置时，相关操作提示配置要求并停止。
+- `templates` 以卡片类型为键，`htmlCommentTemplates` 以字段名称为键。
+- `keywordTemplateNoteId`、`simpleClassificationTemplateNoteId`、`relatedLinksTemplateNoteId` 和 `searchBoardId` 分别保存对应模板或看板标识。
+- `roots` 使用 `main.js` 中列出的根目录名称为键；`circularScanRootIds` 单独指定循环引用扫描范围。
 
-个人安装包可通过仓库根目录中已被 Git 忽略的 `reference-note-ids.local.json` 保留旧版模板、字段及根目录引用，文件结构与 `referenceNoteIds` 相同。`npm run pack` 在该文件存在时生成带有 `_personal` 后缀的安装包；`npm run pack -- --references /absolute/path/profile.json` 可指定配置文件，`npm run pack -- --public` 生成无个人引用的公共安装包。构建只在临时副本中注入引用，公共源码保持不变。已保存的显式配置优先于安装包引用，显式空值也保留。个人安装包及配置文件仅供本地使用。
+配置完成后，通过 `KnowledgeBaseConfig.save()` 保存。已有显式配置优先于安装包引用，显式空值也保留。
 
-个人包校验使用 `npm run pack -- --verify dist/安装包文件名.mnaddon`；显式配置文件需同时传入相同的 `--references` 参数。校验分别报告归档完整性、配置注入后的内容一致性和是否包含个人引用，个人包不会被报告为与公共源码逐字节一致。
+### 个人引用与打包
 
-OCR 模型配置可通过 `ocrConfig.modelSource(source)` 提供 `url` 和 `apiKey`。订阅服务的 `apikey` 仅在请求端点与订阅端点一致时复用。缺少匹配凭证时，OCR 入口提示配置要求，不发起请求。密钥应仅保存在本机运行配置中。
+仓库根目录中已被 Git 忽略的 `reference-note-ids.local.json` 可以保存模板、字段及根目录引用，文件结构与 `referenceNoteIds` 相同。`npm run pack` 检测到该文件时会生成带 `_personal` 后缀的个人安装包；公共安装包使用上方的 `--public` 命令。
 
-## 证明合并与 Check 折叠
+使用其他配置文件时，在 `npm run pack --` 后提供 `--references` 和该文件的绝对路径。构建仅在临时副本中注入引用，公共源码保持不变；个人配置和个人安装包仅供本地使用。
 
-MNToolbar 的证明合并入口在全部合并、字段移动和链接清理结束后，自动折叠各来源卡片的主摘录、Check 之前的评论及 Check 本身。证明要点标题和 Check 之后的内容保留原有展开状态。来源按原卡片和原评论序号跟踪，主摘录单独计入合并结果。
+复核个人安装包时，使用相同的引用配置，并将实际安装包路径传给 `--verify`。校验分别报告归档完整性、配置注入后的内容一致性和个人引用状态，不将个人包报告为与公共源码逐字节一致。
 
-本次内容全部处理完成后才执行合并，插件不增加完成状态筛选。没有 Check 的来源卡片不新增折叠范围；同一张来源卡片存在多个 Check 时，合并提前停止。折叠通过宿主原生接口保存并读回核验；评论位置无法确认时停止后续操作，提示已经完成的合并和折叠数量。普通合并入口保持原有行为。
+### 范围恢复与术语来源
 
-## 验证范围
+个人引用配置的 `rootScopes` 支持 `researchProcessRootIds`、`literatureClassificationRootIds` 和 `circularScanRootIds`。首次恢复时，迁移留下的空范围采用个人包原范围，已有非空范围保留；恢复标记保存后，后续显式清空也会保留。
 
-跨仓库回归使用显式项目路径，浏览器测试使用另外提供的本地浏览器依赖。相关入口见 [测试说明](TESTING.md)。源码测试和包体检查不代表 MarginNote、Mac 或 iPad 的实际运行验收已经通过。
+默认搜索根目录从 `roots.defaultKnowledgeBase` 恢复，已有搜索根目录、选择、顺序与搜索选项优先保留。本地与云端搜索配置独立校验，一侧损坏不阻止读取另一侧的有效配置。
 
-个人引用配置中的 `rootScopes` 支持 `researchProcessRootIds`、`literatureClassificationRootIds` 和 `circularScanRootIds`。首次恢复时，迁移留下的空范围会采用个人包的原范围，已有非空范围保留；恢复标记保存后，后续显式清空的范围也会保留。默认搜索根目录从 `roots.defaultKnowledgeBase` 恢复，已有搜索根目录、选择、顺序和搜索选项优先保留。本地与云端搜索配置独立校验，损坏副本不会阻止读取另一侧的有效配置。
+`mathTermSourceNoteIds` 按术语义项编号保存原卡片来源编号数组。构建只恢复术语库资源中的来源绑定，不将映射复制到原生运行代码。公共包不含个人来源编号；术语库结构变化导致映射无法对应时，个人包构建停止。
 
-`mathTermSourceNoteIds` 按术语义项编号保存原卡片来源编号数组；构建时仅恢复术语库资源中的来源绑定，不将该映射复制到原生运行代码。公共安装包保持无个人来源编号，个人包在术语库结构变化导致映射无法对应时停止构建。
+### OCR 凭证
+
+`ocrConfig.modelSource(source)` 可以提供 `url` 和 `apiKey`。订阅服务的 `apikey` 仅在请求端点与订阅端点一致时复用；缺少匹配凭证时，OCR 入口提示配置要求并停止请求。密钥仅保存在本机运行配置中。
+
+</details>
+
+<details>
+<summary>证明合并与 Check 折叠</summary>
+
+MNToolbar 的证明合并入口在全部合并、字段移动与链接清理结束后，自动折叠各来源卡片的主摘录、Check 之前的评论及 Check 本身。证明要点标题与 Check 之后的内容保留原展开状态。来源按原卡片和原评论序号跟踪，主摘录单独计入合并结果。
+
+内容全部处理完成后才执行合并，不增加完成状态筛选。没有 Check 的来源卡片不新增折叠范围；同一来源卡片存在多个 Check 时，合并提前停止。
+
+折叠通过宿主原生接口保存并读回核验。评论位置无法确认时，插件停止后续操作，并提示已经完成的合并和折叠数量。普通合并入口保持原有行为。
+
+</details>
+
+## 开发与验证边界
+
+运行入口位于 `main.js`，主要逻辑位于 `utils.js` 和 `knowledgebaseWebController.js`。根目录 HTML、`scripts/`、`styles/` 和 `resources/` 共同提供网页界面；运行资源的正式清单由 `build/payload.json` 管理。
+
+源码回归、跨仓库集成、浏览器模拟、包体检查和 MarginNote 设备验收分别记录。离线或浏览器检查不能证明 Mac、iPad 上的实际行为已通过验收；设备验证需要注明宿主版本和安装包。
+
+问题可提交至 [GitHub Issues](https://github.com/xkwxdyy/MNKnowledgeBase/issues)，附上插件版本、MarginNote 版本、设备、复现步骤与预期结果。截图和日志应避开私有笔记与密钥。

@@ -89,6 +89,8 @@ const methods = [
   extractStaticMethod('extractSearchableTextFromComment'),
   extractStaticMethod('extractSupplementalSearchText'),
   extractStaticMethod('extractProofLinks'),
+  extractStaticMethod('extractProofComments'),
+  extractStaticMethod('extractDefinitionComments'),
   extractStaticMethod('extractExcerptAreaText'),
   extractStaticMethod('truncateSearchEvidenceText'),
   extractStaticMethod('buildSearchEvidence'),
@@ -146,6 +148,10 @@ for (const [type, field] of [['命题', '证明'], ['例子', '证明'], ['反�
     const entry = context.TestIndexer.buildIndexEntry(note, mode);
     assert.ok(entry, `${type}/${mode} must build`);
     assert.deepStrictEqual(plain(entry.proofLinks), expected);
+    assert.ok(Array.isArray(entry.proofComments) && entry.proofComments.length === 7, 'proofComments snapshot must capture structured proof comments');
+    assert.deepStrictEqual(plain(entry.proofComments[0]), { index: 1, kind: 'link', linkNoteId: a });
+    assert.deepStrictEqual(plain(entry.proofComments[1]), { index: 2, kind: 'markdown', text: `- [内嵌引用](${urlB})` });
+    assert.deepStrictEqual(plain(entry.proofComments[6]), { index: 7, kind: 'image' });
     assert.ok(!entry.searchText.includes(a.toLowerCase()), 'link identity must not pollute keyword search');
     assert.ok(!JSON.stringify(entry.searchEvidence).includes(a), 'links must not become AI text evidence');
     assert.deepStrictEqual(plain(context.TestIndexer.buildIndexEntry(note, mode).proofLinks), expected);
@@ -153,6 +159,47 @@ for (const [type, field] of [['命题', '证明'], ['例子', '证明'], ['反�
 }
 note.type = '定义';
 assert.deepStrictEqual(plain(context.TestIndexer.buildIndexEntry(note).proofLinks), []);
+// Definition comments snapshot: empty shell vs top markdown/image vs excerptPic-only
+const emptyDef = {
+  noteId: 'DEF_EMPTY', type: '定义', title: '【定义 >> 测试】空壳定义',
+  parsedTitle: { content: '空壳定义', prefixContent: '定义' },
+  commentsObj: { htmlCommentsObjArr: [
+    { index: 0, text: '相关思考', excludingFieldBlockIndexArr: [] },
+    { index: 1, text: '相关链接', excludingFieldBlockIndexArr: [] },
+  ] },
+  comments: [
+    { type: 'HtmlComment', text: '相关思考' },
+    { type: 'HtmlComment', text: '相关链接' },
+  ],
+};
+assert.strictEqual(context.TestIndexer.buildIndexEntry(emptyDef).definitionComments, undefined);
+const fullDef = {
+  noteId: 'DEF_FULL', type: '定义', title: '【定义 >> 测试】完整定义',
+  parsedTitle: { content: '完整定义', prefixContent: '定义' },
+  commentsObj: { htmlCommentsObjArr: [
+    { index: 2, text: '相关思考', excludingFieldBlockIndexArr: [3] },
+    { index: 4, text: '相关链接', excludingFieldBlockIndexArr: [] },
+  ] },
+  comments: [
+    { type: 'markdownComment', text: '设 $f$ 全纯。', markdown: true },
+    { type: 'imageComment', q_hpic: { size: '100x20' } },
+    { type: 'HtmlComment', text: '相关思考' },
+    { type: 'textComment', text: '应被忽略的思考正文' },
+    { type: 'HtmlComment', text: '相关链接' },
+  ],
+};
+const fullDefEntry = plain(context.TestIndexer.buildIndexEntry(fullDef));
+assert.strictEqual(fullDefEntry.definitionComments.length, 2);
+assert.deepStrictEqual(fullDefEntry.definitionComments[0], { index: 0, kind: 'markdown', text: '设 $f$ 全纯。' });
+assert.deepStrictEqual(fullDefEntry.definitionComments[1], { index: 1, kind: 'image' });
+const picOnlyDef = {
+  noteId: 'DEF_PIC', type: '定义', title: '【定义 >> 测试】纯图定义',
+  parsedTitle: { content: '纯图定义', prefixContent: '定义' },
+  excerptPic: { selLst: [] },
+  commentsObj: { htmlCommentsObjArr: [] },
+  comments: [],
+};
+assert.deepStrictEqual(plain(context.TestIndexer.buildIndexEntry(picOnlyDef).definitionComments), [{ index: -1, kind: 'image' }]);
 note.type = '命题';
 note.commentsObj.htmlCommentsObjArr[0].text = '证明';
 note.comments[1] = { type: 'linkComment', text: urlB };

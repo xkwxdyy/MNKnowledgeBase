@@ -87,12 +87,15 @@ function fixture() {
     await flush(); assert.equal(sent, 1)
     h.timers[0].resolve()
     await Promise.all([firstTask, secondTask])
-    assert.equal(sent, 2, 'a missing native completion must not hold the next excerpt')
-    assert.equal(first.title, 'original'); assert.equal(second.title, 'second recognized')
+    assert.equal(sent, 1, 'a recent provider timeout must not repeatedly block the next excerpt')
+    assert.equal(first.title, 'original'); assert.equal(second.title, 'original')
     release({ choices: [{ message: { content: 'late response must not be written' } }] })
     await flush()
-    assert.equal(first.title, 'original'); assert.equal(second.title, 'second recognized')
+    assert.equal(first.title, 'original'); assert.equal(second.title, 'original')
     assert(h.logs.some(entry => entry.message === 'network.failed' && entry.detail.timedOut))
+    h.context.Network.ocrTransientFailures = {}
+    await h.core.processExcerpt(h.instance, h.add('after-cooldown'))
+    assert.equal(sent, 2); assert.equal(h.notes.get('after-cooldown').title, 'second recognized')
   }
   for (const changed of ['title', 'notebook', 'before-undo-callback']) {
     const h = fixture(), note = h.add('edited-during-network')

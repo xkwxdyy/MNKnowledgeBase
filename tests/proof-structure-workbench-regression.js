@@ -113,4 +113,26 @@ assert(css.includes('[hidden] { display: none !important; }'), '生产样式不�
 assert(build.includes('proof-structure-workbench.html'));
 assert(build.includes('scripts/proof-structure-workbench/core.js'));
 
+const deepPayload = {
+  noteId: 'note-deep',
+  noteTitle: '深层测试命题',
+  field: { name: '证明', text: '<b>证明：</b>', index: 1, startIndex: 2, endIndex: 5, commentIndices: [2, 3, 4, 5] },
+  comments: [
+    { index: 2, originalType: 'TextNote', detailedType: 'markdownComment', htmlMarkdownType: 'level1', htmlMarkdownContent: '一级' },
+    { index: 3, originalType: 'TextNote', detailedType: 'markdownComment', htmlMarkdownType: 'level5', htmlMarkdownContent: '五级' },
+    { index: 4, originalType: 'TextNote', detailedType: 'markdownComment', htmlMarkdownType: 'level6', htmlMarkdownContent: '六级' },
+    { index: 5, originalType: 'TextNote', detailedType: 'markdownComment', htmlMarkdownType: 'level7', htmlMarkdownContent: '七级' },
+  ],
+};
+const deepParsed = Core.parsePayload(deepPayload);
+assert.strictEqual(deepParsed.structuralCount, 4, 'level6 与 level7 应识别为合法结构节点');
+const dL1 = deepParsed.tree.children[0];
+const dL5 = dL1.children[0];
+const dL6 = dL5.children[0];
+const dL7 = dL6.children[0];
+assert.strictEqual(dL6.htmlMDType, 'level6');
+assert.strictEqual(dL6.icon, '6');
+assert.strictEqual(dL7.htmlMDType, 'level7');
+assert.strictEqual(dL7.icon, '7');
+
 console.log('proof-structure-workbench regression passed');

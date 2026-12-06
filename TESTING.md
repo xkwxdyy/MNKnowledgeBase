@@ -14,6 +14,8 @@ npm test
 
 `tests/proof-merge-check-fold-regression.js` 直接加载生产合并与折叠代码，覆盖多层父子、同级卡片、主摘录差异、重复内容、标题和后续评论保留、字段移动、链接清理、原生空值及来源字段变更，并检查异常中止和原生折叠读回。模拟测试不能替代宿主显示、展开和撤销验收。
 
+修改普通制卡的卡尾归位后，运行 `node tests/trailing-text-proof-regression.js`。完整命题模板需覆盖只有链接、链接与手写交替、普通及合并图片、正文带内联链接、现有证明、独立 Markdown 链接列表和重复制卡。
+
 归类树合并的离线回归分为运行流程、内容与通信检查。`definition-merge-runtime-regression.js` 串联真实数据建模、版本检查、前端方案和执行函数；`definition-merge-content-regression.js` 使用真实字段解析、合并、链接维护和评论提取函数，检查内容保留、缺失字段拒绝及异常传播；`definition-merge-bridge-regression.js` 检查重复请求和交换上下文。宿主卡片存取、部分字段移动及撤销注册使用隔离模拟，测试结果不代表设备验收。
 
 ## 跨仓库回归
@@ -22,7 +24,7 @@ npm test
 npm run test:integration
 ```
 
-运行前，需要通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`internal` 指向包含维护脚本的目录；定制项目路径保留当前内部目录布局。
+运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。定制项目路径沿用内部目录布局。
 
 该入口仅验证已配置源码的互操作契约。缺少路径配置时，测试明确失败；公开持续集成不运行该套件，不要求访问私有源码。
 
@@ -30,8 +32,24 @@ npm run test:integration
 
 ## 浏览器与设备验收
 
+普通制卡修复须先在 Mac 验收候选包，覆盖与改动相关的常见卡尾排列，再交付 iPad 安装包。使用隔离卡片，先回读输入的原生评论类型和顺序，再用普通制卡入口核对字段归属、评论顺序、媒体标识及重复执行。记录 Mac 宿主版本、候选包摘要和验收结果。
+
 浏览器脚本保留在 `tests/*.browser.mjs`。运行环境需另外提供 Playwright 或 Playwright Core，以及可用浏览器。脚本顶部记录对应环境变量。浏览器测试使用模拟原生接口，不能替代 MarginNote 的实际运行验收。
 
 `definition-merge.browser.mjs` 通过 `DEFINITION_MERGE_PLAYWRIGHT` 指定 Playwright 模块，检查桌面与窄屏配对、预演、执行期间的操作限制、失败后刷新、回执匹配和交换限制。
 
 Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观察结果。本次迁移没有自动安装或启动宿主应用。
+
+## Bridge 制卡回执
+
+`node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
+
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 7 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+
+`removeExcerptComment` 要求宿主 `noteId`、单条物理 `excerptId`、一基 `index`、`expectedCount`、宿主原生评论 `expectedRevision` 和 `mode`。先以 `mode=preview` 验证宿主和来源，预览只记录回执。确认后以新请求编号和当前版本提交 `mode=remove`。命令仅处理宿主持有的单条文档摘录 `LinkNote`，写后核对其余原生评论的内容和顺序。该命令只从卡片 Bridge 调用。原有批量 `removeComments` 继续拒绝所有 `LinkNote`。专项测试覆盖旧版本、错行、重复标识、非摘录、撤销分组回调和写后不一致。
+
+概要卡原位 RPC 接受显式 `allowSummary=true` 或 `allowSummary=1`。支持 `makeCard`、`ensureTemplateFields`、`moveComments`、`moveCommentToField`、`removeComments`、`renewLinks` 和 `setWidth`。缺少授权时隐藏命令，直接执行返回 `BRIDGE_SUMMARY_OPT_IN_REQUIRED`。删除或移动原生 LinkNote、概要 URL 评论返回 `BRIDGE_SUMMARY_LINK_PROTECTED`，进入受保护前缀返回 `BRIDGE_SUMMARY_LINK_POSITION`。概要卡制卡沿用原卡 ID，只在链接区后补栏，原位整理标题、颜色与普通链接，按选项加入复习并更新索引。改宽通过独立的 `setWidth`。整卡迁移 `toNoExcerpt` 返回 `BRIDGE_SUMMARY_MIGRATION_UNSAFE`，定向摘录仅开放已验身份的 `mode=preview`。保存后重新读取概要卡并核对链接身份与顺序。
+
+回执保存在宿主本机数据库目录的 `data/mnkb-organization/bridge-rpc/` 下，按 `rpcId` 对账。只有回执进入 `completed` 并包含已核对的 `resultNoteId` 才能按完成处理。`skipped` 表示此次未执行动作，`deferred` 表示后台识别尚未完成且本次未排队。识别完成后用新编号提交。`running` 或 `error` 时先检查现场，再决定是否重试。已记录的编号不会再次执行。HTTP 请求成功或命令从菜单消失均不足以确认写入。
+
+对于 `setWidth` 原语（默认 `1072`，支持 `200`–`4000`），所有宽度统一调用原生 `StudyController.setMindMapNodeWidths([{ noteId, width }], notebookId)`，不再复用批量导入专用的 `setNewImportedCardWidth` 报错文案，且 Bridge RPC 后台日志关闭弹窗（`showHUD = false`）。回执附加结构化字段 `width`、`applied`、`changed`、`unchanged`、`updated`、`skipped`、`reason` 与 `nativeResult`：正常改宽为 `state: 'completed'` 且 `changed: true`；卡片已达目标宽度（`ok: true, updated: 0` 且无非幂等跳过）按幂等成功记为 `state: 'completed'`、`applied: true`、`changed: false`、`unchanged: true`；当折叠、未挂载、宿主不支持或学习集不一致导致节点被跳过时，记为 `state: 'skipped'`、`applied: false`、`changed: false` 并保留 `skipped` / `reason` / `nativeResult`，不弹窗报错。因宿主 JSB 仅暴露 `StudyController.setMindMapNodeWidths`（`MbBookNote` 无直接宽度属性），折叠/未加载子卡不会自动展开父分支或抢夺焦点。

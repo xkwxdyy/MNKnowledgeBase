@@ -48,15 +48,51 @@ async function run() {
     h.service.connect(h.main); assert.equal(h.service.state(h.main).activeProject, null)
   }
   {
-    const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8'), calls = [], instance = { window: {} }
-    const runtime = { close: (...args) => calls.push(['close', ...args]), connect: (...args) => calls.push(['connect', ...args]) }
-    const context = vm.createContext({ self: instance, KnowledgeBaseResearchCore: { getRuntime: () => runtime }, KnowledgeBaseUtils: { addErrorLog(e) { throw e } } })
-    for (const name of ['notebookWillClose', 'notebookWillOpen']) {
-      const a = source.indexOf('    ' + name + ': function(topicid) {'), b = source.indexOf('\n    },', a)
-      assert(a >= 0 && b > a, name)
-      vm.runInContext('({' + source.slice(a, b) + '\n    }}).' + name + '("study")', context)
+    const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8'), calls = []
+    const h = harness(), instance = h.main
+    h.deps.collectionMode = () => 'research'
+    await start(h)
+    const receiver = h.add('native-receiver', '归类'); receiver.acceptType = '命题'
+    await h.command('setReceiver', { noteId: receiver.noteId })
+    const runtime = {
+      close: (...args) => { calls.push(['close', ...args]); return h.service.close(...args) },
+      connect: (...args) => { calls.push(['connect', ...args]); return h.service.connect(...args) },
     }
-    assert.deepEqual(calls, [['close', instance, 'study'], ['connect', instance]])
+    const context = vm.createContext({ self: instance,
+      KnowledgeBaseResearchCore: { getRuntime: () => runtime },
+      KnowledgeBaseTitleRename: { clear: owner => calls.push(['clear', owner]) },
+      KnowledgeBaseUtils: { addErrorLog(e) { throw e } }, JSB: { log() {} },
+    })
+    const instanceMarker = source.indexOf('/*=== 实例成员（Instance members）===')
+    const classMarker = source.indexOf('/*=== 类成员（Class members）===', instanceMarker)
+    const objectStart = source.indexOf('{', instanceMarker), objectEnd = source.lastIndexOf('  },', classMarker)
+    assert(instanceMarker >= 0 && classMarker > instanceMarker && objectEnd > objectStart)
+    const actualObject = source.slice(objectStart, objectEnd + 3)
+    // Evaluate the entire callback object: JavaScript's last-key-wins behavior
+    // must be exercised, rather than extracting the first matching callback.
+    const callbacks = vm.runInContext('(' + actualObject + ')', context)
+    callbacks.notebookWillClose('study')
+    assert.equal(h.service.state(instance).sceneActive, false)
+    assert.equal(h.service.state(instance).receiver.active, false)
+    assert.equal(h.service.state(instance).activeProject, null)
+    callbacks.notebookWillOpen('study')
+    assert.equal(h.service.state(instance).sceneActive, true, 'The actual native open callback must reconnect the closed Core session')
+    assert.equal(h.service.state(instance).receiver.active, false, 'Opening cannot resume collection implicitly')
+    assert.equal(h.service.state(instance).activeProject, null, 'Opening cannot restart a project implicitly')
+    assert.equal(instance.readingCollectionStopped, true)
+    assert.deepEqual(calls.map(row => row[0]), ['clear', 'close', 'clear', 'connect'])
+    await h.command('registerProject', { anchorNoteId: 'P', title: 'Reopened project' })
+    assert.equal(h.service.state(instance).projects[0].title, 'Reopened project')
+    callbacks.notebookWillClose('study'); callbacks.notebookWillOpen('other-study')
+    h.windows.get(instance.window).notebookId = 'other-study'
+    const other = h.service.state(instance)
+    assert.equal(other.sceneActive, true); assert.equal(other.notebookId, 'other-study')
+    assert.equal(other.receiver, null); assert.equal(other.activeProject, null)
+    const lifecycles = ['sceneWillConnect', 'sceneDidDisconnect', 'sceneWillResignActive', 'sceneDidBecomeActive', 'notebookWillOpen', 'notebookWillClose', 'documentDidOpen', 'documentWillClose']
+    for (const name of lifecycles) {
+      const matches = actualObject.match(new RegExp('^    ' + name + ': function\\s*\\(', 'gm')) || []
+      assert.equal(matches.length, 1, name + ' must be defined once in the native callback object')
+    }
     const a = source.indexOf('    onPopupMenuOnNote:'), b = source.indexOf('处理来自其他插件的通信消息', a)
     assert.doesNotMatch(source.slice(a,b), /commitReadingFollowTarget|scheduleUntitledReadingFollowTarget/, 'Ordinary selection cannot activate or replace receiver')
   }

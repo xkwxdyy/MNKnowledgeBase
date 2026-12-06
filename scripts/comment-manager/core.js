@@ -217,17 +217,51 @@
       enqueueNativeRequest(action, params, options);
     }
 
+    function pulseLocatedLinkElement(node) {
+      if (!node || !node.classList) return;
+      node.classList.remove('is-locating');
+      void node.offsetWidth;
+      node.classList.add('is-locating');
+      clearTimeout(node._locatePulseTimer);
+      node._locatePulseTimer = setTimeout(() => {
+        node.classList.remove('is-locating');
+      }, 450);
+    }
+
+    function locateLinkedCard(noteId, options = {}) {
+      if (!noteId) {
+        safeHUD('卡片 ID 无效');
+        return false;
+      }
+      const {
+        floatWindow = false,
+        sourceNode = null,
+        title = '',
+        showFeedback = true,
+      } = options;
+      if (sourceNode) {
+        pulseLocatedLinkElement(sourceNode);
+      }
+      if (floatWindow) {
+        sendURLToNative('focusCardInFloatMindMap', { noteId: noteId });
+      } else {
+        sendURLToNative('focusCardInMindMap', { noteId: noteId });
+      }
+      if (showFeedback && typeof showToast === 'function') {
+        const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+        const clipped = cleanTitle.length > 24 ? `${cleanTitle.slice(0, 23)}…` : cleanTitle;
+        const prefix = floatWindow ? '已在浮窗定位' : '已定位目标卡片';
+        showToast(clipped ? `${prefix}：${clipped}` : prefix, 1400);
+      }
+      return true;
+    }
+
     /**
      * 定位到指定 noteId 的卡片
      * @param {string} noteId - 卡片 ID
      */
-    function focusNoteById(noteId) {
-      if (!noteId) {
-        safeHUD('卡片 ID 无效');
-        return;
-      }
-      // 使用已有的 focusCardInMindMap 动作
-      sendURLToNative('focusCardInMindMap', { noteId: noteId });
+    function focusNoteById(noteId, options = {}) {
+      return locateLinkedCard(noteId, options);
     }
 
     function logToNativeDirect(message, level = 'INFO') {
@@ -327,6 +361,12 @@
       hasDeferredUpdate: false,
       pendingMutations: new Map(),
       compactPanel: '',
+      search: '',
+      typeFilter: 'all',
+      selectionAnchor: null,
+      fieldMoveMode: false,
+      collapsedFields: new Set(),
+      lastPreviewTextSelection: null,
 
       // 选择模式: 'manual' | 'range' | 'auto' | 'quick'
       selectionMode: 'manual',
@@ -355,6 +395,11 @@
     // ========================================
 	    const dom = {
 	      noteTitle: document.getElementById('noteTitle'),
+	      currentFieldChip: document.getElementById('currentFieldChip'),
+	      topbarCurrentField: document.getElementById('topbarCurrentField'),
+	      topbarTotalCount: document.getElementById('topbarTotalCount'),
+	      mutationStatusPill: document.getElementById('mutationStatusPill'),
+	      commentSearchCount: document.getElementById('commentSearchCount'),
 	      mainContent: document.querySelector('.main-content'),
 	      totalCount: document.getElementById('totalCount'),
 	      selectedCount: document.getElementById('selectedCount'),
@@ -385,6 +430,24 @@
 	      moveBtn: document.getElementById('moveBtn'),
 	      extractBtn: document.getElementById('extractBtn'),
 	      deleteBtn: document.getElementById('deleteBtn'),
+	      deleteConfirmPopover: document.getElementById('deleteConfirmPopover'),
+	      deletePopoverTitle: document.getElementById('deletePopoverTitle'),
+	      deleteNormalOptionBtn: document.getElementById('deleteNormalOptionBtn'),
+	      deleteBidirectionalOptionBtn: document.getElementById('deleteBidirectionalOptionBtn'),
+	      moveModeHint: document.getElementById('moveModeHint'),
+	      contextualActionGroup: document.getElementById('contextualActionGroup'),
+	      ctxMergeTextBtn: document.getElementById('ctxMergeTextBtn'),
+	      ctxMergeInlineBtn: document.getElementById('ctxMergeInlineBtn'),
+	      ctxConvertInlineBtn: document.getElementById('ctxConvertInlineBtn'),
+	      ctxUpdateLinkBtn: document.getElementById('ctxUpdateLinkBtn'),
+
+	      // 宽屏大纲侧栏与常驻筛选条
+	      outlineRail: document.getElementById('outlineRail'),
+	      outlineRailList: document.getElementById('outlineRailList'),
+	      outlineCollapseBtn: document.getElementById('outlineCollapseBtn'),
+	      outlineExpandBtn: document.getElementById('outlineExpandBtn'),
+	      workbenchStrip: document.getElementById('workbenchStrip'),
+	      typeFilterPills: document.getElementById('typeFilterPills'),
 
 		      // 右侧功能栏
 		      moveTopBtn: document.getElementById('moveTopBtn'),
@@ -421,7 +484,10 @@
       mergeInsertInlineLinkBtn: document.getElementById('mergeInsertInlineLinkBtn'),
       mergeClearBuilderBtn: document.getElementById('mergeClearBuilderBtn'),
       mergeCookingText: document.getElementById('mergeCookingText'),
+      mergeAutoPairBtn: document.getElementById('mergeAutoPairBtn'),
       mergeClearCookingBtn: document.getElementById('mergeClearCookingBtn'),
+      mergeInlinePreviewDetails: document.getElementById('mergeInlinePreviewDetails'),
+      mergeInlinePreviewBody: document.getElementById('mergeInlinePreviewBody'),
       mergeInlineCancelBtn: document.getElementById('mergeInlineCancelBtn'),
       mergeInlineConfirmBtn: document.getElementById('mergeInlineConfirmBtn'),
 
@@ -434,6 +500,8 @@
       textMergeRebuildBtn: document.getElementById('textMergeRebuildBtn'),
       textMergeClearBtn: document.getElementById('textMergeClearBtn'),
       textMergeCookingText: document.getElementById('textMergeCookingText'),
+      mergeTextPreviewDetails: document.getElementById('mergeTextPreviewDetails'),
+      mergeTextPreviewBody: document.getElementById('mergeTextPreviewBody'),
       mergeTextCancelBtn: document.getElementById('mergeTextCancelBtn'),
       mergeTextConfirmBtn: document.getElementById('mergeTextConfirmBtn'),
 
@@ -459,6 +527,21 @@
       useSelectionBtn: document.getElementById('useSelectionBtn'),
       editLinkCancelBtn: document.getElementById('editLinkCancelBtn'),
       editLinkConfirmBtn: document.getElementById('editLinkConfirmBtn'),
+
+      // 媒体与手写检视弹窗
+      mediaPreviewModal: document.getElementById('mediaPreviewModal'),
+      mediaPreviewModalTitle: document.getElementById('mediaPreviewModalTitle'),
+      mediaPreviewCounter: document.getElementById('mediaPreviewCounter'),
+      mediaPreviewCloseBtn: document.getElementById('mediaPreviewCloseBtn'),
+      mediaPreviewStage: document.getElementById('mediaPreviewStage'),
+      mediaPreviewImg: document.getElementById('mediaPreviewImg'),
+      mediaPreviewCaption: document.getElementById('mediaPreviewCaption'),
+      mediaPreviewPrevBtn: document.getElementById('mediaPreviewPrevBtn'),
+      mediaPreviewNextBtn: document.getElementById('mediaPreviewNextBtn'),
+      mediaPreviewZoomBtn: document.getElementById('mediaPreviewZoomBtn'),
+      mediaPreviewSelectBtn: document.getElementById('mediaPreviewSelectBtn'),
+      mediaPreviewLocateBtn: document.getElementById('mediaPreviewLocateBtn'),
+      mediaPreviewProofBtn: document.getElementById('mediaPreviewProofBtn'),
 
       // 通用确认弹窗
       confirmModal: document.getElementById('confirmModal'),
@@ -556,8 +639,10 @@
 
     function showManagedModal(modal, options = {}) {
       if (!modal) return false;
+      if (typeof cancelCommentDrag === 'function') cancelCommentDrag();
       const { initialFocus = null, selectText = false } = options;
       managedFocusRevision += 1;
+      if (state.compactPanel) closeCompactToolsPanel({restoreFocus: false});
       if (!modal.classList.contains('show')) {
         managedModalFocusOrigins.set(modal, document.activeElement || null);
       }
@@ -641,7 +726,7 @@
       document.body.removeAttribute('data-compact-panel');
       if (dom.selectionToolsPanel) dom.selectionToolsPanel.classList.remove('compact-open');
       if (dom.organizeToolsPanel) dom.organizeToolsPanel.classList.remove('compact-open');
-      const panelsAreInline = window.innerWidth >= 1000;
+      const panelsAreInline = false;
       [dom.selectionToolsPanel, dom.organizeToolsPanel].forEach((panel) => {
         if (!panel) return;
         panel.setAttribute('aria-hidden', panelsAreInline ? 'false' : 'true');
@@ -666,10 +751,8 @@
     }
 
     function openCompactToolsPanel(panel) {
-      if (window.innerWidth >= 1000) {
-        closeCompactToolsPanel({ restoreFocus: false });
-        return false;
-      }
+      if (typeof cancelCommentDrag === 'function') cancelCommentDrag();
+      if (typeof refreshFieldMoveList === 'function') refreshFieldMoveList();
       const normalizedPanel = panel === 'fields' ? 'fields' : (panel === 'organize' ? 'organize' : 'selection');
       if (state.compactPanel === normalizedPanel) {
         closeCompactToolsPanel();
@@ -698,7 +781,7 @@
         dom.compactPanelBackdrop.classList.add('show');
         dom.compactPanelBackdrop.setAttribute('aria-hidden', 'false');
       }
-      setCompactPanelTitle(normalizedPanel === 'fields' ? '字段导航' : '整理评论');
+      setCompactPanelTitle(normalizedPanel === 'fields' ? '字段导航' : '移动到字段或位置');
       dom.compactToolTabs.forEach((button) => {
         const active = button.dataset.compactPanel === normalizedPanel;
         button.classList.toggle('active', active);

@@ -163,7 +163,7 @@ assert.strictEqual(
 assert.match(htmlSource, /id="searchInput"/, 'search page must keep the primary search input');
 assert.match(htmlSource, /id="excludeInput"/, 'search page must render the manual title exclusion input');
 assert.match(htmlSource, /排除标题：空格分词，双引号保持整体/, 'exclude input must explain the phrase syntax');
-assert.match(cssSource, /\.exclude-input\s*\{[\s\S]*background:\s*#fff8fb/, 'exclude input needs a distinct visual treatment');
+assert.match(cssSource, /\.exclude-input\s*\{[\s\S]*background:\s*var\(--color-red-soft\)/, 'exclude input needs a distinct visual treatment');
 assert.match(coreSource, /manualExclusionInput:\s*''/, 'manual exclusion input must have explicit transient state');
 assert.match(coreSource, /manualExclusionInput:\s*payload\?\.manualExclusionInput/, 'search fingerprint must include manual exclusions');
 assert.match(eventsSource, /function handleManualExclusionInputChange\(/, 'manual exclusion input needs its own debounced handler');

@@ -61,3 +61,29 @@ calls.length = 0;
 context.handleGlobalKeydown({ key: 'ArrowDown', altKey: true, shiftKey: true, preventDefault() {} });
 assert.deepStrictEqual(calls, ['trap-focus', ['down', 5]], 'existing move shortcut remains available');
 console.log('comment manager IME and keyboard bubbling regression ok');
+
+// Keyboard resize must reveal the input within the body, without scrolling the page or moving focus.
+const modalBody = { scrollTop: 200, getBoundingClientRect: () => ({ top: 60, bottom: 240 }) };
+let inputRect;
+const activeInput = {
+  matches: () => true,
+  closest: () => modalBody,
+  getBoundingClientRect: () => inputRect,
+};
+const layoutContext = vm.createContext({ document: { activeElement: activeInput } });
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../scripts/comment-manager/interactions.js'), 'utf8'), layoutContext);
+for (const [rect, expected] of [
+  [{ top: 210, bottom: 254 }, 222], // Footer covers the bottom of the input.
+  [{ top: 40, bottom: 84 }, 172], // iPad has panned the focused input above the body.
+  [{ top: 100, bottom: 144 }, 200], // An already visible input must not jump.
+  [{ top: 100, bottom: 400 }, 232], // A tall textarea keeps its top visible.
+]) {
+  modalBody.scrollTop = 200;
+  inputRect = rect;
+  layoutContext.revealFocusedCommentModalInput();
+  assert.strictEqual(modalBody.scrollTop, expected);
+}
+activeInput.closest = () => null;
+layoutContext.revealFocusedCommentModalInput();
+assert.strictEqual(modalBody.scrollTop, 232, 'closed modals and other inputs are untouched');
+console.log('comment manager modal keyboard visibility regression ok');

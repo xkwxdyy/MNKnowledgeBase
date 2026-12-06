@@ -16,6 +16,7 @@ const KB_PREVENT_AUTO_CLOSE_ACTIONS = new Set([
   "refreshalldata",
   "refreshsearchcardindex",
   "locatecurrentmnselectedcard",
+  "lookupsearchcardbyid",
   "getdescendantcardids",
   "applyclassificationtitleplan",
   "activatependinglocalsearch",
@@ -49,76 +50,86 @@ function runUndoGroupingWithoutGlobalDBRefresh(block, notebookId) {
   if (typeof block !== "function") return
   const util = typeof MNUtil !== "undefined" ? MNUtil : undefined
   const finalNotebookId = notebookId || (util ? util.currentNotebookId : undefined)
-  if (util && typeof util.undoGroupingNotRefresh === "function") {
-    util.undoGroupingNotRefresh(block, finalNotebookId)
-    return
+  let accepting = true, entered = false, completed = false, failure, result
+  const execute = () => {
+    if (!accepting || entered) return
+    entered = true
+    try { result = block(); completed = true } catch (error) { failure = error }
   }
-  if (typeof UndoManager !== "undefined" &&
-    UndoManager &&
-    typeof UndoManager.sharedInstance === "function") {
-    UndoManager.sharedInstance().undoGrouping(String(Date.now()), finalNotebookId, block)
-    return
-  }
-  block()
+  try {
+    if (util && typeof util.undoGroupingNotRefresh === "function") util.undoGroupingNotRefresh(execute, finalNotebookId)
+    else if (typeof UndoManager !== "undefined" && UndoManager && typeof UndoManager.sharedInstance === "function") {
+      UndoManager.sharedInstance().undoGrouping(String(Date.now()), finalNotebookId, execute)
+    } else execute()
+  } catch (error) {
+    if (entered) error.searchMutationUncertain = true
+    throw error
+  } finally { accepting = false }
+  if (failure) { failure.searchMutationUncertain = true; throw failure }
+  if (!completed) throw new Error("原生链接回调未完成，请核验卡片后重试")
+  return result
+}
+
+function assertSearchLinkWritten(fromId, toId) {
+  try {
+    const nativeFrom = MNUtil.getNoteById(fromId, false), nativeTo = MNUtil.getNoteById(toId, false)
+    const from = nativeFrom && MNNote.new(nativeFrom, false), to = nativeTo && MNNote.new(nativeTo, false)
+    if (from && to) {
+      from.note = nativeFrom; to.note = nativeTo
+      if (KnowledgeBaseTemplate.getNoteIndexInAnotherNote(to, from) >= 0) return
+    }
+  } catch (_) {}
+  const error = new Error('链接写入未通过核验，请执行原生撤销并检查卡片')
+  error.searchMutationUncertain = true
+  throw error
 }
 
 async function refreshSearchMutationNotes(notes) {
-  const noteById = new Map()
-  const normalizedNotes = Array.isArray(notes) ? notes : []
-  normalizedNotes.forEach((note) => {
-    const noteId = note && note.noteId ? String(note.noteId) : ''
-    if (noteId && !noteById.has(noteId)) {
-      noteById.set(noteId, note)
-    }
-  })
-
-  const noteIds = Array.from(noteById.keys())
+  const util = typeof MNUtil !== 'undefined' ? MNUtil : null
+  const noteIds = new Set()
+  const notebookIds = new Set()
+  if (util && util.currentNotebookId) notebookIds.add(String(util.currentNotebookId))
+  for (const note of Array.isArray(notes) ? notes : []) {
+    if (note && note.noteId) noteIds.add(String(note.noteId))
+    if (note && note.notebookId) notebookIds.add(String(note.notebookId))
+  }
   const startedAt = Date.now()
-  const refreshedNoteIds = []
-  const failedNoteIds = []
-
-  if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-    typeof KnowledgeBaseUtils.log === 'function') {
-    KnowledgeBaseUtils.log('双向链接局部刷新开始', 'searchPerf.bidirectionalLink', {
-      noteIds,
-    })
+  const result = {
+    strategy: 'native-db-refresh',
+    noteIds: Array.from(noteIds),
+    notebookIds: Array.from(notebookIds),
+    refreshedNotebookIds: [],
+    durationMs: 0,
   }
-
-  for (const [noteId, originalNote] of noteById) {
-    try {
-      let note = originalNote
-      if (typeof MNNote !== 'undefined' && MNNote && typeof MNNote.new === 'function') {
-        note = MNNote.new(noteId) || originalNote
-      }
-      if (!note || typeof note.refresh !== 'function') {
-        throw new Error('MNNote.refresh unavailable')
-      }
-      await note.refresh()
-      refreshedNoteIds.push(noteId)
-    } catch (error) {
-      failedNoteIds.push(noteId)
-      if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-        typeof KnowledgeBaseUtils.log === 'function') {
-        KnowledgeBaseUtils.log('双向链接局部刷新失败', 'searchPerf.bidirectionalLink', {
-          noteId,
-          durationMs: Date.now() - startedAt,
-          error: error && error.message ? error.message : String(error),
-        }, 'ERROR')
-      }
+  const log = (message, detail, level) => {
+    if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
+      typeof KnowledgeBaseUtils.log === 'function') {
+      KnowledgeBaseUtils.log(message, 'searchPerf.linkRefresh', detail, level)
     }
   }
-
-  const result = {
-    strategy: 'local-note-refresh',
-    noteIds,
-    refreshedNoteIds,
-    failedNoteIds,
-    durationMs: Date.now() - startedAt,
+  log('链接脑图刷新开始', result)
+  try {
+    if (!notebookIds.size) throw new Error('学习集不存在')
+    for (const notebookId of notebookIds) {
+      // Refresh after the link transaction commits; note.refresh() only pokes comments and adds an undo group.
+      if (util && typeof util.xdyyRefreshAfterDBChangedNow === 'function') {
+        await util.xdyyRefreshAfterDBChangedNow(notebookId)
+      } else if (util && util.app && typeof util.app.refreshAfterDBChanged === 'function') {
+        await util.app.refreshAfterDBChanged(notebookId)
+      } else {
+        throw new Error('宿主脑图刷新接口不可用')
+      }
+      result.refreshedNotebookIds.push(notebookId)
+    }
+  } catch (cause) {
+    result.durationMs = Date.now() - startedAt
+    const error = new Error(`链接已写入，但脑图刷新失败，请刷新脑图后核对链接：${cause.message || cause}`)
+    error.searchMutationUncertain = true
+    log('链接脑图刷新失败', { ...result, error: error.message }, 'ERROR')
+    throw error
   }
-  if (typeof KnowledgeBaseUtils !== 'undefined' && KnowledgeBaseUtils &&
-    typeof KnowledgeBaseUtils.log === 'function') {
-    KnowledgeBaseUtils.log('双向链接局部刷新完成', 'searchPerf.bidirectionalLink', result)
-  }
+  result.durationMs = Date.now() - startedAt
+  log('链接脑图刷新完成', result)
   return result
 }
 
@@ -141,18 +152,59 @@ function isKnowledgeBaseMarginNoteLink(linkUrl) {
   return /^marginnote[34]app:\/\/note\//i.test(String(linkUrl || ""))
 }
 
+function escapeKnowledgeBaseMarkdownLinkTextFallback(text) {
+  const source = String(text || "")
+  const segments = []
+  let plainStart = 0
+  let index = 0
+  while (index < source.length) {
+    const ch = source.charAt(index)
+    if (ch === "\\") {
+      index += index + 1 < source.length ? 2 : 1
+      continue
+    }
+    if (ch === "$") {
+      if (source.charAt(index + 1) === "$") {
+        index += 2
+        continue
+      }
+      let scan = index + 1
+      while (scan < source.length && source.charAt(scan) !== "\n") {
+        const inner = source.charAt(scan)
+        if (inner === "\\" && scan + 1 < source.length && (source.charAt(scan + 1) === "\\" || source.charAt(scan + 1) === "$")) {
+          scan += 2
+          continue
+        }
+        if (inner === "$") break
+        scan += 1
+      }
+      if (scan < source.length && source.charAt(scan) === "$" && scan > index + 1) {
+        if (index > plainStart) segments.push({ isMath: false, text: source.slice(plainStart, index) })
+        segments.push({ isMath: true, text: source.slice(index, scan + 1) })
+        index = scan + 1
+        plainStart = index
+        continue
+      }
+    }
+    index += 1
+  }
+  if (plainStart < source.length) segments.push({ isMath: false, text: source.slice(plainStart) })
+  return segments
+    .map(segment => (segment.isMath ? segment.text : segment.text.replace(/\\/g, "\\\\"))
+      .replace(/\*/g, "&#42;")
+      .replace(/\[/g, "&#91;")
+      .replace(/\]/g, "&#93;"))
+    .join("")
+    .trim()
+}
+
 function makeKnowledgeBaseMarkdownLink(displayText, linkUrl, options = {}) {
   if (typeof KnowledgeBaseTemplate !== "undefined" &&
     KnowledgeBaseTemplate &&
     typeof KnowledgeBaseTemplate.makeMarkdownInlineNoteLink === "function") {
     return KnowledgeBaseTemplate.makeMarkdownInlineNoteLink(displayText, linkUrl, options)
   }
-  const safeDisplayText = String(displayText || "链接")
-    .replace(/\\/g, "\\\\")
-    .replace(/\*/g, "&#42;")
-    .replace(/\[/g, "&#91;")
-    .replace(/\]/g, "&#93;")
-    .trim()
+  const safeDisplayText = escapeKnowledgeBaseMarkdownLinkTextFallback(displayText || "链接")
   const safeUrl = String(linkUrl || "").replace(/\)/g, "%29").trim()
   const linkText = `[${safeDisplayText}](${safeUrl})`
   return options.listItem === true ? `- ${linkText}` : linkText
@@ -303,7 +355,7 @@ function buildKnowledgeBasePlaceholderReplacementPlan(comment, linkIndex, newLin
 function knowledgeBaseNoteHasApplicationLink(targetNote, sourceNoteId) {
   const expectedId = String(sourceNoteId || "").trim()
   if (!targetNote || !expectedId) return false
-  const comments = Array.isArray(targetNote.MNComments) ? targetNote.MNComments : []
+  const comments = KnowledgeBaseTemplate.getSafeComments(targetNote, true)
   return comments.some((comment) => {
     if (!comment || !comment.text) return false
     return extractKnowledgeBaseNoteIdFromUrl(comment.text) === expectedId
@@ -581,19 +633,16 @@ var knowledgebaseWebController = JSB.defineClass('knowledgebaseWebController : U
       return
     }
 
-    if (self.currentHTMLType === 'comment-manager' && self.webViewLoaded) {
+    if (self.currentHTMLType === 'comment-manager') {
+      await self.closeCommentManagerFromNative()
+      return
+    }
+    if (self.currentHTMLType === 'book-reading-library' && self.webViewLoaded) {
+      const session = self.bookReadingContext
       try {
-        const result = await self.runJavaScript(`(
-          window.Bridge && typeof window.Bridge.requestCloseCommentManager === "function"
-            ? window.Bridge.requestCloseCommentManager("native")
-            : null
-        )`)
-        if (result) return
-      } catch (error) {
-        KnowledgeBaseUtils.addErrorLog(error, 'closeButtonTapped.commentManager')
-        MNUtil.showHUD('无法确认评论管理器状态，请重试')
-        return
-      }
+        if (await self.runCommentManagerJavaScript('window.dismissBookEditor && window.dismissBookEditor()', 1)) return
+      } catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'closeBookReadingPanel') }
+      if (self.currentHTMLType !== 'book-reading-library' || self.bookReadingContext !== session) return
     }
 
     if (self.currentHTMLType === 'question-research-workbench' && self.webViewLoaded) {
@@ -786,9 +835,8 @@ var knowledgebaseWebController = JSB.defineClass('knowledgebaseWebController : U
         if (frame.width <= 300) {
           frame.width = 300
         }
-        if (frame.height <= 200) {
-          frame.height = 200
-        }
+        const minimumHeight = self.currentHTMLType === 'comment-manager' ? 300 : 200
+        if (frame.height < minimumHeight) frame.height = minimumHeight
 
         // 确保调整大小后不超出屏幕右边界
         if (frame.x + frame.width > studyFrame.width) {
@@ -878,12 +926,101 @@ knowledgebaseWebController.prototype.loadHTMLFile = function() {
 /**
  * 加载评论管理器 HTML 文件
  */
-knowledgebaseWebController.prototype.loadCommentManagerHTML = function() {
+knowledgebaseWebController.prototype.runCommentManagerJavaScript = function(script, timeoutSeconds = 3) {
+  const webView = this.webView
+  return new Promise((resolve, reject) => {
+    if (!webView || !webView.window) return reject(new Error('评论页面尚未连接'))
+    let settled = false
+    let timer = null
+    const finish = (error, value) => {
+      if (settled) return
+      settled = true
+      if (timer) timer.invalidate()
+      if (error) reject(error)
+      else {
+        try {
+          if (typeof value !== "string") throw new Error("评论页面未返回有效回执")
+          const envelope = JSON.parse(value)
+          if (!envelope.ok) throw new Error(envelope.error || "评论页面执行失败")
+          resolve(envelope.value)
+        } catch (error) { reject(error) }
+      }
+    }
+    timer = NSTimer.scheduledTimerWithTimeInterval(timeoutSeconds, false, () => {
+      finish(new Error('评论页面响应超时'))
+    })
+    // JSB reliably returns strings; object/undefined results are not receipts.
+    const wrapped = `(function(){try {return JSON.stringify({ok:true,value:(${script})});}
+      catch(error){return JSON.stringify({ok:false,error:String(error.message||error)});}})()`
+    try { webView.evaluateJavaScript(wrapped, value => finish(null, value)) }
+    catch (error) { finish(error) }
+  })
+}
+
+knowledgebaseWebController.prototype.dismissUnresponsiveCommentManager = function() {
+  this.webViewLoaded = false
+  this._commentPageLoadFailed = true
+  this.clearCommentRefreshCoordinator()
+  this.setCommentManagerAutoRefreshEnabled(false)
+  this.onAnimate = false
+  this.view.hidden = true
+  this.view.layer.opacity = 1
+  if (this.closeButton) this.closeButton.enabled = true
+}
+
+knowledgebaseWebController.prototype.closeCommentManagerFromNative = async function() {
+  if (!this.webViewLoaded) {
+    this.dismissUnresponsiveCommentManager()
+    return
+  }
+  try {
+    const result = await this.runCommentManagerJavaScript(`(
+      window.Bridge && typeof window.Bridge.requestCloseCommentManager === "function"
+        ? window.Bridge.requestCloseCommentManager("native") : null
+    )`, 1.5)
+    if (result && (result.reason === 'mutation-pending' || result.reason === 'draft-confirmation')) return
+    if (result && result.closed === true) {
+      // The native button does not depend on a second URL-scheme round trip.
+      if (!this.view.hidden) this.hide()
+      return
+    }
+  } catch (error) {
+    KnowledgeBaseUtils.log(String(error), 'closeCommentManagerFromNative', undefined, 'ERROR')
+  }
+  this.dismissUnresponsiveCommentManager()
+}
+
+knowledgebaseWebController.prototype.ensureCommentManagerReady = async function() {
+  const probe = `Boolean(window.__MNKBCommentReady === true && window.Bridge && document.getElementById('closeBtn'))`
+  if (this.currentHTMLType === 'comment-manager' && (this.webViewLoaded || this._commentPageLoadFailed)) {
+    try {
+      if (await this.runCommentManagerJavaScript(probe, 1.5)) {
+        this.webViewLoaded = true
+        this._commentPageLoadFailed = false
+        return true
+      }
+    } catch (_) {}
+  }
+  if (this.currentHTMLType !== 'comment-manager' || this.webViewLoaded || this._commentPageLoadFailed) {
+    this.loadCommentManagerHTML({ force: true })
+  }
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (this._commentPageLoadFailed) throw new Error('评论页面加载失败')
+    if (this.webViewLoaded && !this.webView.loading) {
+      if (await this.runCommentManagerJavaScript(probe)) return true
+      throw new Error('评论页面初始化失败')
+    }
+    await MNUtil.delay(0.1)
+  }
+  throw new Error('评论页面加载超时')
+}
+
+knowledgebaseWebController.prototype.loadCommentManagerHTML = function(options = {}) {
   try {
     KnowledgeBaseUtils.log("开始加载", "loadCommentManagerHTML")
 
     // 如果当前已经是 comment-manager 类型且已加载，直接返回
-    if (this.currentHTMLType === 'comment-manager' && this.webViewLoaded) {
+    if (options.force !== true && this.currentHTMLType === 'comment-manager' && this.webViewLoaded) {
       KnowledgeBaseUtils.log("【优化】comment-manager.html 已加载，跳过重复加载", "loadCommentManagerHTML")
       return
     }
@@ -903,10 +1040,11 @@ knowledgebaseWebController.prototype.loadCommentManagerHTML = function() {
 
     this.clearCommentRefreshCoordinator()
     this._commentLastRevisionByNote = {}
-    this.webView.loadRequest(request)
     this.currentHTMLType = 'comment-manager'  // 标记当前加载的 HTML 类型
     this.disableAutoClose = true
-    this.webViewLoaded = false  // 重置加载标志
+    this.webViewLoaded = false
+    this._commentPageLoadFailed = false
+    this.webView.loadRequest(request)
     KnowledgeBaseUtils.log("loadRequest 调用成功，等待加载完成", "loadCommentManagerHTML")
   } catch (error) {
     MNUtil.showHUD("加载评论管理器 HTML 失败：" + error)
@@ -1070,6 +1208,10 @@ knowledgebaseWebController.prototype.loadTitleRefactorWorkbenchHTML = function()
 }
 
 knowledgebaseWebController.prototype.canReplaceCommentSurface = async function() {
+  if (this.currentHTMLType === 'book-reading-library' && this.bookReadingContext && this.webViewLoaded && !this.view.hidden) {
+    try { return await this.runCommentManagerJavaScript('!document.querySelector("dialog[open]")', 1) }
+    catch (error) { KnowledgeBaseUtils.addErrorLog(error, 'canReplaceBookLibrary'); return false }
+  }
   const guardedWorkbench = this.currentHTMLType === 'question-research-workbench' ||
     this.currentHTMLType === 'definition-merge-workbench' ||
     this.currentHTMLType === 'title-refactor-workbench'
@@ -1141,7 +1283,7 @@ function normalizeNoteIdValue(raw) {
   }
 
   raw = raw.trim()
-  if (!raw) return null
+  if (!raw || ["null", "<null>", "NSNull", "[object NSNull]", "undefined"].includes(raw)) return null
 
   // Normalize marginnote URL -> noteId if needed.
   try {
@@ -1184,39 +1326,24 @@ function getNoteIdFromParams(params) {
  * @returns {Array<number>}
  */
 function normalizeIndexArray(indexArrParam) {
-  // 已经是数组的情况
-  if (Array.isArray(indexArrParam)) {
-    return indexArrParam
-      .map(i => parseInt(i, 10))
-      .filter(i => !isNaN(i))
-  }
-
-  // 单个数字
-  if (typeof indexArrParam === 'number') {
-    const parsed = parseInt(indexArrParam, 10)
-    return isNaN(parsed) ? [] : [parsed]
-  }
-
-  // 字符串需要尝试解析 JSON 或按逗号分割
-  if (typeof indexArrParam === 'string') {
-    try {
-      const parsed = JSON.parse(indexArrParam)
-      if (Array.isArray(parsed)) {
-        return parsed
-          .map(i => parseInt(i, 10))
-          .filter(i => !isNaN(i))
-      }
-    } catch (error) {
-      // 忽略 JSON 解析错误，尝试按逗号拆分
+  let values = indexArrParam
+  if (typeof values === 'string') {
+    const text = values.trim()
+    if (text.startsWith('[')) {
+      try { values = JSON.parse(text) } catch (_) { return [] }
+    } else {
+      values = text.split(',')
     }
-
-    const parts = indexArrParam.split(',')
-    return parts
-      .map(i => parseInt(i, 10))
-      .filter(i => !isNaN(i))
   }
-
-  return []
+  if (!Array.isArray(values)) values = [values]
+  const indices = []
+  for (const value of values) {
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value.trim()))) return []
+    const index = Number(value)
+    if (!Number.isSafeInteger(index) || index < 0) return []
+    indices.push(index)
+  }
+  return indices
 }
 
 function isDocumentSelectionActive(selection) {
@@ -1464,8 +1591,152 @@ knowledgebaseWebController.prototype.createExcerptNoteFromSearchSelection = func
  * @param {string} config.host - 动作名称
  * @param {Object} config.params - 参数对象
  */
+// Pin through the stable public API; broadcasting only confirms transport, not storage.
+knowledgebaseWebController.prototype.pinSearchCardToPinner = async function(noteId, options = {}) {
+  const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
+    (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
+  if (!api || api.cardPinResultProtocol !== 1 || typeof api.call !== 'function') {
+    return { success: false, message: 'MNPinner 未提供可确认保存结果的接口，请启用并更新 MNPinner 后重试' }
+  }
+  const page = this.webView, view = this.view, htmlType = this.currentHTMLType
+  const owner = typeof MNKnowledgeBaseInstance !== 'undefined' ? MNKnowledgeBaseInstance : null
+  const window = typeof MNUtil !== 'undefined' ? MNUtil.currentWindow : null
+  const isCurrent = () => {
+    try {
+      return this.webView === page && this.currentHTMLType === htmlType && (!view || view.hidden !== true) &&
+        (!owner || (typeof MNKnowledgeBaseInstance !== 'undefined' && MNKnowledgeBaseInstance === owner)) &&
+        (!window || MNUtil.currentWindow === window)
+    } catch (_) { return false }
+  }
+  try {
+    if (!isCurrent()) return { success: false, cancelled: true, message: '页面状态已变化，请重新操作' }
+    const params = { id: String(noteId || ''), targetScope: 'workspaceCurrent' }
+    if (options.nodeId) params.nodeId = String(options.nodeId)
+    // Omit position: MNPinner resolves its live New Pin Position setting.
+    const result = await api.call('pinToCurrentNode', params, { sourceAddon: 'mnknowledgebase', isCurrent })
+    if (!isCurrent()) return { success: false, cancelled: true, message: '页面状态已变化，请检查 Pin 结果' }
+    if (!result || result.ok !== true || String(result.noteId || '') !== params.id || !result.nodeId ||
+        !(result.pinAdded === true || result.alreadyExists === true)) {
+      return { success: false, message: result && result.message ? String(result.message) : 'MNPinner 未确认保存成功，请检查插件状态后重试' }
+    }
+    return { success: true, result }
+  } catch (error) {
+    KnowledgeBaseUtils.addErrorLog(error, 'pinSearchCardToPinner')
+    return { success: false, message: 'Pin 未完成，请检查 MNPinner 状态后重试' }
+  }
+}
+
+knowledgebaseWebController.prototype.updateBookReadingPanel = async function(action = 'bookreadingrefresh', params = {}, pickerError = '') {
+  const session = this.bookReadingContext
+  if (this.currentHTMLType !== 'book-reading-library' || !session || this.view.hidden) return
+  if (params.session !== undefined && params.session !== session.id) return
+  if (action !== 'bookreadingrefresh' && params.session !== session.id) return
+  const sameDatabase = () => session.owner.window === MNUtil.currentWindow && session.folder === MNUtil.dbFolder
+  const current = () => this.currentHTMLType === 'book-reading-library' && this.bookReadingContext === session &&
+    !this.view.hidden && sameDatabase() && session.studySetId === String(MNUtil.currentNotebookId)
+  const need = (condition, message) => { if (!condition) throw Error(message) }
+  const imports = this.bookReadingImports || (this.bookReadingImports = new Map())
+  let library, error = '', pickerTitle = '', releasedPicker = false
+  try {
+    need(current(), '当前学习集已切换，请重新打开书目顺读库。')
+    if (['bookreadingrename', 'bookreadingremove', 'bookreadingrestore'].includes(action)) {
+      need(!imports.has(session.folder), '上一节仍在导入，请稍候。')
+      library = KnowledgeBaseChapterPrep.bookReadingOperation(session.owner,
+        { studySetId: session.studySetId, databaseFolder: session.folder }, action.slice('bookreading'.length), params)
+    } else {
+      library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
+    }
+    if (action === 'bookreadingpreview') {
+      need(!imports.has(session.folder), '上一节仍在导入，请稍候。')
+      need(String(library.updatedAt) === params.revision, '顺读库已更新，请核对章节后重试。')
+      const api = typeof mnpinnerPublicApi !== 'undefined' ? mnpinnerPublicApi :
+        (typeof globalThis !== 'undefined' ? globalThis.mnpinnerPublicApi : null)
+      need(api && typeof api.call === 'function', '当前无法连接 MN Pinner，请打开 MN Pinner 后重试。')
+      const book = library.books.find(item => item.bookKey === String(params.book))
+      const section = book && book.sections.find(item => item.sectionId === String(params.section))
+      need(section && section.pinExportPayload, '当前章节未归档。')
+      need(!book.removedAt && !section.removedAt, '请先恢复顺读条目。')
+
+      const payload = section.pinExportPayload
+      const pinCount = KnowledgeBaseChapterPrep.bookReadingPinCount(payload)
+      need(pinCount !== null, '章节清单不完整，请重新归档后再导入。')
+      pickerTitle = section.displayTitle || section.title
+      const packageId = payload.packageId
+      const sentAt = Date.now()
+      const requestId = 'book-import-' + sentAt + '-' + Math.random().toString(36).slice(2)
+      imports.set(session.folder, session)
+      try {
+        const result = await api.call('importPinJSON', {
+          requestId, packageId, payload: JSON.parse(JSON.stringify(payload)), fileName: pickerTitle,
+          placement: payload.importPlacement === 'new' ? 'new' : 'current', confirm: true
+        }, { sourceAddon: 'mnknowledgebase', isCurrent: current, silentError: true })
+        need(imports.get(session.folder) === session && sameDatabase(), '数据库或窗口已切换，请在原库核对导入状态。')
+        // The standard picker returns the request ID alone when cancelled.
+        if (!result || result.status !== 'cancelled' || result.requestId !== requestId) {
+          need(result && result.ok === true && result.status === 'completed',
+            String(result && (result.error || result.message || (Array.isArray(result.errors) && result.errors.join('，'))) ||
+              'MN Pinner 未确认完成，请核对导入位置。'))
+          need(result.requestId === requestId && result.packageId === packageId,
+            'MN Pinner 返回的导入回执与当前章节不匹配，请核对导入位置。')
+          need(typeof result.targetNodeId === 'string' && result.targetNodeId.trim() &&
+            Number.isInteger(result.imported) && Number.isInteger(result.verifiedExisting) &&
+            result.imported >= 0 && result.verifiedExisting >= 0 && result.imported + result.verifiedExisting === pinCount,
+            'MN Pinner 回执中的位置或条数不符，请核对导入位置。')
+          const previous = section.delivery
+          const targetLabel = result.targetLabel ||
+            (previous && previous.targetNodeId === result.targetNodeId && !previous.targetGroupId ? previous.targetLabel : '') || ''
+          library = KnowledgeBaseChapterPrep.saveBookReadingDelivery(book.bookKey, section.sectionId, payload, previous, {
+            requestId, packageId, status: 'complete', sentAt, targetNodeId: result.targetNodeId,
+            targetLabel, imported: result.imported, verifiedExisting: result.verifiedExisting
+          })
+        } else if (current()) {
+          library = KnowledgeBaseChapterPrep.loadBookReadingLibrary()
+        }
+      } finally {
+        if (imports.get(session.folder) === session) releasedPicker = imports.delete(session.folder)
+      }
+    }
+  } catch (cause) {
+    error = String(cause.message || cause)
+    KnowledgeBaseUtils.addErrorLog(cause, 'bookReadingPanel')
+    if (current() && !String(cause.code || '').startsWith('book-reading-archive-')) {
+      try { library = KnowledgeBaseChapterPrep.loadBookReadingLibrary() }
+      catch (readError) { library = null; error += ' ' + String(readError.message || readError) }
+    }
+  }
+  if (this.currentHTMLType !== 'book-reading-library' || this.view.hidden) return
+  const active = this.bookReadingContext
+  if (active !== session) {
+    if (releasedPicker && active?.folder === session.folder && active.owner.window === MNUtil.currentWindow &&
+        active.folder === MNUtil.dbFolder && active.studySetId === String(MNUtil.currentNotebookId)) {
+      const sameScope = active.owner === session.owner && active.studySetId === session.studySetId
+      return this.updateBookReadingPanel('bookreadingrefresh', {}, sameScope && error ? '「' + pickerTitle + '」：' + error : '')
+    }
+    return
+  }
+  if (!current()) {
+    library = null
+    if (!error) error = '当前学习集已切换，请重新打开书目顺读库。'
+  }
+  const books = (library ? library.books : []).map(book => ({
+    bookKey: book.bookKey, bookTitle: book.displayTitle || book.bookTitle, removed: Boolean(book.removedAt),
+    sections: book.sections.map(sec => {
+      const d = sec.delivery || {}
+      return { sectionId: sec.sectionId, title: sec.displayTitle || sec.title, removed: Boolean(sec.removedAt),
+        pinCount: KnowledgeBaseChapterPrep.bookReadingPinCount(sec.pinExportPayload),
+        status: d.status || (sec.lastPushedAt ? 'legacy' : sec.previousDelivery ? 'updated' : ''),
+        imported: d.imported, verifiedExisting: d.verifiedExisting, targetLabel: d.targetLabel, error: d.error }
+    })
+  }))
+  const model = { session: session.id, sequence: ++session.sequence, request: params.request || '', books, error: error || pickerError,
+    revision: library ? String(library.updatedAt) : '', archiveUnavailable: !library, busy: imports.has(session.folder) }
+  return this.runJavaScript('window.renderBookLibrary && window.renderBookLibrary(' + JSON.stringify(model) + ')')
+}
+
 knowledgebaseWebController.prototype.executeAction = async function(config, closedWebView = false) {
+  let searchMutationToken = null
   let trackedCommentMutation = null
+  let commentMoveResult = null
   let success = false
   let sidebarFailure = '宿主未完成操作，请核对卡片状态'
   let sidebarReceipt = null
@@ -1473,7 +1744,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
   const completeSidebarReceipt = async () => {
     if (!sidebarReceipt || sidebarReceiptSent) return
     sidebarReceiptSent = true
-    const payload = { ...sidebarReceipt, success: success === true, message: success ? '' : sidebarFailure }
+    const payload = { ...sidebarReceipt, success: success === true, message: success ? '' : sidebarFailure,
+      uncertain: sidebarReceipt.uncertain === true || !!(searchMutationToken && searchMutationToken.uncertain) }
     this._sidebarActionReceipts.set(payload.requestId, payload)
     try {
       await this.runJavaScript(`window.completeSidebarAction && window.completeSidebarAction(${JSON.stringify(payload)})`)
@@ -1485,6 +1757,12 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     // 统一动作名称，兼容大小写差异
     const action = (config.host || "").trim()
     const actionLower = action.toLowerCase()
+    if (['bookreadingrefresh', 'bookreadingpreview', 'bookreadingrename', 'bookreadingremove', 'bookreadingrestore'].includes(actionLower)) {
+      if (config.params?.session && config.params.session === this.bookReadingContext?.id) {
+        await this.updateBookReadingPanel(actionLower, config.params)
+      }
+      return
+    }
     if (actionLower.startsWith("organization")) {
       await KnowledgeBaseOrganizationRuntime.handle(this, actionLower, config.params || {});
       return;
@@ -1499,6 +1777,17 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate: 'move',
       addTemplateToTargetNoteAndMoveFocusNoteAsChild: 'template',
       addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate: 'template',
+      addTemplate: 'template',
+      bidirectionalLinkFromeFocusNoteToTargetNote: 'merge',
+      linkSearchCardToCurrentMNSelection: 'merge',
+      mergeFocusNoteToTargetNoteExcerptPart: 'merge',
+      mergeFocusNoteToTargetNoteExcerptPartAbove: 'merge',
+      clearTitleAndMergeFocusNoteToTargetNoteExcerptPart: 'merge',
+      clearTitleAndMergeFocusNoteToTargetNoteExcerptPartAbove: 'merge',
+      clearTitleMergeAndLinkOldClassificationToTargetNote: 'merge',
+      clearTitleMergeAndLinkOldClassificationToTargetNoteAbove: 'merge',
+      keepOnlyExcerptAndMergeToTargetNote: 'merge',
+      keepOnlyExcerptAndMergeToTargetNoteAbove: 'merge',
     }
     const sidebarParams = config.params || {}
     if (sidebarParams.sidebarRequestId && sidebarSectionByAction[action] === sidebarParams.sidebarSection) {
@@ -1558,6 +1847,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 	        "swapdefinitionmergeworkbench",
 		        "closedefinitionmergeworkbench",
 		        "openproofstructureworkbench",
+		        "restoreprooftree",
+		        "nextprooftreerestore",
 		        "returntocommentmanager",
 		        "openproofstructurehtmlmdstudio",
 		        "closeproofstructureworkbench",
@@ -1619,7 +1910,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     }
 
     let targetNoteId = getNoteIdFromParams(config.params)
-    let targetNote = targetNoteId ? MNNote.new(targetNoteId) : null
+    let targetNote = null
     let focusNote = MNNote.getFocusNote()
 
     const focusActionSet = new Set([
@@ -1633,6 +1924,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       "keeponlyexcerptandmergetotargetnote",
       "keeponlyexcerptandmergetotargetnoteabove",
       "bidirectionallinkfromefocusnotetotargetnote",
+      "linksearchcardtocurrentmnselection",
       "movefocusnotetotargetnoteaschild",
       "movefocusnotetotargetnoteaschildandlocate",
       "movefocusnotetotargetnoteaschildandmakenote",
@@ -1647,10 +1939,25 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       "bidirectionallinkfromefocusnotetotargetnote",
     ])
 
+    if (!isCommentController && (focusActionSet.has(actionLower) || actionLower === 'addtemplate')) {
+      if (this._searchMutationInFlight) {
+        sidebarFailure = '已有卡片修改正在执行，请等待完成后核对卡片'
+        return
+      }
+      searchMutationToken = { action: actionLower, requestId: sidebarParams.sidebarRequestId || '' }
+      this._searchMutationInFlight = searchMutationToken
+    }
+
     const freshNoteById = (noteId) => {
       const normalizedId = normalizeNoteIdValue(noteId)
       if (!normalizedId) return null
-      return MNNote.new(normalizedId)
+      if (typeof MNUtil.getNoteById !== 'function') return null
+      const nativeNote = MNUtil.getNoteById(normalizedId, false)
+      if (!nativeNote || normalizeNoteIdValue(nativeNote.noteId) !== normalizedId) return null
+      const wrapped = MNNote.new(nativeNote, false)
+      if (!wrapped) return null
+      wrapped.note = nativeNote
+      return wrapped
     }
 
     const parseBooleanParam = (rawValue, defaultValue = false) => {
@@ -1712,7 +2019,147 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       }
     }
 
+    const readSearchMoveNote = (noteId) => {
+      const id = normalizeNoteIdValue(noteId)
+      const note = id && freshNoteById(id)
+      if (!note) throw new Error("无法读取待移动卡片，操作未执行")
+      return note
+    }
+    const searchMoveExcerptPicture = (picture) => {
+      if (!picture) return null
+      const geometry = value => {
+        if (!value || typeof value !== "object" || value.x !== undefined) return value
+        if (typeof MNUtil.NSValue2String !== "function") throw new Error("无法核验原生摘录位置，操作未执行")
+        return MNUtil.NSValue2String(value)
+      }
+      const result = { ...picture }
+      delete result.size; delete result.selList
+      result.selLst = Array.from(picture.selLst || []).map(selection => ({ ...selection,
+        rect: geometry(selection.rect), imgRect: geometry(selection.imgRect) }))
+      return result
+    }
+    const searchMoveTree = (note, includeContent = false) => {
+      const seen = new Set()
+      const visit = (current) => {
+        const id = normalizeNoteIdValue(current.noteId)
+        if (seen.has(id) || seen.size >= 5000) throw new Error("卡片子树存在循环或范围过大，操作未执行")
+        seen.add(id)
+        const fresh = readSearchMoveNote(id)
+        const children = Array.from(fresh.childNotes || []).map(child => visit(child))
+        const parent = fresh.parentNote || (includeContent && typeof KnowledgeBaseTemplate.getCardMigrationParent === "function"
+          ? KnowledgeBaseTemplate.getCardMigrationParent(fresh) : null)
+        return includeContent ? [id, fresh.notebookId, fresh.noteTitle, fresh.colorIndex, KnowledgeBaseTemplate.getNoteType(fresh), fresh.groupNoteId,
+          parent && parent.noteId, fresh.docMd5, fresh.startPage, fresh.endPage,
+          fresh.excerptText, searchMoveExcerptPicture(fresh.excerptPic), KnowledgeBaseTemplate.getSafeComments(fresh, false), children] : [id, children]
+      }
+      return visit(note)
+    }
+    const prepareSearchChildMove = (sourceId, destinationId) => {
+      const source = readSearchMoveNote(sourceId), destination = readSearchMoveNote(destinationId)
+      const book = String(MNUtil.currentNotebookId || "")
+      if (!book || String(source.notebookId || "") !== book || String(destination.notebookId || "") !== book) throw new Error("来源和目标必须属于当前同一学习集，操作未执行")
+      if (normalizeNoteIdValue(source.noteId) === normalizeNoteIdValue(destination.noteId)) throw new Error("来源和目标不能是同一张卡片，操作未执行")
+      for (const note of [source, destination]) {
+        const groupId = normalizeNoteIdValue(note.groupNoteId)
+        if (groupId && groupId !== normalizeNoteIdValue(note.noteId)) throw new Error("卡片已并入其他卡片，请刷新后重新操作")
+      }
+      const tree = searchMoveTree(source)
+      const contains = (node) => node[0] === normalizeNoteIdValue(destination.noteId) || node[1].some(contains)
+      if (contains(tree)) throw new Error("目标位于来源子树中，移动会形成循环，操作未执行")
+      const parent = source.parentNote || (typeof KnowledgeBaseTemplate.getCardMigrationParent === "function"
+        ? KnowledgeBaseTemplate.getCardMigrationParent(source) : null)
+      const oldParent = parent && readSearchMoveNote(parent.noteId)
+      return { source, destination, tree, oldParent,
+        targetChildren: Array.from(destination.childNotes || []).map(child => normalizeNoteIdValue(child.noteId)) }
+    }
+    const assertSearchMovedNote = (noteId, destinationId, originalTree, allowAdditionalChildren = false) => {
+      const pair = prepareSearchChildMove(noteId, destinationId)
+      const sourceId = normalizeNoteIdValue(pair.source.noteId)
+      const matches = Array.from(pair.destination.childNotes || []).filter(child => normalizeNoteIdValue(child.noteId) === sourceId)
+      if (matches.length !== 1 || (pair.source.parentNote && normalizeNoteIdValue(pair.source.parentNote.noteId) !== normalizeNoteIdValue(destinationId))) {
+        throw new Error("原生移动未通过父子关系核验，后续处理已停止")
+      }
+      const retainsChildren = (expected, actual) => {
+        const ids = new Set(expected.map(node => node[0]))
+        const retained = actual.filter(node => ids.has(node[0]))
+        return retained.length === expected.length && expected.every((node, index) =>
+          retained[index][0] === node[0] && retainsChildren(node[1], retained[index][1]))
+      }
+      const treeRetained = allowAdditionalChildren ? retainsChildren(originalTree[1], pair.tree[1])
+        : JSON.stringify(pair.tree[1]) === JSON.stringify(originalTree[1])
+      if (!treeRetained) throw new Error("移动后的原子树不完整，后续处理已停止")
+      return pair.source
+    }
+    const markSearchMoveUncertain = (error) => {
+      error.searchMutationUncertain = true
+      if (sidebarReceipt) sidebarReceipt.uncertain = true
+      return error
+    }
+    const runCheckedSearchMove = (block) => {
+      let complete = false, failure = null, accepted = true, invoked = false
+      try {
+        MNUtil.undoGrouping(() => {
+          if (!accepted || invoked) return
+          invoked = true
+          try { block(); complete = true } catch (error) { failure = error }
+        })
+      } catch (error) { failure = error } finally { accepted = false }
+      if (failure) {
+        if (!invoked) throw failure
+        throw markSearchMoveUncertain(new Error(`移动或制卡未完成，请执行原生撤销并核验卡片：${failure.message || failure}`))
+      }
+      if (!complete) throw new Error("原生移动回调未完成，操作结果无法确认")
+    }
+    const moveSearchChildChecked = (pair) => {
+      pair.destination.addChild(pair.source)
+      const moved = assertSearchMovedNote(pair.source.noteId, pair.destination.noteId, pair.tree)
+      const expected = pair.targetChildren.filter(id => id !== normalizeNoteIdValue(pair.source.noteId)).concat([normalizeNoteIdValue(pair.source.noteId)])
+      const actual = Array.from(readSearchMoveNote(pair.destination.noteId).childNotes || []).map(child => normalizeNoteIdValue(child.noteId))
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("目标原有子卡片或移动顺序发生异常，后续处理已停止")
+      if (pair.oldParent && normalizeNoteIdValue(pair.oldParent.noteId) !== normalizeNoteIdValue(pair.destination.noteId) &&
+          Array.from(readSearchMoveNote(pair.oldParent.noteId).childNotes || []).some(child => normalizeNoteIdValue(child.noteId) === normalizeNoteIdValue(pair.source.noteId))) {
+        throw new Error("来源仍保留旧父关系，后续处理已停止")
+      }
+      return moved
+    }
+    const reviewSearchMovedNote = (note) => {
+      if (!KnowledgeBaseTemplate.shouldAutoAddToReview() ||
+          !["定义", "命题", "例子", "反例", "思想方法", "问题", "思路"].includes(KnowledgeBaseTemplate.getNoteType(note))) return null
+      const controller = Application.sharedInstance().studyController(MNUtil.currentWindow)
+      const native = MNUtil.getNoteById(note.noteId, false)
+      const notebookId = String(MNUtil.currentNotebookId || ""), window = MNUtil.currentWindow
+      if (!controller || !controller.notebookController || !native || String(native.notebookId || "") !== notebookId ||
+          String(controller.notebookController.notebookId || "") !== notebookId) {
+        throw new Error("最终卡片或学习集不可用，未加入复习")
+      }
+      const isInReview = typeof controller.isNoteInReview === "function" ? () => controller.isNoteInReview(note.noteId)
+        : typeof MNUtil.isNoteInReview === "function" ? () => MNUtil.isNoteInReview(note.noteId) : null
+      if (!isInReview) throw new Error("宿主缺少复习状态核验接口，未加入复习")
+      NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo("AddToReview", controller, { note: native })
+      return { controller, notebookId, window, isInReview }
+    }
+    const verifySearchMovedReview = async (review) => {
+      if (!review) return
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (MNUtil.currentWindow !== review.window || String(MNUtil.currentNotebookId || "") !== review.notebookId ||
+            String(review.controller.notebookController.notebookId || "") !== review.notebookId) {
+          throw markSearchMoveUncertain(new Error("加入复习期间学习集或窗口已变化，请核验卡片及原生撤销记录"))
+        }
+        if (review.isInReview()) return
+        await MNUtil.delay(0.05)
+      }
+      throw markSearchMoveUncertain(new Error("最终卡片的复习状态未通过核验，请检查卡片或执行原生撤销"))
+    }
     const resolveFocusNoteForAction = () => {
+      if (actionLower === 'linksearchcardtocurrentmnselection') {
+        const currentId = normalizeNoteIdValue(focusNote && focusNote.noteId)
+        const currentNote = freshNoteById(currentId)
+        if (!currentNote) return { blocked: true, message: '请先在脑图中选中一张卡片，单向链接未执行' }
+        if (currentId === targetNoteId) return { blocked: true, message: 'HTML 卡片与脑图选中卡片相同，单向链接未执行' }
+        const groupId = normalizeNoteIdValue(currentNote.groupNoteId)
+        if (groupId && groupId !== currentId) return { blocked: true, message: '脑图选中卡片已经合并，请重新选择卡片' }
+        return { note: currentNote, source: 'current', noteId: currentId }
+      }
       const params = config.params || {}
       const seen = new Set()
       const candidates = []
@@ -1749,8 +2196,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           message: `未执行操作：搜索源卡片为「${displayTitle(fixedSourceNote)}」，当前选中「${displayTitle(focusNote)}」。请关闭并重新打开搜索面板后重试。`,
         }
       }
-      pushCandidate(paramFocusId, "param")
-      if (currentFocusFirstActionSet.has(actionLower) && !paramFocusId) {
+      if (paramFocusId) {
+        pushCandidate(paramFocusId, "param")
+      } else if (currentFocusFirstActionSet.has(actionLower)) {
         const currentFocusNoteId = normalizeNoteIdValue(focusNote && focusNote.noteId)
         if (currentFocusNoteId) {
           pushCandidate(currentFocusNoteId, "current")
@@ -1759,7 +2207,6 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
       } else {
         pushCandidate(this.searchFocusNoteId, "locked")
-        pushCandidate(focusNote && focusNote.noteId, "current")
       }
 
       for (const candidate of candidates) {
@@ -1768,7 +2215,10 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         const note = freshNoteById(candidate.id)
         if (note) {
-          this.searchFocusNoteId = candidate.id
+          const groupId = normalizeNoteIdValue(note.groupNoteId)
+          if (groupId && groupId !== candidate.id) {
+            return { blocked: true, message: '搜索来源已经合并到其他卡片，请核对卡片并重新打开搜索页面' }
+          }
           return {
             note,
             source: candidate.source,
@@ -1784,8 +2234,16 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       }
     }
 
-    if (targetNoteId) {
-      targetNote = freshNoteById(targetNoteId) || targetNote
+    if (targetNoteId && actionLower !== "refreshsearchcardindex") {
+      targetNote = freshNoteById(targetNoteId)
+    }
+    if (targetNote && (focusActionSet.has(actionLower) || actionLower === 'addtemplate')) {
+      const groupId = normalizeNoteIdValue(targetNote.groupNoteId)
+      if (groupId && groupId !== targetNoteId) {
+        sidebarFailure = '目标卡片已经合并到其他卡片，请刷新索引后重新选择目标'
+        MNUtil.showHUD(sidebarFailure)
+        return
+      }
     }
 
     if (focusActionSet.has(actionLower)) {
@@ -1803,8 +2261,17 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         source: resolvedFocus.source,
         lockedFocusNoteId: normalizeNoteIdValue(this.searchFocusNoteId) || "",
       })
-    } else if (focusNote && focusNote.noteId) {
-      this.searchFocusNoteId = normalizeNoteIdValue(focusNote.noteId)
+    }
+
+    const legacyMergeActions = new Set([
+      'mergefocusnotetotargetnoteexcerptpart', 'mergefocusnotetotargetnoteexcerptpartabove',
+      'cleartitleandmergefocusnotetotargetnoteexcerptpart', 'cleartitleandmergefocusnotetotargetnoteexcerptpartabove',
+      'cleartitlemergeandlinkoldclassificationtotargetnote', 'cleartitlemergeandlinkoldclassificationtotargetnoteabove',
+      'keeponlyexcerptandmergetotargetnote', 'keeponlyexcerptandmergetotargetnoteabove',
+    ])
+    if (legacyMergeActions.has(actionLower)) {
+      KnowledgeBaseTemplate.assertKnowledgeMergeRelation(targetNote, focusNote)
+      if (Array.from(focusNote.childNotes || []).length) throw new Error('旧合并入口不能安全迁移子树，请使用“合并重复知识点”')
     }
 
     // 清空标题合并后，补偿链接 focusNote 旧归类父卡片到目标卡片
@@ -1873,6 +2340,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         const oldClassificationParent = KnowledgeBaseTemplate.getFirstClassificationParentNote(focusNote)
 
+        KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+          KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
         focusNote.title = ""
         KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true)
         focusNote.mergeInto(targetNote)
@@ -1885,6 +2354,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
 	    // 某些动作（如 ready/htmlLog）无需 note
 		    const allowActionsWithoutNote = new Set([
+          "refreshSearchCardIndex",
+          "refreshsearchcardindex",
 		      "ready",
 		      "htmlLog",
 		      "htmllog",
@@ -1914,6 +2385,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 		      "pintocurrentnode",
 		      "locateCurrentMNSelectedCard",
 		      "locatecurrentmnselectedcard",
+          "lookupsearchcardbyid",
 		      // comment-manager Bridge helpers that don't require a focused note
 		      "copyText",
 		      "copytext",
@@ -2073,40 +2545,32 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 })()`
             const rawPayload = await this.runAICardSearchJavaScript(pullScript)
             if (shouldCancel()) break
-            if (typeof rawPayload === "string" && rawPayload.length > 350000) {
-              await sendCompletion({ requestId, success: false, error: "本地候选数据过大，已保留本地结果" })
-              break
+            const parseCandidatePayload = (raw, originalQuery) => {
+              try {
+                if (typeof raw === 'string' && raw.length > 350000) return null
+                const value = typeof raw === 'string' ? JSON.parse(raw) : raw
+                if (!value || value.requestId !== requestId || !Array.isArray(value.candidates)
+                  || typeof value.query !== 'string' || !value.query.trim() || value.query.length > 500
+                  || (originalQuery !== undefined && value.query !== originalQuery)
+                  || value.candidates.length > 48) return null
+                const ids = new Set()
+                for (const candidate of value.candidates) {
+                  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
+                    || typeof candidate.id !== 'string' || !candidate.id.trim()
+                    || candidate.id.length > 256 || candidate.id !== candidate.id.trim()
+                    || /[\u0000-\u001f\u007f]/.test(candidate.id) || ids.has(candidate.id)) return null
+                  ids.add(candidate.id)
+                }
+                return { payload: { ...value, candidates: value.candidates.slice() }, ids: Array.from(ids) }
+              } catch (_) { return null }
             }
-            let payload = rawPayload
-            if (typeof rawPayload === "string") {
-              payload = rawPayload.trim() ? JSON.parse(rawPayload) : null
-            }
-            if (!payload || payload.requestId !== requestId || !Array.isArray(payload.candidates)) {
-              await sendCompletion({ requestId, success: false, error: "未取得本地候选，已保留本地结果" })
-              break
-            }
-            const candidateIds = []
-            const seenCandidateIds = new Set()
-            const validPayload = typeof payload.query === 'string' && payload.query.trim().length > 0
-              && payload.query.length <= 500 && payload.candidates.length <= 48
-              && payload.candidates.every((candidate) => {
-                if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
-                  || typeof candidate.id !== 'string' || !candidate.id.trim()
-                  || candidate.id.length > 256 || candidate.id !== candidate.id.trim()
-                  || /[\u0000-\u001f]/.test(candidate.id) || seenCandidateIds.has(candidate.id)) return false
-                seenCandidateIds.add(candidate.id)
-                candidateIds.push(candidate.id)
-                return true
-              })
-            if (!validPayload) {
+            const initial = parseCandidatePayload(rawPayload)
+            if (!initial) {
               await sendCompletion({ requestId, success: false, error: "本地候选数据无效，已保留本地结果" })
               break
             }
-            payload = { ...payload, candidates: payload.candidates.slice() }
-            if (candidateIds.length < 2) {
-              await sendCompletion({ requestId, success: false, error: "候选不足，无需 AI 精排" })
-              break
-            }
+            let payload = initial.payload
+            let candidateIds = initial.ids
 
             const answerPair = `${source}\u0001${model}`
             const queryModel = KnowledgeBaseNetwork.AI_SEARCH_QUERY_MODEL_PREFERENCES.find((item) => (
@@ -2135,6 +2599,28 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               break
             }
             const queryParsed = KnowledgeBaseNetwork.parseKnowledgeCardSearchRerankResponse(queryResponse, candidateIds)
+            if (queryParsed.searchTerms && queryParsed.searchTerms.length) {
+              const expansionScript = `(function() {
+  if (typeof window.expandAICardSearchRerankPayload !== 'function') return '';
+  var payload = window.expandAICardSearchRerankPayload(${JSON.stringify(requestId)}, ${JSON.stringify(queryParsed.searchTerms)});
+  return payload ? JSON.stringify(payload) : 'null';
+})()`
+              const rawExpanded = await this.runAICardSearchJavaScript(expansionScript)
+              if (shouldCancel()) break
+              if (rawExpanded !== '' && rawExpanded !== undefined) {
+                const expanded = parseCandidatePayload(rawExpanded, payload.query)
+                if (!expanded) {
+                  await sendCompletion({ requestId, success: false, error: "补充候选无效，已保留本地结果" })
+                  break
+                }
+                payload = expanded.payload
+                candidateIds = expanded.ids
+              }
+            }
+            if (!candidateIds.length) {
+              await sendCompletion({ requestId, success: false, error: "没有找到可用候选" })
+              break
+            }
             let answerCandidates = payload.candidates.slice()
             if (queryParsed.ranked.length) {
               const queryOrder = new Map(queryParsed.ranked.map((item, index) => [item.id, index]))
@@ -2167,6 +2653,10 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               requestId: `${requestId}:answer`,
             })
             if (shouldCancel()) break
+            if (!response) {
+              await sendCompletion({ requestId, success: false, error: "AI 请求未完成，已保留本地结果" })
+              break
+            }
             const parsed = KnowledgeBaseNetwork.parseKnowledgeAnswerCardRerankResponse(response, candidateIds)
             const modelLabel = `${source}: ${model}`
             if (!parsed.ranked.length) {
@@ -2298,6 +2788,31 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         break
 
+      case "lookupSearchCardById":
+      case "lookupsearchcardbyid":
+        {
+          const requestId = String(config.params.requestId || "")
+          if (!requestId || !targetNoteId) break
+
+          const note = targetNote
+            || freshNoteById(targetNoteId.toUpperCase())
+            || freshNoteById(targetNoteId.toLowerCase())
+          let card = null
+          if (note) {
+            const title = String(note.title || "").trim()
+            card = {
+              id: normalizeNoteIdValue(note.noteId),
+              title: title || String(note.excerptText || "").trim().slice(0, 160),
+              type: KnowledgeBaseTemplate.getNoteType(note),
+              colorIndex: note.colorIndex,
+            }
+          }
+          const result = { requestId, card }
+          await this.runJavaScript(`window.MNKB && window.MNKB.completeSearchCardLookup && window.MNKB.completeSearchCardLookup(${JSON.stringify(result)})`)
+          success = true
+        }
+        break
+
       case 'getDescendantCardIds':
       case 'getdescendantcardids':
         {
@@ -2318,22 +2833,27 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               break;
             }
             const descendantIds = new Set();
-            const collectDescendants = (note) => {
-              try {
-                const children = Array.isArray(note.childNotes) ? note.childNotes : [];
-                children.forEach((child) => {
-                  if (!child) return;
-                  const childId = normalizeNoteIdValue(child.noteId);
-                  if (childId && !descendantIds.has(childId)) {
-                    descendantIds.add(childId);
-                    collectDescendants(child);
-                  }
-                });
-              } catch (e) {
-                KnowledgeBaseUtils.log('遍历子卡片出错', 'getDescendantCardIds', { error: String(e && e.message || e) });
+            const pending = [];
+            const rawScope = config.params && config.params.scopeRootIds;
+            if (rawScope) {
+              const scopeIds = typeof rawScope === 'string' ? JSON.parse(rawScope) : rawScope;
+              if (!Array.isArray(scopeIds) || !scopeIds.length || scopeIds.some(id => !normalizeNoteIdValue(id))) throw new Error('归类搜索范围无效');
+              for (const id of new Set(scopeIds.map(normalizeNoteIdValue))) {
+                const scopeNote = MNNote.new(id, false);
+                if (!scopeNote) throw new Error('课题归类卡片已失效');
+                pending.push(scopeNote);
               }
-            };
-            collectDescendants(rootNote);
+              pending.reverse();
+            } else pending.push(rootNote);
+            while (pending.length) {
+              const current = pending.pop();
+              const id = current && normalizeNoteIdValue(current.noteId);
+              if (!id || descendantIds.has(id)) continue;
+              descendantIds.add(id);
+              const children = current.childNotes || [];
+              for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+            }
+            if (!rawScope) descendantIds.delete(rootId);
             const result = {
               rootId,
               descendantIds: Array.from(descendantIds),
@@ -2353,7 +2873,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       case 'mergeDuplicateKnowledgeNoteToTargetNote':
       case 'mergeduplicateknowledgenotetotargetnote':
         let pendingKnowledgeMergeResult = null;
-        const executeDuplicateMerge = () => {
+        const executeDuplicateMerge = async () => {
           if (!targetNote) {
             MNUtil.showHUD("未找到目标卡片")
             return
@@ -2411,22 +2931,26 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           if (KnowledgeBaseTemplate.getNoteType(sourceNote) === "归类") {
             mergeOptions.skipFields = ["所属"]
           }
+          if (oldClassificationParent) {
+            mergeOptions.afterMergeInTransaction = () => appendOldClassificationParentLink(oldClassificationParent, targetNote, { showHUD: false })
+          }
+          KnowledgeBaseTemplate.assertKnowledgeMergeRelation(targetNote, sourceNote)
+          await KnowledgeBaseTemplate.prepareCardMigrationSelection([sourceNote], targetNote, { preferFallback: true })
           const mergeResult = KnowledgeBaseTemplate.renewKnowledgeNotes(targetNote, sourceNote, mergeOptions)
           pendingKnowledgeMergeResult = mergeResult;
+          if (mergeResult && mergeResult.requiresUndo && sidebarReceipt) sidebarReceipt.uncertain = true
           if (!mergeResult || (mergeResult.success !== true && !mergeResult.pendingVerification)) {
             sidebarFailure = mergeResult && mergeResult.error ? String(mergeResult.error) : "合并未返回完成结果"
             return
           }
-          if (oldClassificationParent) {
-            appendOldClassificationParentLink(oldClassificationParent, targetNote, { showHUD: false })
-          }
           success = true
         };
-        executeDuplicateMerge();
+        await executeDuplicateMerge();
         if (pendingKnowledgeMergeResult && pendingKnowledgeMergeResult.verification) {
           await pendingKnowledgeMergeResult.verification;
           if (pendingKnowledgeMergeResult.success !== true) {
             success = false;
+            if (sidebarReceipt && (pendingKnowledgeMergeResult.requiresUndo || pendingKnowledgeMergeResult.committed)) sidebarReceipt.uncertain = true
             sidebarFailure = String(pendingKnowledgeMergeResult.error || "合并提交状态尚未核验");
           }
         }
@@ -2446,8 +2970,17 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
       case "focusFirstExcerptInDocument":
       case "focusfirstexcerptindocument":
-        // 定位到第一条摘录（若存在）对应的文档位置
+        // 定位到第一条摘录（若存在）或外部反向出处对应的文档位置
         success = await this.focusFirstExcerptInDocument(targetNoteId)
+        break
+
+      case "openBookSourcePage":
+      case "openbooksourcepage":
+        success = await this.openDocumentAtPage(
+          config.params.docMd5 || config.params.md5 || "",
+          config.params.pdfPage ?? config.params.page,
+          config.params.pageFraction
+        )
         break
 
       case "refreshSearchCardIndex":
@@ -2460,6 +2993,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           const refreshResult = await global.MNKnowledgeBaseInstance.refreshSearchCardIndex(targetNoteId, {
             refreshRequestId: config.params.refreshRequestId || config.params.requestId || "",
             indexSource: config.params.indexSource || "",
+            allowCardMutation: false,
+            showSuccessHUD: false,
           })
           success = !!(refreshResult && refreshResult.success)
         }
@@ -2472,8 +3007,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
 	      case "copyNoteURL":  // 复制卡片 URL
 	      case "copynoteurl":
-	        await this.copyNoteURL(targetNoteId)
-	        success = true
+	        success = await this.copyNoteURL(targetNoteId)
 	        break;
 
 				      case "pinCard":
@@ -2483,10 +3017,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 				          break
 				        }
 	
-			        MNUtil.postNotification("AddonBroadcast", {
-			          message: `mnpinner?action=pin&id=${encodeURIComponent(targetNoteId)}&section=focus&position=top`,
-			        })
-				        success = true
+			        const pinResult = await this.pinSearchCardToPinner(targetNoteId, { nodeId: 'focus' })
+                  success = pinResult.success === true
+                  if (!success) { sidebarFailure = pinResult.message; if (!sidebarReceipt && !pinResult.cancelled) MNUtil.showHUD(sidebarFailure) }
 				        break;
 
 				      case "pinToCurrentNode":
@@ -2496,10 +3029,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 				          break
 				        }
 	
-			        MNUtil.postNotification("AddonBroadcast", {
-			          message: `mnpinner?action=pinToCurrentNode&id=${encodeURIComponent(targetNoteId)}&position=top&targetScope=workspaceCurrent`,
-			        })
-				        success = true
+			        const currentPinResult = await this.pinSearchCardToPinner(targetNoteId)
+                  success = currentPinResult.success === true
+                  if (!success) { sidebarFailure = currentPinResult.message; if (!sidebarReceipt && !currentPinResult.cancelled) MNUtil.showHUD(sidebarFailure) }
 				        break;
 
 				      case "pinTextCommentToPinner":
@@ -2606,6 +3138,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("请先选中一张卡片")
             return
           }
+          KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+            KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
           focusNote.title = ""
           KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true);
           focusNote.mergeInto(targetNote);
@@ -2620,6 +3154,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("请先选中一张卡片")
             return
           }
+          KnowledgeBaseTemplate.assertMergeCommentRemovalSafe(focusNote,
+            KnowledgeBaseTemplate.getInverseCommentsIndexArr(focusNote, KnowledgeBaseTemplate.getExcerptBlockIndexArr(focusNote, true)))
           focusNote.title = ""
           KnowledgeBaseTemplate.retainFieldContentByName(focusNote, "摘录区", true);
           focusNote.mergeInto(targetNote);
@@ -2645,7 +3181,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             return
           }
           // 1. 只保留摘录（删除所有文本和手写评论）
-          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote);
+          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote, { preserveNativeExcerpts: true });
 
           // 2. 合并到目标卡片
           focusNote.mergeInto(targetNote);
@@ -2664,7 +3200,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             return
           }
           // 1. 只保留摘录（删除所有文本和手写评论）
-          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote);
+          KnowledgeBaseTemplate.keepOnlyExcerpt(focusNote, { preserveNativeExcerpts: true });
 
           // 2. 合并到目标卡片
           focusNote.mergeInto(targetNote);
@@ -2674,6 +3210,20 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 
           success = true
         })
+        break;
+
+      case 'linkSearchCardToCurrentMNSelection':
+        runUndoGroupingWithoutGlobalDBRefresh(() => {
+          // Match Pin → selected semantics: From writes the HTML card link into the selected card.
+          targetNote.appendNoteLink(focusNote, "From")
+          KnowledgeBaseTemplate.removeDuplicateLinksInLastField(focusNote)
+          success = true
+        })
+        if (success) {
+          assertSearchLinkWritten(focusNote.noteId, targetNote.noteId)
+          await refreshSearchMutationNotes([targetNote, focusNote])
+          focusInMindMapSafely(focusNote, KnowledgeBaseConfig.config.autoCloseMode === true ? 0.4 : 0.1)
+        }
         break;
 
       case 'bidirectionalLinkFromeFocusNoteToTargetNote':
@@ -2695,6 +3245,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             success = true
           })
           if (success) {
+            assertSearchLinkWritten(focusNote.noteId, targetNote.noteId)
+            assertSearchLinkWritten(targetNote.noteId, focusNote.noteId)
             const mutationDurationMs = Date.now() - linkStartedAt
             KnowledgeBaseUtils.log('双向链接写入完成', 'searchPerf.bidirectionalLink', {
               focusNoteId,
@@ -2719,100 +3271,57 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         break;
 
       case 'moveFocusNoteToTargetNoteAsChild':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          targetNote.addChild(focusNote);
-          KnowledgeBaseTemplate.linkParentNote(focusNote);
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          targetNote.addChild(focusNote);
-          KnowledgeBaseTemplate.linkParentNote(focusNote);
-          focusInMindMapSafely(focusNote, 0.5)
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNote':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          focusInMindMapSafely(processedNote, 0.5)
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReview':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
-          }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          // addToReview = true, reviewEverytime = true, focus = false
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, true, true, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          success = true
-        })
-        break;
-
       case 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate':
-        MNUtil.undoGrouping(()=>{
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return
+        {
+          if (!focusNote) throw new Error("未找到来源卡片，操作未执行")
+          let pair = prepareSearchChildMove(focusNote.noteId, targetNote.noteId)
+          const makeCard = action.includes('AndMakeNote')
+          const addToReview = action.includes('AndAddToReview')
+          const locateAfterMove = action.endsWith('AndLocate')
+          if (makeCard) {
+            KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(pair.source, { targetParent: pair.destination })
+            KnowledgeBaseTemplate.assertSynchronousMakeAvailable(pair.source)
+            const beforeSelection = JSON.stringify(searchMoveTree(pair.source, true))
+            await KnowledgeBaseTemplate.prepareCardMigrationSelection([pair.source], pair.destination, { preferFallback: true })
+            pair = prepareSearchChildMove(pair.source.noteId, pair.destination.noteId)
+            if (JSON.stringify(searchMoveTree(pair.source, true)) !== beforeSelection) throw new Error("安全选区准备期间来源内容或子树已变化，操作未执行")
+            KnowledgeBaseTemplate.assertSynchronousMakeAvailable(pair.source)
           }
-          KnowledgeBaseTemplate.assertMakeCardTemplateAvailable(focusNote, { targetParent: targetNote })
-          targetNote.addChild(focusNote);
-
-          let processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(focusNote)
-          // 由本入口统一定位最终返回卡，避免转换后仍聚焦 merge 前源卡。
-          processedNote = KnowledgeBaseTemplate.makeNote(processedNote, true, true, false, { throwOnFailure: true })
-
-          if (!processedNote) throw new Error("制卡未返回完成卡片")
-          focusInMindMapSafely(processedNote, 0.5)
+          let processedNote = pair.source, review = null
+          runCheckedSearchMove(() => {
+            processedNote = moveSearchChildChecked(pair)
+            if (makeCard) {
+              processedNote = KnowledgeBaseTemplate.toNoExcerptVersion(processedNote, pair.destination, { createChildUndoGrouping: false })
+              processedNote = KnowledgeBaseTemplate.makeNote(processedNote, false, false, false, { throwOnFailure: true, requireSynchronous: true, undoGrouping: false })
+              if (!processedNote) throw new Error("制卡未返回完成卡片")
+              processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree, true)
+              if (addToReview) review = reviewSearchMovedNote(processedNote)
+            } else {
+              KnowledgeBaseTemplate.linkParentNote(processedNote)
+              processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree)
+            }
+          })
+          try {
+            processedNote = assertSearchMovedNote(processedNote.noteId, pair.destination.noteId, pair.tree, makeCard)
+            if (normalizeNoteIdValue(processedNote.noteId) !== normalizeNoteIdValue(pair.source.noteId)) {
+              const original = MNUtil.getNoteById(pair.source.noteId, false)
+              if (original && normalizeNoteIdValue(original.groupNoteId) === normalizeNoteIdValue(processedNote.noteId) && original.parentNote) {
+                throw new Error("转换后的原摘录仍保留旧父关系，请执行原生撤销并核验卡片")
+              }
+            }
+          }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          try { await verifySearchMovedReview(review) }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          focusNote = processedNote
+          this.searchFocusNoteId = normalizeNoteIdValue(processedNote.noteId)
+          if (locateAfterMove) focusInMindMapSafely(processedNote, 0.5)
           success = true
-        })
+        }
         break;
 
       case 'addTemplate':
@@ -2822,54 +3331,78 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             MNUtil.showHUD("缺少卡片 ID")
             return
           }
-          const classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, true);
+          const templateNotebookId = String(targetNote.notebookId || "")
+          const templateWindow = MNUtil.currentWindow
+          const templateContext = n => JSON.stringify([n.noteTitle || n.title, n.colorIndex, n.groupNoteId,
+            n.parentNote && n.parentNote.noteId, Array.from(n.childNotes || []).map(child => String(child.noteId))])
+          const expectedContext = templateContext(targetNote)
+          const validateTemplateTarget = () => {
+            const current = freshNoteById(targetNoteId)
+            if (!current || !templateNotebookId || String(current.notebookId || "") !== templateNotebookId ||
+              String(MNUtil.currentNotebookId || "") !== templateNotebookId || MNUtil.currentWindow !== templateWindow ||
+              templateContext(current) !== expectedContext ||
+              (normalizeNoteIdValue(current.groupNoteId) && normalizeNoteIdValue(current.groupNoteId) !== normalizeNoteIdValue(current.noteId))) {
+              throw new Error("模板目标或学习集已变化，未执行创建，请刷新后重新操作")
+            }
+          }
+          validateTemplateTarget()
+          const classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, true, {
+            beforeCreate: validateTemplateTarget,
+            throwOnFailure: true,
+          });
           if (classificationNote) {
             success = true
           }
         } catch (error) {
           MNLog.error("增加模板失败: " + (error.message || error));
+          if (error && error.searchMutationUncertain && sidebarReceipt) sidebarReceipt.uncertain = true
+          sidebarFailure = error.message || String(error)
         }
         break;
 
       case 'addTemplateToTargetNoteAndMoveFocusNoteAsChild':
-        try {
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          let classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, false);
-          // await MNUtil.delay(2)
-          if (classificationNote) {
-            classificationNote.addChild(focusNote);
-            KnowledgeBaseTemplate.linkParentNote(focusNote);
-            success = true
-          } else {
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', "未找到新卡片");
-          }
-        } catch (error) {
-          MNLog.error("新建模板失败: " + error.message);
+      case 'addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate':
+        {
+          if (!focusNote) throw new Error("未找到来源卡片，操作未执行")
+          const originalPair = prepareSearchChildMove(focusNote.noteId, targetNote.noteId)
+          const sourceId = originalPair.source.noteId, destinationId = originalPair.destination.noteId
+          const sourceSnapshot = JSON.stringify(searchMoveTree(originalPair.source, true))
+          const targetState = (note) => JSON.stringify([note.noteTitle, note.colorIndex, KnowledgeBaseTemplate.getNoteType(note),
+            KnowledgeBaseTemplate.getSafeComments(note, false), Array.from(note.childNotes || []).map(child => child.noteId)])
+          const targetSnapshot = targetState(originalPair.destination)
+          let movedNote = null, createdId = '', beforeChecked = false, afterCreateCompleted = false
+          const classificationNote = await KnowledgeBaseTemplate.addTemplate(originalPair.destination, false, {
+            throwOnFailure: true,
+            beforeCreate: () => {
+              const current = prepareSearchChildMove(sourceId, destinationId)
+              if (!beforeChecked && (JSON.stringify(searchMoveTree(current.source, true)) !== sourceSnapshot ||
+                  targetState(current.destination) !== targetSnapshot)) {
+                throw new Error("模板选择期间卡片内容已变化，操作未执行")
+              }
+              beforeChecked = true
+            },
+            afterCreate: (created) => {
+              try {
+                if (!beforeChecked || !created || created.noteId === destinationId || created.noteId === sourceId) throw new Error("未确认新建归类，来源卡片未移动")
+                const pair = prepareSearchChildMove(sourceId, created.noteId)
+                if (KnowledgeBaseTemplate.getNoteType(pair.destination) !== "归类") throw new Error("新建卡片不是归类，来源卡片未移动")
+                createdId = pair.destination.noteId
+                movedNote = moveSearchChildChecked(pair)
+                KnowledgeBaseTemplate.linkParentNote(movedNote)
+                movedNote = assertSearchMovedNote(movedNote.noteId, pair.destination.noteId, originalPair.tree)
+                afterCreateCompleted = true
+              } catch (error) { throw markSearchMoveUncertain(error) }
+            },
+          })
+          if (!classificationNote) break
+          if (!afterCreateCompleted || !movedNote || classificationNote.noteId !== createdId) throw markSearchMoveUncertain(new Error("模板创建后的移入操作未通过核验，请执行原生撤销并核验卡片"))
+          try { movedNote = assertSearchMovedNote(sourceId, createdId, originalPair.tree) }
+          catch (error) { throw markSearchMoveUncertain(error) }
+          focusNote = movedNote
+          if (action.endsWith('AndLocate')) focusInMindMapSafely(movedNote, 0.5)
+          success = true
         }
         break;
-
-	      case 'addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate':
-	        try {
-          if (!focusNote) {
-            MNUtil.showHUD("请先选中一张卡片")
-            return 
-          }
-          let classificationNote = await KnowledgeBaseTemplate.addTemplate(targetNote, false);
-          if (classificationNote) {
-            classificationNote.addChild(focusNote);
-            KnowledgeBaseTemplate.linkParentNote(focusNote);
-            success = true
-            focusInMindMapSafely(focusNote, 0.5)
-          } else {
-            KnowledgeBaseUtils.emitRuntimeLog('INFO', "未找到新卡片");
-          }
-        } catch (error) {
-          MNLog.error("新建模板失败: " + error.message);
-	        }
-	        break;
 	      case 'applyClassificationTitlePlan':
 	      case 'applyclassificationtitleplan':
 	        try {
@@ -3022,11 +3555,11 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 	          const refreshRequestId = config.params && config.params.requestId
 	            ? String(config.params.requestId)
 	            : ""
-	          MNUtil.showHUD("正在刷新数据...")
-	          const refreshResult = await this.refreshAllData({
+		          const refreshResult = await this.refreshAllData({
 	            showSuccessHUD: false,
 	            showErrorHUD: false,
 	            refreshRequestId,
+              pruneUnavailableCards: true,
 	          })
 	          await this.notifySearchRefreshResult(refreshResult, { requestId: refreshRequestId })
 
@@ -3038,7 +3571,6 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
 	            break
 	          }
 
-	          MNUtil.showHUD("数据刷新完成")
 	        }
 	        break;
       case "reopenSearchView":
@@ -3062,7 +3594,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             : global.__MNKB_pendingLocalSearch;
           if (pendingLS && pendingLS.rootId) {
             global.__MNKB_pendingLocalSearch = null;
-            await this.runJavaScript(`if (typeof activateLocalSearch === 'function') { window.__MNKB_pendingLocalSearch = null; activateLocalSearch(${JSON.stringify(pendingLS.rootId)}, ${JSON.stringify(pendingLS.rootTitle || '')}); } else { window.__MNKB_pendingLocalSearch = ${JSON.stringify(pendingLS)}; }`);
+            await this.runJavaScript(`if (typeof activateLocalSearch === 'function') { window.__MNKB_pendingLocalSearch = null; activateLocalSearch(${JSON.stringify(pendingLS.rootId)}, ${JSON.stringify(pendingLS.rootTitle || '')}, { scopeRootIds: ${JSON.stringify(pendingLS.scopeRootIds || [])} }); } else { window.__MNKB_pendingLocalSearch = ${JSON.stringify(pendingLS)}; }`);
             KnowledgeBaseUtils.log('已注入局部搜索根', 'activatePendingLocalSearch', pendingLS);
           }
           success = true;
@@ -3093,10 +3625,11 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               KnowledgeBaseUtils.log("ready 后补发定义卡合并工作台数据完成", "executeAction", context)
             }
           } else if (this.currentHTMLType === 'proof-structure-workbench') {
-            const context = global.MNKnowledgeBaseInstance && global.MNKnowledgeBaseInstance.currentProofStructureContext
+            const owner = this.proofStructureOwner || global.MNKnowledgeBaseInstance
+            const context = owner && owner.currentProofStructureContext
             if (context && context.noteId && context.fieldName) {
               await this.loadProofStructureWorkbenchData(context.noteId, context.fieldName)
-              KnowledgeBaseUtils.log("ready 后补发证明结构工作台数据完成", "executeAction", context)
+              KnowledgeBaseUtils.log("ready 后补发证明结构工作台数据完成", "executeAction", { noteId: context.noteId })
             }
           } else if (managedNoteId && this.currentHTMLType === 'question-research-workbench') {
             await this.loadResearchWorkbenchData(managedNoteId, { reason: 'ready' })
@@ -3115,7 +3648,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             })
           } else if (managedNoteId) {
             await this.loadCommentData(managedNoteId, {
-              reason: "ready",
+              reason: "ready", force: true,
             })
             KnowledgeBaseUtils.log("ready 后补发评论数据完成", "executeAction", {
               noteId: managedNoteId
@@ -3270,13 +3803,27 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         }
         break
 
+      case "restoreProofTree":
+      case "restoreprooftree": {
+        const instance = this.proofStructureOwner
+        success = !!(instance && await instance.confirmProofTreeRestore(getNoteIdFromParams(config.params),
+          String(config.params.fieldName || ''), String(config.params.revision || ''), String(config.params.planKey || '')))
+        break
+      }
+      case "nextProofTreeRestore":
+      case "nextprooftreerestore": {
+        const instance = this.proofStructureOwner
+        success = !!(instance && await instance.nextProofTreeRestore(getNoteIdFromParams(config.params),
+          String(config.params.fieldName || '')))
+        break
+      }
       case "returnToCommentManager":
       case "returntocommentmanager":
         {
           const noteId = getNoteIdFromParams(config.params)
           const fieldName = String(config.params.fieldName || '')
           const commentIndex = Number(config.params.commentIndex)
-          const instance = global.MNKnowledgeBaseInstance
+          const instance = this.proofStructureOwner || global.MNKnowledgeBaseInstance
           success = !!(instance && typeof instance.returnFromProofStructureWorkbench === 'function'
             && await instance.returnFromProofStructureWorkbench(noteId, fieldName, commentIndex, String(config.params.revision || '')))
         }
@@ -3288,7 +3835,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
           const noteId = getNoteIdFromParams(config.params)
           const fieldName = String(config.params.fieldName || '')
           const commentIndex = Number(config.params.commentIndex)
-          const instance = global.MNKnowledgeBaseInstance
+          const instance = this.proofStructureOwner || global.MNKnowledgeBaseInstance
           success = !!(instance && typeof instance.openProofStructureHtmlMDStudio === 'function'
             && await instance.openProofStructureHtmlMDStudio(noteId, fieldName, commentIndex, String(config.params.revision || '')))
         }
@@ -3522,7 +4069,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             break
           }
 
-          await this.moveCommentsToField(
+          commentMoveResult = await this.moveCommentsToField(
             noteId,
             indexArr,
             config.params.fieldName,
@@ -3541,24 +4088,43 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         try {
           const moveNoteId = getNoteIdFromParams(config.params)
           const moveIndexArr = normalizeIndexArray(config.params.indexArr)
-          const moveTargetIndex = parseInt(config.params.targetIndex)
+          const moveStepDirection = config.params.stepDirection
+          const moveSteps = config.params.steps === undefined ? 1 : normalizeIndexArray([config.params.steps])[0]
+          const movePreferredIndex = normalizeIndexArray([config.params.preferredOriginalIndex])[0]
+          const moveTargetIndex = normalizeIndexArray([config.params.targetIndex])[0]
 
           KnowledgeBaseUtils.log("解析后参数", "executeAction", {
             moveNoteId,
             moveIndexArr,
-            moveTargetIndex
+            moveTargetIndex,
+            moveStepDirection,
+            moveSteps
           })
 
-          if (!moveNoteId || moveIndexArr.length === 0 || isNaN(moveTargetIndex)) {
+          const validMove = moveStepDirection
+            ? ['up', 'down'].includes(moveStepDirection) && moveSteps > 0
+            : Number.isSafeInteger(moveTargetIndex)
+          if (!moveNoteId || !moveIndexArr.length || !validMove) {
             MNUtil.showHUD("移动失败：参数缺失或格式错误")
             break
           }
 
-          await this.moveComments(moveNoteId, moveIndexArr, moveTargetIndex)
+          commentMoveResult = await this.moveComments(
+            moveNoteId,
+            moveIndexArr,
+            moveTargetIndex,
+            moveStepDirection
+              ? {
+                  stepDirection: moveStepDirection,
+                  steps: moveSteps,
+                  preferredOriginalIndex: movePreferredIndex
+                }
+              : undefined
+          )
           success = true
         } catch (error) {
           KnowledgeBaseUtils.log("moveComments 失败: " + error.message, "executeAction")
-          MNUtil.showHUD("移动失败：" + error.message)
+          throw error
         }
         break
 
@@ -3582,10 +4148,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             break
           }
 
-          MNUtil.showHUD(`正在删除 ${deleteIndexArr.length} 条评论...`, 0.8)
+
           KnowledgeBaseUtils.log(`执行 deleteComments -> noteId=${deleteNoteId}, indices=${deleteIndexArr}`, "executeAction")
-          await this.deleteComments(deleteNoteId, deleteIndexArr)
-          success = true
+          success = await this.deleteComments(deleteNoteId, deleteIndexArr)
         } catch (error) {
           KnowledgeBaseUtils.log("deleteComments 失败: " + error.message, "executeAction")
           MNUtil.showHUD("删除失败：" + error.message)
@@ -3606,9 +4171,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             break
           }
 
-          MNUtil.showHUD(`正在双向删除 ${linkIndexArr.length} 条链接...`, 0.8)
-          await this.deleteBidirectionalLinks(linkNoteId, linkIndexArr)
-          success = true
+
+          success = await this.deleteBidirectionalLinks(linkNoteId, linkIndexArr)
         } catch (error) {
           KnowledgeBaseUtils.log("deleteBidirectionalLinks 失败: " + error.message, "executeAction")
           MNUtil.showHUD("双向删除失败：" + error.message)
@@ -3659,8 +4223,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             }
           }
 
-          await this.applyHtmlMDCommentUpdates(noteId, updates)
-          success = true
+          success = await this.applyHtmlMDCommentUpdates(noteId, updates, config.params.baseRevision)
         }
         break
 
@@ -3669,8 +4232,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         {
           const noteId = getNoteIdFromParams(config.params)
           const text = config.params.text ? String(config.params.text) : ""
-          await this.appendHtmlMDComment(noteId, text)
-          success = true
+          success = await this.appendHtmlMDComment(noteId, text, config.params.baseRevision)
         }
         break
 
@@ -3716,10 +4278,9 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             break
           }
 
-          MNUtil.showHUD(`正在提取 ${extractIndexArr.length} 条评论...`, 0.8)
+
           KnowledgeBaseUtils.log(`执行 extractComments -> noteId=${extractNoteId}, indices=${extractIndexArr}`, "executeAction")
-          await this.extractComments(extractNoteId, extractIndexArr)
-          success = true
+          success = await this.extractComments(extractNoteId, extractIndexArr)
         } catch (error) {
           KnowledgeBaseUtils.log("extractComments 失败: " + error.message, "executeAction")
           MNUtil.showHUD("提取失败：" + error.message)
@@ -3762,7 +4323,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             break
           }
 
-          MNUtil.showHUD("正在更新链接...", 0.8)
+
           KnowledgeBaseUtils.log(`执行 updateCommentLink -> noteId=${updateNoteId}, index=${updateIndexArr[0]}`, "executeAction")
           success = await this.updateCommentLink(updateNoteId, updateIndexArr, updateLinkIndex)
         } catch (error) {
@@ -3905,6 +4466,8 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         requestId: trackedCommentMutation.requestId,
         action: trackedCommentMutation.action,
         success,
+        ...(commentMoveResult || {}),
+        noteId: trackedCommentMutation.noteId,
         currentRevision,
         message: success ? '' : '操作未完成，原选择和草稿已保留',
       })
@@ -3916,19 +4479,25 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
     }
   } catch (error) {
     success = false
+    if (searchMutationToken && error && error.searchMutationUncertain === true) searchMutationToken.uncertain = true
     sidebarFailure = error && error.message ? error.message : String(error)
     if (trackedCommentMutation) {
+      if (['movecomments', 'movecommentstofield'].includes(trackedCommentMutation.action)) {
+        await this.loadCommentData(trackedCommentMutation.noteId, {force: true, silent: true, reason: 'mutation-failed-refresh'})
+      }
       await this.notifyCommentMutationComplete({
         requestId: trackedCommentMutation.requestId,
         action: trackedCommentMutation.action,
         success: false,
+        noteId: trackedCommentMutation.noteId,
         message: error && error.message ? error.message : String(error),
       })
     }
     MNUtil.showHUD("执行动作失败：" + error)
-    MNUtil.copyJSON(error)
+    if (!trackedCommentMutation) MNUtil.copyJSON(error)
   } finally {
     await completeSidebarReceipt()
+    if (searchMutationToken && this._searchMutationInFlight === searchMutationToken) this._searchMutationInFlight = null
   }
 }
 
@@ -4317,7 +4886,7 @@ knowledgebaseWebController.prototype.show = async function(beginFrame, endFrame)
   let studyFrame = MNUtil.studyView.frame
 
   // 约束 frame 在屏幕范围内
-  targetFrame.height = MNUtil.constrain(targetFrame.height, 100, studyFrame.height)
+  targetFrame.height = MNUtil.constrain(targetFrame.height, this.currentHTMLType === 'comment-manager' ? Math.min(300, studyFrame.height) : 100, studyFrame.height)
   targetFrame.width = MNUtil.constrain(targetFrame.width, 300, studyFrame.width)
   targetFrame.x = MNUtil.constrain(targetFrame.x, 0, studyFrame.width - targetFrame.width)
   targetFrame.y = MNUtil.constrain(targetFrame.y, 0, studyFrame.height - targetFrame.height)
@@ -4412,6 +4981,8 @@ knowledgebaseWebController.prototype.cancelActiveAICardSearchRequest = function(
  */
 knowledgebaseWebController.prototype.hide = function(frame) {
   this.cancelActiveAICardSearchRequest()
+  const closingBook = this.currentHTMLType === 'book-reading-library'
+  if (closingBook) this.bookReadingContext = null
   if (this.currentHTMLType === 'comment-manager') {
     this.setCommentManagerAutoRefreshEnabled(false)
     this.clearCommentRefreshCoordinator()
@@ -4455,6 +5026,7 @@ knowledgebaseWebController.prototype.hide = function(frame) {
     }
   }, 0.3).then(() => {
     this.onAnimate = false
+    if (closingBook && (this.bookReadingContext || this.currentHTMLType !== 'book-reading-library')) return
     this.view.hidden = true
     this.view.layer.opacity = preOpacity
     this.view.frame = preFrame
@@ -4521,6 +5093,7 @@ knowledgebaseWebController.prototype.init = function() {
 }
 
 knowledgebaseWebController.prototype.getFrameStorageKey = function() {
+  if (this.currentHTMLType === 'book-reading-library') return 'KB_BookReadingLibraryFrame'
   if (this.currentHTMLType === 'proof-structure-workbench') {
     return "KB_ProofStructureWorkbenchFrame"
   }
@@ -4546,6 +5119,7 @@ knowledgebaseWebController.prototype.getFrameStorageKey = function() {
 }
 
 knowledgebaseWebController.prototype.getDefaultFrameForCurrentHTMLType = function() {
+  if (this.currentHTMLType === 'book-reading-library') return { x: 30, y: 40, width: 780, height: 600 }
   if (this.currentHTMLType === 'proof-structure-workbench') {
     return { x: 30, y: 35, width: 1120, height: 760 }
   }
@@ -4675,6 +5249,7 @@ knowledgebaseWebController.prototype.toMinimode = function(frame, lastFrame) {
   MNUtil.animate(() => {
     this.setFrame(frame)
   }).then(() => {
+    if (!this.miniMode) return
     // 动画完成后，重新设置 moveButton
     this.moveButton.frame = MNUtil.genFrame(0, 0, 40, 40)
     this.moveButton.hidden = false
@@ -4696,6 +5271,7 @@ knowledgebaseWebController.prototype.toMinimode = function(frame, lastFrame) {
 knowledgebaseWebController.prototype.fromMinimode = function() {
   try {
     if (!this.miniMode) return
+    const bookSession = this.currentHTMLType === 'book-reading-library' ? this.bookReadingContext : null
 
     // 确保 lastFrame 在屏幕范围内
     let studyFrame = MNUtil.studyView.bounds
@@ -4726,7 +5302,9 @@ knowledgebaseWebController.prototype.fromMinimode = function() {
       this.view.layer.borderWidth = 0
       this.view.layer.borderColor = MNUtil.hexColorAlpha(color, 0.0)
       this.view.layer.backgroundColor = MNUtil.hexColorAlpha(color, 0.0)
-      this.view.hidden = false
+      if (!bookSession || this.currentHTMLType !== 'book-reading-library' || this.bookReadingContext === bookSession) {
+        this.view.hidden = false
+      }
       this.setAllButton(false)
       this.moveButton.setTitleForState("", 0)
       if (this.currentHTMLType === 'comment-manager') {
@@ -4796,7 +5374,6 @@ knowledgebaseWebController.prototype.focusCardInMindMap = async function(noteId)
     // 聚焦到卡片
     note.focusInMindMap()
 
-    MNUtil.showHUD("已定位到主脑图")
     return true
   } catch (error) {
     MNUtil.showHUD("定位失败：" + error)
@@ -4826,7 +5403,6 @@ knowledgebaseWebController.prototype.focusCardInFloatMindMap = async function(no
     // 聚焦到卡片
     note.focusInFloatMindMap()
 
-    MNUtil.showHUD("已定位到浮窗")
     return true
 
   } catch (error) {
@@ -4842,6 +5418,11 @@ knowledgebaseWebController.prototype.focusCardInFloatMindMap = async function(no
  */
 knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async function(noteId) {
   try {
+    const expectedWindow = MNUtil.currentWindow
+    const expectedNotebook = String(MNUtil.currentNotebookId || "")
+    const expectedDatabase = MNUtil.dbFolder
+    const currentContext = () => MNUtil.currentWindow === expectedWindow &&
+      String(MNUtil.currentNotebookId || "") === expectedNotebook && MNUtil.dbFolder === expectedDatabase
     if (!noteId) {
       MNUtil.showHUD("缺少卡片 ID")
       return false
@@ -4897,19 +5478,61 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
     }
 
     if (!sourceNote || !sourceNote.docMd5) {
-      MNUtil.showHUD("未找到摘录评论，无法定位到文档")
+      if (typeof KnowledgeBaseChapterPrep !== "undefined" && KnowledgeBaseChapterPrep && typeof KnowledgeBaseChapterPrep.getCardSourceOccurrences === "function") {
+        const occList = KnowledgeBaseChapterPrep.getCardSourceOccurrences(noteId)
+          .filter(o => o && String(o.docMd5 || "").trim() && Number.isInteger(o.pdfPage) && o.pdfPage >= 1);
+        if (occList.length === 1) {
+          const single = occList[0];
+          return await this.openDocumentAtPage(single.docMd5, single.pdfPage, single.pageFraction);
+        }
+        if (occList.length > 1) {
+          const labels = occList.map(o => {
+            const bookName = String(o.bookTitle || o.bookId || "专著").trim();
+            const itemPart = o.itemRef ? ` · ${o.itemRef}` : (o.section ? ` · ${o.section}` : "");
+            const pageLabel = `PDF p.${o.pdfPage}${Number.isFinite(o.pageFraction) ? " · 段落" : ""}`;
+            return `${bookName}${itemPart} (${pageLabel})`;
+          });
+          const pickedIdx = await new Promise(resolve => {
+            UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
+              "选择跳转专著出处",
+              "该卡片无摘录块，已关联多本专著页码：",
+              0,
+              "取消",
+              labels,
+              function(_, idx) { resolve(Number(idx) || 0); }
+            );
+          });
+          if (pickedIdx >= 1 && pickedIdx <= occList.length) {
+            if (!currentContext()) {
+              MNUtil.showHUD("窗口、数据库或学习集已变化，请重新选择出处")
+              return false
+            }
+            const chosen = occList[pickedIdx - 1]
+            const stillAvailable = KnowledgeBaseChapterPrep.getCardSourceOccurrences(noteId).some(row =>
+              row && row.docMd5 === chosen.docMd5 && row.pdfPage === chosen.pdfPage && row.pageFraction === chosen.pageFraction)
+            if (!stillAvailable) {
+              MNUtil.showHUD("这条出处已更新，请重新选择")
+              return false
+            }
+            return await this.openDocumentAtPage(chosen.docMd5, chosen.pdfPage, chosen.pageFraction)
+          }
+          return false;
+        }
+      }
+      MNUtil.showHUD("未找到摘录评论或外部专著页码，无法定位到文档")
       return false
     }
 
     const docMd5 = sourceNote.docMd5
 
     // 从 excerptPic 获取页码（pageNo 为 1-based）
-    let pageIndex = 0
+    const startPage = Number(sourceNote.startPage)
+    let pageIndex = Number.isFinite(startPage) && startPage >= 1 ? Math.floor(startPage) - 1 : 0
     try {
       const excerptPic = sourceNote.excerptPic
       if (excerptPic && excerptPic.selLst && excerptPic.selLst.length > 0) {
-        pageIndex = excerptPic.selLst[0].pageNo - 1
-        if (pageIndex < 0) pageIndex = 0
+        const selectedPage = Number(excerptPic.selLst[0].pageNo)
+        if (Number.isFinite(selectedPage) && selectedPage >= 1) pageIndex = Math.floor(selectedPage) - 1
       }
     } catch (_) {
       // ignore
@@ -4927,7 +5550,9 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
     }
 
     // 跳转到指定页面
+    if (!currentContext() || MNUtil.currentDocmd5 !== docMd5) throw new Error("文档或学习集已变化，定位已停止")
     const docController = MNUtil.currentDocController
+    if (!docController) throw new Error("文档尚未打开，请稍后重试定位")
     if (docController) {
       // 页码范围校验/修正
       try {
@@ -4946,15 +5571,85 @@ knowledgebaseWebController.prototype.focusFirstExcerptInDocument = async functio
       }
     }
 
-    if (sourceCommentType === "self") {
-      MNUtil.showHUD(`已定位到文档：第 ${pageIndex + 1} 页`)
-    } else {
-      MNUtil.showHUD(`已定位到摘录：第 ${pageIndex + 1} 页`)
-    }
     return true
   } catch (error) {
     MNUtil.showHUD("定位文档失败：" + error)
     MNUtil.copyJSON(error)
+    return false
+  }
+}
+
+/**
+ * 凭外部登记的 docMd5 与 1-based PDF 页码直接打开文档页面（无需卡片内含摘录块）
+ * @param {string} rawDocMd5 - 文档 MD5
+ * @param {number|string} pdfPageOneBased - 1-based PDF 页码
+ * @param {number} [pageFraction] - 原文段落距 PDF 页顶的比例，取值 0 至 1
+ */
+knowledgebaseWebController.prototype.openDocumentAtPage = async function(rawDocMd5, pdfPageOneBased, pageFraction) {
+  try {
+    const expectedWindow = MNUtil.currentWindow
+    const expectedNotebook = String(MNUtil.currentNotebookId || "")
+    const requestedMd5 = String(rawDocMd5 || "").trim()
+    if (!requestedMd5) {
+      MNUtil.showHUD("缺少文档 docMd5，请先确认专著已导入当前学习集")
+      return false
+    }
+    const page = Number(pdfPageOneBased)
+    if (!Number.isInteger(page) || page < 1) throw new Error("出处缺少有效的 PDF 页码")
+    // The URL-scheme bridge serializes numeric parameters to strings.
+    if (typeof pageFraction === "string" && pageFraction.trim()) pageFraction = Number(pageFraction)
+    if (pageFraction !== undefined && !(Number.isFinite(pageFraction) && pageFraction >= 0 && pageFraction <= 1)) {
+      throw new Error("段落位置须在 0 到 1 之间")
+    }
+    const pageIndex = page - 1
+    const target = requestedMd5.toLowerCase()
+    const checkWindow = () => {
+      if (!expectedWindow || !expectedNotebook || MNUtil.currentWindow !== expectedWindow || String(MNUtil.currentNotebookId || "") !== expectedNotebook) {
+        throw new Error("窗口或学习集已变化，定位已停止")
+      }
+    }
+    const activeId = () => String(MNUtil.currentDocmd5 || "").trim().toLowerCase()
+    checkWindow()
+    if (MNUtil.docMapSplitMode === 0) {
+      MNUtil.docMapSplitMode = 1
+      await MNUtil.delay(0.2)
+      checkWindow()
+    }
+    if (activeId() !== target) {
+      const study = MNUtil.studyController
+      if (study && typeof study.openNotebookAndDocument === "function") study.openNotebookAndDocument(expectedNotebook, target)
+      else await MNUtil.openDoc(target, expectedNotebook)
+      for (let attempt = 0; attempt < 15 && activeId() !== target; attempt++) {
+        checkWindow()
+        await MNUtil.delay(0.1)
+      }
+    }
+    checkWindow()
+    if (activeId() !== target) throw new Error("当前学习集没有打开对应的 PDF")
+    const dc = MNUtil.currentDocController
+    const doc = dc && dc.document
+    if (!doc || (doc.docMd5 && String(doc.docMd5).toLowerCase() !== target)) throw new Error("PDF 尚未就绪，请稍后重试")
+    if (Number.isInteger(doc.pageCount) && pageIndex >= doc.pageCount) throw new Error("出处页码超过 PDF 的总页数")
+    if (pageFraction !== undefined) {
+      try {
+        const pageNo = dc.pageNoFromIndex(pageIndex)
+        if (!Number.isInteger(pageNo) || pageNo < 0 || dc.indexFromPageNo(pageNo) !== pageIndex) throw new Error("内部页号无法核对")
+        const state = { topicid: expectedNotebook, bookmd5: String(MNUtil.currentDocmd5),
+          booksplit: MNUtil.docMapSplitMode === 2 ? 2 : 1, booklocation: { currpage: pageNo, currpagepercent: pageFraction } }
+        const payload = MNUtil.compressAndEncode(state)
+        if (!payload) throw new Error("无法生成段落位置")
+        MNUtil.app.openURL(NSURL.URLWithString("marginnote4app://uistatus/" + encodeURIComponent(payload)))
+        return true
+      } catch (_) {
+        if (dc.currPageIndex !== pageIndex) dc.setPageAtIndex(pageIndex)
+        MNUtil.showHUD("无法定位段落，已打开 PDF 第 " + page + " 页")
+        return true
+      }
+    }
+    if (dc.currPageIndex !== pageIndex) dc.setPageAtIndex(pageIndex)
+    return true
+  } catch (error) {
+    MNUtil.showHUD("打开专著页面失败：" + error)
     return false
   }
 }
@@ -4977,8 +5672,9 @@ knowledgebaseWebController.prototype.copyMarkdownLink = async function(noteId) {
       return false
     }
 
-    KnowledgeBaseTemplate.copyMarkdownLinkWithQuickPhrases(note)
-    return true
+    return await new Promise(resolve => KnowledgeBaseTemplate.copyMarkdownLinkWithQuickPhrases(note, null, {
+      showSuccessHUD: false, onComplete: resolve,
+    }))
   } catch (error) {
     KnowledgeBaseUtils.addErrorLog(error, 'copyMarkdownLink')
     return false
@@ -4993,21 +5689,22 @@ knowledgebaseWebController.prototype.copyNoteURL = async function(noteId) {
   try {
     if (!noteId) {
       MNUtil.showHUD("缺少卡片 ID")
-      return
+      return false
     }
 
     let note = MNNote.new(noteId)
     if (!note) {
       await this.removeMissingSearchCardIndex(noteId, "copyNoteURL.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
     MNUtil.copy(note.noteURL)
-    MNUtil.showHUD("已复制卡片 URL", 0.5)
+    return true
   } catch (error) {
     MNUtil.showHUD("复制失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "copyNoteURL")
+    return false
   }
 }
 
@@ -5152,7 +5849,6 @@ knowledgebaseWebController.prototype.coordinateHandwritingPreviewRefresh = funct
   if (pendingCount <= 0) {
     if (current && current.noteId === normalizedNoteId) {
       this._handwritingPreviewRetry = null
-      MNUtil.showHUD('手写内容转换完成，当前页面已自动刷新')
     }
     return
   }
@@ -5162,7 +5858,6 @@ knowledgebaseWebController.prototype.coordinateHandwritingPreviewRefresh = funct
   if (!retry || retry.noteId !== normalizedNoteId) {
     retry = { noteId: normalizedNoteId, attempts: 0, scheduled: false }
     this._handwritingPreviewRetry = retry
-    MNUtil.showHUD('手写内容正在转换，请稍候')
   }
   if (retry.scheduled) return
   if (retry.attempts >= KB_HANDWRITING_RETRY_LIMIT) {
@@ -5187,6 +5882,13 @@ knowledgebaseWebController.prototype.coordinateHandwritingPreviewRefresh = funct
 
 knowledgebaseWebController.prototype.getCommentDataRevision = function(note) {
   try {
+    if (this.currentHTMLType === 'htmlmd-studio' && note) {
+      // Same-text rows may differ only in ownership, media metadata or native identity.
+      const nativeState = typeof note.commentState === 'function' && note.commentState()
+      return KnowledgeBasePlanDigest.sha256(KnowledgeBaseCommentMove.signature([
+        note.noteId, note.noteTitle || note.title || '', nativeState && nativeState.revision || '', note.comments,
+      ]))
+    }
     if (typeof global.MNKnowledgeBaseInstance !== "undefined" &&
       global.MNKnowledgeBaseInstance &&
       typeof global.MNKnowledgeBaseInstance.getCommentRevisionForManager === "function") {
@@ -5282,6 +5984,7 @@ knowledgebaseWebController.prototype.mergeCommentRefreshRequest = function(noteI
 knowledgebaseWebController.prototype.clearCommentRefreshCoordinator = function() {
   this._commentRefreshGeneration = Number(this._commentRefreshGeneration || 0) + 1
   this._commentPendingRefresh = null
+  this._commentRefreshDrainPromise = null
   this._handwritingPreviewRetry = null
 }
 
@@ -5290,9 +5993,10 @@ knowledgebaseWebController.prototype.loadCommentData = function(noteId, options 
   if (!request) return Promise.resolve({ success: false, reason: "missing-note-id" })
   if (this._commentRefreshDrainPromise) return this._commentRefreshDrainPromise
 
+  const generation = Number(this._commentRefreshGeneration || 0)
   const drain = async () => {
     let lastResult = { success: false, reason: "no-refresh" }
-    while (this._commentPendingRefresh) {
+    while (generation === Number(this._commentRefreshGeneration || 0) && this._commentPendingRefresh) {
       const nextRequest = this._commentPendingRefresh
       this._commentPendingRefresh = null
       lastResult = await this._loadCommentDataOnce(nextRequest.noteId, nextRequest.options)
@@ -5315,11 +6019,11 @@ knowledgebaseWebController.prototype.loadCommentData = function(noteId, options 
 }
 
 knowledgebaseWebController.prototype._loadCommentDataOnce = async function(noteId, options = {}) {
+  const refreshGeneration = Number(this._commentRefreshGeneration || 0)
   try {
     KnowledgeBaseUtils.log("开始执行", "loadCommentData")
     KnowledgeBaseUtils.log("noteId: " + noteId, "loadCommentData")
 
-    const refreshGeneration = Number(this._commentRefreshGeneration || 0)
 
     // 获取卡片
     const note = MNNote.new(noteId)
@@ -5346,6 +6050,7 @@ knowledgebaseWebController.prototype._loadCommentDataOnce = async function(noteI
       const requestId = Number(this._commentRefreshSequence || 0) + 1
       this._commentRefreshSequence = requestId
       const commentData = global.MNKnowledgeBaseInstance.prepareCommentDataForManager(note, {
+        htmlmdStudio: this.currentHTMLType === 'htmlmd-studio',
         revision,
         requestId,
         reason: options.reason || "refresh",
@@ -5364,8 +6069,12 @@ knowledgebaseWebController.prototype._loadCommentDataOnce = async function(noteI
             ? window.Bridge.loadCommentData(${dataJson})
             : loadDataFromNative(${dataJson})
         )`
-        const pushResult = await this.runJavaScript(script)
-        const rejected = pushResult && typeof pushResult === "object" && pushResult.accepted === false
+        const pushResult = await this.runCommentManagerJavaScript(script)
+        if (refreshGeneration !== Number(this._commentRefreshGeneration || 0)) {
+          return { success: false, cancelled: true, revision, requestId }
+        }
+        const rejected = !pushResult || pushResult.accepted !== true
+          || pushResult.requestId !== requestId || pushResult.revision !== revision
         if (rejected) {
           return {
             success: false,
@@ -5401,6 +6110,7 @@ knowledgebaseWebController.prototype._loadCommentDataOnce = async function(noteI
     }
     return { success: false, reason: "comment-data-unavailable" }
   } catch (error) {
+    if (refreshGeneration !== Number(this._commentRefreshGeneration || 0)) return { success: false, cancelled: true }
     KnowledgeBaseUtils.log("发生错误: " + error.message, "loadCommentData")
     if (options.silent !== true) {
       MNUtil.showHUD("加载评论数据失败：" + error)
@@ -5549,12 +6259,13 @@ knowledgebaseWebController.prototype.loadProofStructureWorkbenchData = async fun
     if (this.currentHTMLType !== 'proof-structure-workbench' || !this.webViewLoaded) {
       return { success: false, reason: 'workbench-not-ready' }
     }
-    const instance = global.MNKnowledgeBaseInstance
+    const instance = this.proofStructureOwner || global.MNKnowledgeBaseInstance
     if (!instance || typeof instance.prepareProofStructureWorkbenchData !== 'function') {
       return { success: false, reason: 'data-provider-unavailable' }
     }
     const context = instance.currentProofStructureContext
     const isCurrent = () => this.currentHTMLType === 'proof-structure-workbench'
+      && (this.proofStructureOwner || global.MNKnowledgeBaseInstance) === instance
       && instance.currentProofStructureContext === context
       && context && context.noteId === noteId && context.fieldName === fieldName
       && !(this.view && this.view.hidden)
@@ -5563,6 +6274,26 @@ knowledgebaseWebController.prototype.loadProofStructureWorkbenchData = async fun
     this._proofStructureLoadRequestId = requestId
     const payload = instance.prepareProofStructureWorkbenchData(noteId, fieldName)
     if (!payload) return { success: false, reason: 'invalid-proof-field' }
+    payload.restoreRequested = !!context.restore
+    payload.hasNextRestoreNote = payload.restoreRequested && !!(context.remaining && context.remaining.length)
+    if (payload.restoreRequested) {
+      payload.restoreNodeIds = []
+      try {
+        const plan = KnowledgeBaseProofRestore.prepare(MNNote.new(noteId, false), payload)
+        payload.canRestoreProof = !payload.ambiguousField && !!(plan.nodes.length || plan.resuming)
+        if (payload.canRestoreProof) {
+          payload.restoreNodeIds = plan.nodes.map(node => node.id)
+          payload.restoreSourceIndices = plan.consumeIndices
+          payload.restorePlanKey = plan.key
+          payload.restoreResuming = !!plan.resuming
+        }
+        payload.proofWarnings = Array.from(new Set([...(payload.proofWarnings || []), ...plan.warnings]))
+      } catch (error) {
+        payload.canRestoreProof = false
+        payload.proofWarnings = [...(payload.proofWarnings || []), String(error.message || error)]
+      }
+      if (!payload.canRestoreProof && !payload.proofWarnings.length) payload.proofWarnings.push('未找到可确认的卡片层级，当前内容将保留在字段中。')
+    }
     payload.requestId = requestId
     const pending = payload.comments.some(comment => comment.drawingPreviewPending === true)
     let retry = this._proofHandwritingRetry
@@ -5607,175 +6338,117 @@ knowledgebaseWebController.prototype.loadProofStructureWorkbenchData = async fun
   }
 }
 
-knowledgebaseWebController.prototype.applyHtmlMDCommentUpdates = async function(noteId, updates) {
-  try {
-    const note = MNNote.new(noteId)
-    if (!note) {
-      await this.removeMissingSearchCardIndex(noteId, "applyHtmlMDCommentUpdates.noteMissing")
-      MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
-    }
-
-    const normalizedUpdates = (Array.isArray(updates) ? updates : [])
-      .map((item) => {
-        const index = parseInt(item && item.index, 10)
-        const text = item && item.text !== undefined && item.text !== null ? String(item.text) : ""
-        return {
-          index,
-          text,
-        }
-      })
-      .filter((item) => !isNaN(item.index))
-
-    if (normalizedUpdates.length === 0) {
-      MNUtil.showHUD("没有可更新的评论")
-      return
-    }
-
-    const normalizeHtmlMDText = (rawText) => {
-      const text = typeof rawText === "string" ? rawText : String(rawText || "")
-      return text.replace(/\r?\n/g, "&#10;").trim()
-    }
-
-    const isTextLikeRawComment = (rawComment) => {
-      if (!rawComment || !rawComment.type) return false
-      return rawComment.type === "TextNote"
-    }
-
-    const isHtmlMDString = (text) => {
-      if (!text) return false
-      const normalized = String(text).trim()
-      return normalized.startsWith("<span") || normalized.startsWith("- <span")
-    }
-
-    const sameHtmlMDText = (left, right) => {
-      return normalizeHtmlMDText(left) === normalizeHtmlMDText(right)
-    }
-
-    const rebuildCommentAtIndex = (targetIndex, htmlText) => {
-      note.removeCommentByIndex(targetIndex)
-      note.appendMarkdownComment(htmlText)
-      const insertedIndex = note.comments.length - 1
-      if (insertedIndex !== targetIndex) {
-        note.moveComment(insertedIndex, targetIndex)
-      }
-      const rebuilt = note.MNComments[targetIndex]
-      return rebuilt && sameHtmlMDText(rebuilt.text, htmlText)
-    }
-
-    const applySingleUpdate = (item) => {
-      const targetIndex = item.index
-      const htmlText = normalizeHtmlMDText(item.text)
-      const rawComment = note.comments[targetIndex]
-      const comment = note.MNComments[targetIndex]
-
-      if (!comment || !rawComment) {
-        return { ok: false, index: targetIndex, reason: "missing" }
-      }
-
-      if (!isTextLikeRawComment(rawComment)) {
-        return { ok: false, index: targetIndex, reason: "unsupported_type", rawType: rawComment.type }
-      }
-
-      if (!isHtmlMDString(htmlText)) {
-        return { ok: false, index: targetIndex, reason: "invalid_htmlmd" }
-      }
-
-      try {
-        comment.text = htmlText
-        if (sameHtmlMDText(comment.text, htmlText)) {
-          return { ok: true, index: targetIndex, mode: "direct" }
-        }
-      } catch (error) {
-        KnowledgeBaseUtils.log("HtmlMD 直接写回失败，尝试重建", "applyHtmlMDCommentUpdates", {
-          index: targetIndex,
-          error: error.message || String(error),
-        })
-      }
-
-      const rebuilt = rebuildCommentAtIndex(targetIndex, htmlText)
-      if (rebuilt) {
-        return { ok: true, index: targetIndex, mode: "rebuild" }
-      }
-
-      return { ok: false, index: targetIndex, reason: "verify_failed" }
-    }
-
-    let results = []
-    MNUtil.undoGrouping(() => {
-      results = normalizedUpdates.map(applySingleUpdate)
-      note.refresh()
-    })
-
-    const successCount = results.filter((item) => item.ok).length
-    const rebuildCount = results.filter((item) => item.ok && item.mode === "rebuild").length
-    const failed = results.filter((item) => !item.ok)
-
-    KnowledgeBaseUtils.log("HtmlMD 评论更新结果", "applyHtmlMDCommentUpdates", {
-      noteId,
-      total: normalizedUpdates.length,
-      successCount,
-      rebuildCount,
-      failed,
-    })
-
-    if (successCount === 0) {
-      MNUtil.showHUD("HtmlMD 更新失败")
-      return
-    }
-
-    const summary = rebuildCount > 0
-      ? `已更新 ${successCount} 条评论（${rebuildCount} 条走重建）`
-      : `已更新 ${successCount} 条评论`
-    MNUtil.showHUD(summary)
-
-    if (failed.length > 0) {
-      KnowledgeBaseUtils.log("部分 HtmlMD 评论更新失败", "applyHtmlMDCommentUpdates", failed)
-    }
-
-    await this.loadCommentData(noteId)
-  } catch (error) {
-    KnowledgeBaseUtils.addErrorLog(error, "applyHtmlMDCommentUpdates")
-    MNUtil.showHUD("应用 HtmlMD 更新失败：" + error.message)
-  }
+knowledgebaseWebController.prototype.applyHtmlMDCommentUpdates = function(noteId, updates, baseRevision) {
+  return writeHtmlMDComments(this, noteId, updates, baseRevision, false)
 }
 
-knowledgebaseWebController.prototype.appendHtmlMDComment = async function(noteId, text) {
+knowledgebaseWebController.prototype.appendHtmlMDComment = function(noteId, text, baseRevision) {
+  return writeHtmlMDComments(this, noteId, [{ text }], baseRevision, true)
+}
+
+async function writeHtmlMDComments(controller, noteId, updates, baseRevision, append) {
+  const owner = global.MNKnowledgeBaseInstance
+  const signature = KnowledgeBaseCommentMove.signature
+  const isMarkdown = row => row && (row.markdown === true || row.markdown === 1)
+  const isCurrent = () => controller.currentHTMLType === 'htmlmd-studio' && controller.view && !controller.view.hidden
+    && owner && owner.currentManagedNote && owner.currentManagedNote.noteId === noteId
   try {
-    const note = MNNote.new(noteId)
-    if (!note) {
-      await this.removeMissingSearchCardIndex(noteId, "appendHtmlMDComment.noteMissing")
-      MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+    if (!isCurrent()) throw new Error('编辑卡片已变化，请重新打开工作室')
+    const note = MNNote.new(noteId, false)
+    if (!note) throw new Error('卡片已失效，请重新打开工作室')
+    if (!baseRevision || baseRevision !== controller.getCommentDataRevision(note)) {
+      await controller.loadCommentData(noteId)
+      throw new Error('评论已变化，请核对刷新后的内容再提交')
     }
-
-    const nextText = (typeof text === "string" ? text : String(text || "")).replace(/\r?\n/g, "&#10;").trim()
-    if (!nextText.trim()) {
-      MNUtil.showHUD("评论内容为空")
-      return
-    }
-    if (!(nextText.startsWith("<span") || nextText.startsWith("- <span"))) {
-      MNUtil.showHUD("不是有效的 HtmlMD 内容")
-      return
-    }
-
-    MNUtil.undoGrouping(() => {
-      note.appendMarkdownComment(nextText)
-      if (global.MNKnowledgeBaseInstance) {
-        global.MNKnowledgeBaseInstance.currentHtmlMDStudioFocusIndex = note.comments.length - 1
+    if (!Array.isArray(updates) || !updates.length) throw new Error('没有可更新的评论')
+    const sourceRows = note.comments
+    const originals = sourceRows.map(signature)
+    const nativeState = !append && typeof note.commentState === 'function' && note.commentState()
+    const changes = [], seen = new Set()
+    for (const item of updates) {
+      const text = item && typeof item.text === 'string' && item.text.replace(/\r?\n/g, '&#10;').trim()
+      if (!text || !/^(?:- )?<span\b/i.test(text)) throw new Error('HtmlMD 内容无效')
+      if (!append) {
+        const index = item.index
+        if (!Number.isSafeInteger(index) || index < 0 || index >= originals.length || seen.has(index)) throw new Error('选择的评论位置无效或重复')
+        seen.add(index)
+        const row = sourceRows[index]
+        if (row.type !== 'TextNote' || /^<!--mnkb-proof-(?:tree|restore):/.test(String(row.text || '').trimStart())
+          || /^marginnote\d*(?:app)?:\/\/note\//i.test(String(row.text || '').trim())) throw new Error('所选评论不支持编辑')
+        if (row.text === text && isMarkdown(row)) continue
+        if (row.collapsed || (nativeState && nativeState.comments[index].collapsed)) throw new Error('请先展开所选评论再编辑')
       }
-      note.refresh()
-    })
+      changes.push({ index: item.index, text })
+    }
+    if (!changes.length) return true
 
-    KnowledgeBaseUtils.log("已新增 HtmlMD 评论", "appendHtmlMDComment", {
-      noteId,
-      textLength: nextText.length,
+    KnowledgeBasePlanRuntime.runSynchronousUndo(note.notebookId, '撤销分组未同步执行', () => {
+      const matches = expected => {
+        const rows = note.comments
+        return rows.length === expected.length && expected.every((value, i) => signature(rows[i]) === value)
+      }
+      if (!isCurrent() || !matches(originals)) throw new Error('评论已变化，请刷新后重新选择')
+      const start = originals.length
+      try {
+        for (const change of changes) note.appendMarkdownComment(change.text)
+        const rows = note.comments
+        if (rows.length !== start + changes.length || !originals.every((v, i) => signature(rows[i]) === v)
+          || !changes.every((change, i) => rows[start + i] && rows[start + i].type === 'TextNote'
+            && rows[start + i].text === change.text && isMarkdown(rows[start + i]))) throw new Error('新增 Markdown 评论未通过回读')
+        if (append) return
+        for (let i = 0; i < changes.length; i++) {
+          const original = sourceRows[changes[i].index], copy = rows[start + i]
+          // Native rows can carry an owner note id or additional source metadata.
+          for (const key of Object.keys(original)) {
+            if (['index', 'type', 'text', 'markdown'].includes(key) || original[key] == null || original[key] === false || original[key] === '') continue
+            if (signature(original[key]) !== signature(copy[key])) throw new Error('所选评论包含无法保留的附加信息')
+          }
+        }
+        const stagedOrder = rows.map(signature)
+        const positions = stagedOrder.map((_, i) => i)
+        changes.forEach((change, i) => {
+          positions[change.index] = start + i
+          positions[start + i] = change.index
+        })
+        note.sortCommentsByNewIndices(positions)
+        const expected = positions.map(index => stagedOrder[index])
+        if (!matches(expected)) throw new Error('评论排序未通过回读')
+        // The old versions now occupy the tail. Check each native removal before continuing.
+        for (let i = expected.length - 1; i >= start; i--) {
+          const before = note.comments
+          if (before.length !== i + 1 || signature(before[i]) !== expected[i]) throw new Error('旧评论位置发生变化')
+          note.removeCommentByIndex(i)
+          if (note.comments.length !== i) throw new Error('旧评论未能移除')
+        }
+        if (!matches(expected.slice(0, start))) throw new Error('评论顺序发生变化，请核对卡片或撤销本次操作')
+      } catch (error) {
+        // Remove only positively identified staged copies while the full original prefix is intact.
+        const rows = note.comments
+        if (rows.length > start && rows.length <= start + changes.length
+          && originals.every((v, i) => signature(rows[i]) === v)
+          && rows.slice(start).every((row, i) => row.type === 'TextNote' && row.text === changes[i].text)) {
+          for (let i = rows.length - 1; i >= start; i--) {
+            note.removeCommentByIndex(i)
+            if (note.comments.length !== i) break
+          }
+        }
+        if (!matches(originals)) throw new Error(error.message + '，请核对卡片或撤销本次操作')
+        throw error
+      }
     })
-    MNUtil.showHUD("已新增 HtmlMD 评论")
-    await this.loadCommentData(noteId)
+    if (append || updates.length === 1) owner.currentHtmlMDStudioFocusIndex = append ? originals.length : changes[0].index
+    try {
+      note.refresh()
+      const refreshed = isCurrent() && await controller.loadCommentData(noteId)
+      if (!refreshed || !refreshed.success) throw new Error('刷新未确认')
+    } catch (error) {
+      MNUtil.showHUD('评论已写入，请重新打开工作室查看')
+    }
+    return true
   } catch (error) {
-    KnowledgeBaseUtils.addErrorLog(error, "appendHtmlMDComment")
-    MNUtil.showHUD("新增 HtmlMD 评论失败：" + error.message)
+    KnowledgeBaseUtils.addErrorLog(error, 'writeHtmlMDComments')
+    MNUtil.showHUD('HtmlMD 写入失败：' + error.message)
+    return false
   }
 }
 
@@ -5931,7 +6604,7 @@ knowledgebaseWebController.prototype.mergeInlineLinkComments = async function(no
     const suffix = shouldMaintainApplicationLinks
       ? `；反链检查 ${reverseLinkResult.checked} 个，补 ${reverseLinkResult.added} 个，去重 ${reverseLinkResult.deduped} 个`
       : ""
-    MNUtil.showHUD(`已合并 ${sortedIndices.length} 条评论${suffix}`)
+
     await this.loadCommentData(noteId)
   } catch (error) {
     KnowledgeBaseUtils.addErrorLog(error, "mergeInlineLinkComments")
@@ -5994,7 +6667,7 @@ knowledgebaseWebController.prototype.mergeTextComments = async function(noteId, 
       note.refresh()
     })
 
-    MNUtil.showHUD(`已合并 ${sortedIndices.length} 条文本评论`)
+
     await this.loadCommentData(noteId)
   } catch (error) {
     KnowledgeBaseUtils.addErrorLog(error, "mergeTextComments")
@@ -6083,7 +6756,7 @@ knowledgebaseWebController.prototype.convertLinkCommentsToInlineLinks = async fu
       note.refresh()
     })
 
-    MNUtil.showHUD(`已转换 ${conversions.length} 条链接为行内链接`)
+
     await this.loadCommentData(noteId)
   } catch (error) {
     KnowledgeBaseUtils.addErrorLog(error, "convertLinkCommentsToInlineLinks")
@@ -6099,148 +6772,142 @@ knowledgebaseWebController.prototype.convertLinkCommentsToInlineLinks = async fu
  * @param {boolean} toBottom - 是否移动到字段底部
  */
 knowledgebaseWebController.prototype.moveCommentsToField = async function(noteId, indexArr, fieldName, toBottom) {
+  const note = MNNote.new(noteId)
+  if (!note) throw new Error('目标卡片不存在')
+  const resolved = KnowledgeBaseTemplate.normalizeFieldName(
+    KnowledgeBaseTemplate.resolveFieldName(fieldName, KnowledgeBaseTemplate.getNoteType(note)))
+  const fields = (KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr || []).slice().sort((a,b) => a.index-b.index)
+  let target
+  if (resolved === '摘录' || resolved === '摘录区') {
+    target = toBottom ? (fields.length ? fields[0].index : note.comments.length) : 0
+  } else {
+    const matches = fields.filter(f => KnowledgeBaseTemplate.normalizeFieldName(f.text || '') === resolved)
+    if (matches.length !== 1) throw new Error(matches.length ? '存在同名字段，请从字段列表选择具体位置' : '目标字段不存在')
+    const position = fields.indexOf(matches[0])
+    target = toBottom ? (fields[position + 1] ? fields[position + 1].index : note.comments.length) : matches[0].index + 1
+  }
+  return await this.moveComments(noteId, indexArr, target)
+}
+
+function sameCommentMoveOrder(a, b) {
+  return a.length === b.length && a.every(([id, content], i) => id === b[i][0] && content === b[i][1])
+}
+
+function applyCommentMoveOrder(note, plan, before, readRows, current) {
+  const matches = order => current() && sameCommentMoveOrder(readRows(), order)
+  const expected = plan.order.map(index => before[index])
+  if (typeof note.sortCommentsByNewIndices === 'function') {
+    const destinations = new Array(plan.order.length)
+    plan.order.forEach((original, position) => { destinations[original] = position })
+    try { note.sortCommentsByNewIndices(destinations) }
+    catch (error) { if (!matches(expected)) throw error }
+    return
+  }
+
+  // Older wrappers can only move to a slot outside the selected run.
+  let staged = before
+  const undo = []
+  const moveRun = (first, length, to) => {
+    if (!current()) throw new Error('学习集或窗口已切换')
+    const run = staged.slice(first, first + length)
+    const rest = staged.slice(0, first).concat(staged.slice(first + length))
+    const next = rest.slice(0, to).concat(run, rest.slice(to))
+    const indices = Array.from({length}, (_, i) => first + i)
+    const slot = to < first ? to : to + length
+    let writeError
+    try { note.moveCommentsByIndexArr(indices, slot) } catch (error) { writeError = error }
+    if (!matches(next)) throw writeError || new Error('分段移动未能核验，已停止')
+    staged = next
+  }
   try {
-    KnowledgeBaseUtils.log("开始执行", "moveCommentsToField")
-    KnowledgeBaseUtils.log("noteId: " + noteId, "moveCommentsToField")
-    KnowledgeBaseUtils.log("indexArr: " + JSON.stringify(indexArr), "moveCommentsToField")
-    KnowledgeBaseUtils.log("fieldName: " + fieldName, "moveCommentsToField")
-    KnowledgeBaseUtils.log("toBottom: " + toBottom, "moveCommentsToField")
-
-    // 获取卡片
-    const note = MNNote.new(noteId)
-    if (!note) {
-      await this.removeMissingSearchCardIndex(noteId, "moveCommentsToField.noteMissing")
-      MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+    for (const op of plan.operations) {
+      const first = op.indices[0], length = op.indices.length
+      const to = op.targetIndex < first ? op.targetIndex : op.targetIndex - length
+      moveRun(first, length, to)
+      undo.push({first: to, length, to: first})
     }
-
-    // 处理反向链接（参考 KnowledgeBaseTemplate.autoMoveNewContent）
-    const proofLikeFields = ["证明", "反例", "原理"]
-    let marginNoteLinks = []
-    let shouldProcessReverseLinks = false
-    try {
-      const noteType = KnowledgeBaseTemplate.getNoteType(note)
-      const resolvedField = KnowledgeBaseTemplate.resolveFieldName(fieldName, noteType)
-      const normalizedResolvedField = KnowledgeBaseTemplate.normalizeFieldName(resolvedField || "")
-      shouldProcessReverseLinks = proofLikeFields.includes(normalizedResolvedField)
-      if (shouldProcessReverseLinks) {
-        marginNoteLinks = KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, indexArr) || []
-      }
-    } catch (error) {
-      KnowledgeBaseUtils.log("提取反向链接失败: " + error.message, "moveCommentsToField")
-      marginNoteLinks = []
-      shouldProcessReverseLinks = false
-    }
-
-    // 调用移动方法
-    MNUtil.undoGrouping(() => {
-      try {
-        KnowledgeBaseTemplate.moveCommentsArrToField(note, indexArr, fieldName, toBottom)
-        if (shouldProcessReverseLinks && marginNoteLinks.length > 0) {
-          KnowledgeBaseTemplate.processExtractedMarginNoteLinks(note, marginNoteLinks)
-        }
-        note.refresh()
-        MNUtil.showHUD(`成功移动 ${indexArr.length} 条评论到 ${fieldName}`)
-        KnowledgeBaseUtils.log("评论移动成功", "moveCommentsToField")
-      } catch (error) {
-        MNUtil.showHUD("移动失败：" + error.message)
-        KnowledgeBaseUtils.log("移动评论失败: " + error, "moveCommentsToField")
-        throw error
-      }
-    })
-
-    // 刷新数据
-    await this.loadCommentData(noteId)
-
   } catch (error) {
-    KnowledgeBaseUtils.log("发生错误: " + error.message, "moveCommentsToField")
-    MNUtil.showHUD("移动评论失败：" + error)
-    KnowledgeBaseUtils.addErrorLog(error, "moveCommentsToField")
+    // Reverse only a verified intermediate order. A foreign edit must survive.
+    if (!matches(staged)) throw new Error('当前评论与已确认的顺序不符，请刷新核对')
+    for (const inverse of undo.reverse()) moveRun(inverse.first, inverse.length, inverse.to)
+    throw error
   }
 }
 
-/**
- * 移动评论到指定索引位置
- * @param {string} noteId - 卡片ID
- * @param {Array} indexArr - 要移动的评论索引数组
- * @param {number} targetIndex - 目标索引位置
- */
-knowledgebaseWebController.prototype.moveComments = async function(noteId, indexArr, targetIndex) {
-  try {
-    KnowledgeBaseUtils.log("开始执行", "moveComments")
-    KnowledgeBaseUtils.log("参数", "moveComments", {
-      noteId,
-      indexArr,
-      targetIndex,
-      indexArrType: typeof indexArr,
-      targetIndexType: typeof targetIndex
-    })
-
-    // 获取卡片
-    const note = MNNote.new(noteId)
-    if (!note) {
-      KnowledgeBaseUtils.log("未找到卡片", "moveComments", { noteId })
-      await this.removeMissingSearchCardIndex(noteId, "moveComments.noteMissing")
-      MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+knowledgebaseWebController.prototype.moveComments = async function(noteId, indexArr, targetIndex, options) {
+  const resolveNote = () => {
+    const target = typeof MNUtil.getNoteById === 'function' ? MNUtil.getNoteById(noteId, false) : noteId
+    return target && MNNote.new(target, false)
+  }
+  let note = resolveNote()
+  if (!note) throw new Error('目标卡片不存在')
+  const database = MNUtil.dbFolder, notebook = MNUtil.currentNotebookId, window = MNUtil.currentWindow
+  const current = () => database === MNUtil.dbFolder && notebook === MNUtil.currentNotebookId && window === MNUtil.currentWindow
+  const readRows = () => {
+    const rows = Array.from(note.comments || [])
+    let state
+    try { if (typeof note.commentState === 'function') state = note.commentState() } catch (_) {}
+    const identities = state && state.ok && state.noteid === noteId && state.comments?.length === rows.length ? state.comments : null
+    return rows.map((row, i) => [identities?.[i]?.commentId || null, KnowledgeBaseCommentMove.signature(row)])
+  }
+  const before = readRows()
+  const plan = options && options.stepDirection
+    ? KnowledgeBaseCommentMove.planStep(before.length, indexArr, options.stepDirection, options.steps)
+    : KnowledgeBaseCommentMove.plan(before.length, indexArr, targetIndex)
+  const expected = plan.order.map(index => before[index])
+  const fields = KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr || []
+  const headers = new Map(fields.map(f => [f.index, KnowledgeBaseTemplate.normalizeFieldName(f.text || '')]))
+  const selected = new Set(plan.selected)
+  const isClassification = KnowledgeBaseTemplate.getNoteType(note) === '归类'
+  const manualIds = new Set(), proofIndices = []
+  let field = '', comments
+  for (const index of plan.order) {
+    if (headers.has(index)) {
+      field = headers.get(index)
+    } else if (selected.has(index)) {
+      if (['证明', '反例', '原理'].includes(field)) proofIndices.push(index)
+      if (isClassification && field === '所属') {
+        if (!comments) comments = KnowledgeBaseTemplate.getSafeComments(note, true)
+        const link = KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(comments[index])
+        const parent = link && MNNote.new(link.noteId, false)
+        const record = parent && KnowledgeBaseTemplate.readClassificationBelongingRecord(parent, note)
+        if (record && record.auto && !record.manual) manualIds.add(link.noteId)
+      }
     }
+  }
 
-    KnowledgeBaseUtils.log("找到卡片", "moveComments", { noteTitle: note.noteTitle })
-
-    // 判断目标位置是否属于 证明/原理/反例 字段（用于处理反向链接）
-    const proofLikeFields = ["证明", "反例", "原理"]
-    let marginNoteLinks = []
-    let shouldProcessReverseLinks = false
+  if (plan.changed || manualIds.size) {
+    const links = proofIndices.length ? KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, proofIndices) || [] : []
+    let accepting = true, started = false, completed = false, failure
     try {
-      const commentsObj = KnowledgeBaseTemplate.parseNoteComments(note)
-      const htmlFields = (commentsObj && commentsObj.htmlCommentsObjArr) ? commentsObj.htmlCommentsObjArr : []
-      const sortedFields = htmlFields.slice().sort((a, b) => (a.index || 0) - (b.index || 0))
-
-      let targetFieldNormalized = "摘录"
-      for (let i = 0; i < sortedFields.length; i++) {
-        const f = sortedFields[i]
-        if (typeof f.index !== "number") continue
-        if (f.index < targetIndex) {
-          targetFieldNormalized = KnowledgeBaseTemplate.normalizeFieldName(f.text || "")
-        } else {
-          break
-        }
-      }
-
-      shouldProcessReverseLinks = proofLikeFields.includes(targetFieldNormalized)
-      if (shouldProcessReverseLinks) {
-        marginNoteLinks = KnowledgeBaseTemplate.extractMarginNoteLinksFromComments(note, indexArr) || []
-      }
-    } catch (error) {
-      KnowledgeBaseUtils.log("解析目标字段失败: " + error.message, "moveComments")
-      marginNoteLinks = []
-      shouldProcessReverseLinks = false
-    }
-
-    // 调用真实 API（参考 utils.js:6958-6968）
-    MNUtil.undoGrouping(() => {
-      try {
-        note.moveCommentsByIndexArr(indexArr, targetIndex)
-        if (shouldProcessReverseLinks && marginNoteLinks.length > 0) {
-          KnowledgeBaseTemplate.processExtractedMarginNoteLinks(note, marginNoteLinks)
-        }
-        note.refresh()
-        MNUtil.showHUD(`成功移动 ${indexArr.length} 条评论`)
-        KnowledgeBaseUtils.log("移动成功", "moveComments")
-      } catch (error) {
-        MNUtil.showHUD("移动失败：" + error.message)
-        KnowledgeBaseUtils.log("移动失败", "moveComments", { error: error.message })
-        throw error
-      }
-    })
-
-    // 刷新数据
-    await this.loadCommentData(noteId)
-
-  } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "moveComments", { error: error.message })
-    MNUtil.showHUD("移动评论失败：" + error)
-    KnowledgeBaseUtils.addErrorLog(error, "moveComments")
+      MNUtil.undoGrouping(() => {
+        if (!accepting || started) return
+        started = true
+        try {
+          note = current() && resolveNote()
+          if (!note || !sameCommentMoveOrder(readRows(), before)) throw new Error('卡片或评论已变化，请刷新后再移动')
+          if (plan.changed) applyCommentMoveOrder(note, plan, before, readRows, current)
+          if (!current() || !sameCommentMoveOrder(readRows(), expected)) throw new Error('未能确认评论移动结果，请刷新后检查')
+          if (links.length) KnowledgeBaseTemplate.processExtractedMarginNoteLinks(note, links, {strict: true})
+          if (manualIds.size) KnowledgeBaseTemplate.markManualClassificationBelonging(note, Array.from(manualIds))
+          completed = true
+          note.refresh()
+        } catch (error) { if (!completed) failure = error }
+      }, note.notebookId || notebook)
+    } catch (error) { if (!completed && !failure) failure = error }
+    finally { accepting = false }
+    if (failure) throw failure
+    if (!completed) throw new Error('评论移动事务尚未完成')
+    note = current() && resolveNote()
+    if (!note || !sameCommentMoveOrder(readRows(), expected)) throw new Error('移动后评论内容发生变化，请刷新后检查')
+  }
+  await this.loadCommentData(noteId)
+  const preferredPos = options && Number.isInteger(options.preferredOriginalIndex)
+    ? plan.order.indexOf(options.preferredOriginalIndex) : -1
+  return {
+    noteId, order: plan.order, selectedIndices: plan.selectedIndices,
+    preferredCommentIndex: preferredPos >= 0 ? preferredPos : plan.selectedIndices[0],
+    currentRevision: this.getCommentDataRevision(note), changed: plan.changed
   }
 }
 
@@ -6251,199 +6918,88 @@ knowledgebaseWebController.prototype.moveComments = async function(noteId, index
  */
 knowledgebaseWebController.prototype.deleteComments = async function(noteId, indexArr) {
   try {
-    KnowledgeBaseUtils.log("开始执行", "deleteComments")
-    KnowledgeBaseUtils.log("参数", "deleteComments", {
-      noteId,
-      indexArr,
-      indexArrType: typeof indexArr
-    })
-
-    // 获取卡片
     const note = MNNote.new(noteId)
     if (!note) {
-      KnowledgeBaseUtils.log("未找到卡片", "deleteComments", { noteId })
       await this.removeMissingSearchCardIndex(noteId, "deleteComments.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
-    KnowledgeBaseUtils.log("找到卡片", "deleteComments", { noteTitle: note.noteTitle })
-
-    // 调用真实 API（参考 utils.js:7077-7090）
     MNUtil.undoGrouping(() => {
-      try {
-        note.removeCommentsByIndexArr(indexArr)
-        note.refresh()
-        MNUtil.showHUD(`成功删除 ${indexArr.length} 条评论`)
-        KnowledgeBaseUtils.log("删除成功", "deleteComments")
-      } catch (error) {
-        MNUtil.showHUD("删除失败：" + error.message)
-        KnowledgeBaseUtils.log("删除失败", "deleteComments", { error: error.message })
-        throw error
-      }
+      note.removeCommentsByIndexArr(indexArr)
+      note.refresh()
     })
 
-    // 刷新数据
     await this.loadCommentData(noteId)
-
+    return true
   } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "deleteComments", { error: error.message })
     MNUtil.showHUD("删除评论失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "deleteComments")
+    return false
   }
 }
 
 /**
- * 双向删除链接评论（同时删除两边的链接）
+ * 删除所选评论，并清理独立卡片链接对应的回链。
  * @param {string} noteId - 卡片ID
- * @param {Array} indexArr - 要删除的链接评论索引数组
+ * @param {Array} indexArr - 要删除的评论索引数组
  */
 knowledgebaseWebController.prototype.deleteBidirectionalLinks = async function(noteId, indexArr) {
   try {
-    KnowledgeBaseUtils.log("开始执行", "deleteBidirectionalLinks")
-
-    // 将入参规范化为数字数组，避免重复并按倒序删除，防止索引位移
-    const normalizedIndices = normalizeIndexArray(indexArr)
-    const sortedIndices = Array.from(new Set(normalizedIndices)).sort((a, b) => b - a)
-    const selectionCount = sortedIndices.length
-
-    if (selectionCount === 0) {
+    const sortedIndices = Array.from(new Set(normalizeIndexArray(indexArr))).sort((a, b) => b - a)
+    if (sortedIndices.length === 0) {
       MNUtil.showHUD("双向删除失败：缺少评论索引")
-      return
+      return false
     }
 
     const note = MNNote.new(noteId)
     if (!note) {
       await this.removeMissingSearchCardIndex(noteId, "deleteBidirectionalLinks.noteMissing")
       MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
+      return false
     }
 
-    // 解析链接目标 noteId，统计需要删除的反向链接数量
-    const targetReverseCountMap = new Map() // targetNoteId -> count
-
-    const normalizeNoteId = (value) => {
-      if (!value) return ""
-      return String(value).trim().toUpperCase()
-    }
-
-    const extractPureLinkNoteId = (text) => {
-      if (!text) return null
-      let trimmed = String(text).trim()
-
-      // 兼容 TextNote 里可能出现的列表前缀
-      if (trimmed.startsWith("- ")) trimmed = trimmed.slice(2).trim()
-
-      // 仅当整条评论“只有一个链接”时才认为是反向链接
-      // ✅ 允许 URL 末尾带路径（如 /summary/0），但不允许出现其它字符（如 Markdown 的 []()）
-      const patterns = [
-        /^marginnote\d*(?:app)?:\/\/note\/([0-9A-Fa-f-]{36})(?:\/[^\s]*)?$/i,
-        /^marginnote\d*(?:app)?:note\/([0-9A-Fa-f-]{36})(?:\/[^\s]*)?$/i,
-      ]
-
-      for (const re of patterns) {
-        const match = trimmed.match(re)
-        if (match && match[1]) return normalizeNoteId(match[1])
-      }
-      return null
-    }
-
-    const sourceNoteId = normalizeNoteId(noteId)
-
+    const sourceNoteId = String(noteId).toUpperCase()
+    const sourceComments = note.comments
+    const targetCounts = new Map()
     for (const index of sortedIndices) {
-      const comment = note.MNComments[index]
-      if (!comment) continue
-
-      // 只处理链接评论：通过检查 text 内容是否包含 marginnote URL 来判断
-      // 注意：MNComment 的 type 是 textComment/markdownComment，不是 linkComment
-      const targetNoteId = extractPureLinkNoteId(comment.text)
-      if (targetNoteId) {
-        const current = targetReverseCountMap.get(targetNoteId) || 0
-        targetReverseCountMap.set(targetNoteId, current + 1)
+      const targetId = KnowledgeBaseUtils.getStandaloneCommentLinkTarget(sourceComments[index])
+      if (targetId && targetId !== sourceNoteId) {
+        targetCounts.set(targetId, (targetCounts.get(targetId) || 0) + 1)
       }
     }
 
-    // 第一步：收集所有需要删除的反向链接信息
-    const reverseLinksToDelete = [] // { targetNoteId, reverseIndices }
-
-    for (const [targetNoteId, expectedCount] of targetReverseCountMap.entries()) {
-      try {
-        const targetNote = MNNote.new(targetNoteId)
-        if (targetNote) {
-          const targetComments = targetNote.MNComments
-          const reverseIndices = []
-
-          // 从后往前查找，先删除靠后的评论，避免索引位移
-          // 注意：通过检查 text 是否包含指向当前 noteId 的 marginnote URL 来判断
-          // MNComment 的 type 是 textComment/markdownComment，不是 linkComment
-          for (let i = targetComments.length - 1; i >= 0 && reverseIndices.length < expectedCount; i--) {
-            const tComment = targetComments[i]
-            if (tComment && tComment.text) {
-              const tText = tComment.text.trim()
-              // 只删除“整条评论只有链接”的反向链接；Markdown 的 []() 不应该删除
-              const reverseNoteId = extractPureLinkNoteId(tText)
-              if (reverseNoteId && reverseNoteId === sourceNoteId) {
-                reverseIndices.push(i)
-              }
-            }
-          }
-
-          if (reverseIndices.length > 0) {
-            reverseLinksToDelete.push({
-              targetNoteId,
-              reverseIndices
-            })
-          }
+    const backlinks = []
+    for (const [targetId, count] of targetCounts) {
+      const targetNote = MNNote.new(targetId, false)
+      if (!targetNote) continue
+      const targetComments = targetNote.comments || []
+      const indices = []
+      for (let index = targetComments.length - 1; index >= 0 && indices.length < count; index--) {
+        if (KnowledgeBaseUtils.getStandaloneCommentLinkTarget(targetComments[index]) === sourceNoteId) {
+          indices.push(index)
         }
-      } catch (error) {
-        KnowledgeBaseUtils.log("查找反向链接失败", "deleteBidirectionalLinks", error.message)
       }
+      if (indices.length) backlinks.push({ note: targetNote, indices })
     }
 
-    const totalReverseLinks = reverseLinksToDelete.reduce((sum, item) => sum + item.reverseIndices.length, 0)
-
-    // 如果没有找到任何反向链接，仍然需要删除当前链接评论
-    if (reverseLinksToDelete.length === 0) {
-      KnowledgeBaseUtils.log("未找到反向链接，仍删除当前评论", "deleteBidirectionalLinks")
-    } else {
-      KnowledgeBaseUtils.log("准备删除反向链接", "deleteBidirectionalLinks", {
-        reverseLinksToDelete
-      })
-    }
-
-    // 第二步：执行删除操作
-    MNUtil.undoGrouping(() => {
-      // 删除当前卡片的评论
-      if (sortedIndices.length > 0) {
+    try {
+      MNUtil.undoGrouping(() => {
         note.removeCommentsByIndexArr(sortedIndices)
         note.refresh()
-      }
-
-      // 删除所有反向链接
-      for (const linkInfo of reverseLinksToDelete) {
-        try {
-          const targetNote = MNNote.new(linkInfo.targetNoteId)
-          if (targetNote) {
-            // 按倒序删除，避免索引位移
-            linkInfo.reverseIndices.sort((a, b) => b - a)
-            targetNote.removeCommentsByIndexArr(linkInfo.reverseIndices)
-            targetNote.refresh()
-          }
-        } catch (error) {
-          KnowledgeBaseUtils.log("删除反向链接失败", "deleteBidirectionalLinks", error.message)
+        for (const backlink of backlinks) {
+          backlink.note.removeCommentsByIndexArr(backlink.indices)
+          backlink.note.refresh()
         }
-      }
-    })
-
-    MNUtil.showHUD(`成功删除 ${selectionCount} 条评论（含 ${totalReverseLinks} 条反向链接）`)
-
-    // 刷新数据
-    await this.loadCommentData(noteId)
-
+      })
+    } finally {
+      await this.loadCommentData(noteId)
+    }
+    return true
   } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "deleteBidirectionalLinks", error.message)
     MNUtil.showHUD("双向删除失败：" + error)
     KnowledgeBaseUtils.addErrorLog(error, "deleteBidirectionalLinks")
+    return false
   }
 }
 
@@ -6453,96 +7009,20 @@ knowledgebaseWebController.prototype.deleteBidirectionalLinks = async function(n
  * @param {Array} indexArr - 要提取的评论索引数组
  */
 knowledgebaseWebController.prototype.extractComments = async function(noteId, indexArr) {
-  try {
-    KnowledgeBaseUtils.log("开始执行", "extractComments")
-    KnowledgeBaseUtils.log("参数", "extractComments", {
-      noteId,
-      indexArr,
-      indexArrType: typeof indexArr
-    })
-
-    // 获取卡片
-    const note = MNNote.new(noteId)
-    if (!note) {
-      KnowledgeBaseUtils.log("未找到卡片", "extractComments", { noteId })
-      await this.removeMissingSearchCardIndex(noteId, "extractComments.noteMissing")
-      MNUtil.showHUD("未找到卡片，已从索引移除")
-      return
-    }
-
-    KnowledgeBaseUtils.log("找到卡片", "extractComments", { noteTitle: note.noteTitle })
-
-    let extractResultNote
-
-    // 调用真实 API（参考 utils.js:7096-7160）
-    MNUtil.undoGrouping(() => {
-      try {
-        extractResultNote = KnowledgeBaseTemplate.extractComments(note, indexArr)
-        if (!extractResultNote) {
-          throw new Error("提取评论未返回新卡片")
-        }
-
-        // 刷新显示
-        extractResultNote.refresh()
-        note.refresh()
-
-        MNUtil.showHUD(`成功提取 ${indexArr.length} 条评论为新卡片`)
-        KnowledgeBaseUtils.log("提取成功", "extractComments")
-
-        // 在脑图中聚焦新创建的卡片
-        MNUtil.focusNoteInMindMapById(extractResultNote.noteId, 0.5)
-
-      } catch (error) {
-        MNUtil.showHUD("提取失败：" + error.message)
-        KnowledgeBaseUtils.log("提取失败", "extractComments", { error: error.message })
-        throw error
-      }
-    })
-
-    // 询问是否删除原评论（简化版，不询问制卡）
-    if (extractResultNote) {
-      await MNUtil.delay(0.5)
-      const rawIndexArr = KnowledgeBaseTemplate.getRawCommentIndicesForManagerIndices(note, indexArr)
-
-      // 使用简单的确认对话框
-      UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(
-        "提取完成",
-        `已成功提取 ${indexArr.length} 条评论到新卡片。\n\n是否从原卡片中删除这些评论？`,
-        0,
-        "保留原评论",
-        ["删除原评论"],
-        (alert, buttonIndex) => {
-          if (buttonIndex === 1) {
-            // 用户选择删除原评论
-            MNUtil.undoGrouping(() => {
-              try {
-                // 先清理被提取内容中链接对应卡片的反向链接
-                KnowledgeBaseTemplate.cleanupExtractedContentLinks(note, rawIndexArr)
-
-                // 删除原评论
-                note.removeCommentsByIndexArr(rawIndexArr)
-                note.refresh()
-
-                MNUtil.showHUD("已删除原卡片中的评论")
-                KnowledgeBaseUtils.log("已删除原评论", "extractComments")
-              } catch (error) {
-                MNUtil.showHUD("删除原评论失败：" + error.message)
-                KnowledgeBaseUtils.log("删除原评论失败", "extractComments", { error: error.message })
-              }
-            })
-          }
-
-          // 刷新数据（无论是否删除都需要刷新）
-          this.loadCommentData(noteId)
-        }
-      )
-    }
-
-  } catch (error) {
-    KnowledgeBaseUtils.log("发生错误", "extractComments", { error: error.message })
-    MNUtil.showHUD("提取评论失败：" + error)
-    KnowledgeBaseUtils.addErrorLog(error, "extractComments")
+  const note = MNNote.new(noteId, false)
+  if (!note) {
+    await this.removeMissingSearchCardIndex(noteId, "extractComments.noteMissing")
+    return false
   }
+  const generation = this._commentRefreshGeneration
+  const isCurrent = () => this.currentHTMLType === 'comment-manager' &&
+    this._commentRefreshGeneration === generation && global.MNKnowledgeBaseInstance?.currentManagedNote?.noteId === noteId
+  await KnowledgeBaseTemplate.extractCommentsWithConfirmation(note, indexArr, {
+    rawIndices: true,
+    isCurrent,
+    refresh: () => this.loadCommentData(noteId),
+  })
+  return true
 }
 
 /**
@@ -6677,7 +7157,7 @@ knowledgebaseWebController.prototype.updateCommentLink = async function(noteId, 
         updateKnowledgeBaseLinkBackrefs(note, oldLinkUrl, newLinkUrl, "updateCommentLink")
 
         note.refresh()
-        MNUtil.showHUD("链接更新成功")
+
         KnowledgeBaseUtils.log("更新成功", "updateCommentLink")
 
       } catch (error) {
@@ -6972,7 +7452,7 @@ knowledgebaseWebController.prototype.editMarkdownLink = async function(
       )
     })
 
-    MNUtil.showHUD("链接编辑成功")
+
 
     await this.loadCommentData(noteId)
     return true

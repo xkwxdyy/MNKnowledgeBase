@@ -314,42 +314,6 @@ async function assertAddTemplateSearchFallback(KnowledgeBaseTemplate, context) {
   assert.strictEqual(fullRefreshCount, pushCount, 'every rejected search patch must fall back to a full refresh');
 }
 
-function assertAddTemplateRefreshCompletesBeforeFocus(KnowledgeBaseTemplate, context) {
-  const refreshDelaySeconds = [];
-  context.MNUtil.delay = (seconds) => {
-    refreshDelaySeconds.push(seconds);
-    return new Promise(() => {});
-  };
-  context.KnowledgeBaseUtils.getActivePersistentDiagnosticSession = () => null;
-
-  const sourceNote = {
-    noteId: 'SOURCE-REFRESH-1',
-    noteTitle: 'Source note',
-    parentNote: null,
-    refresh() {},
-  };
-  const createdNote = {
-    noteId: 'CREATED-REFRESH-1',
-    noteTitle: 'Created note',
-    parentNote: sourceNote,
-    refresh() {},
-    refreshAll() {},
-  };
-
-  KnowledgeBaseTemplate.refreshTemplateCreationNotes(sourceNote, createdNote);
-  KnowledgeBaseTemplate.refreshCreatedTemplateNotesForFocus([createdNote]);
-
-  assert.deepStrictEqual(
-    refreshDelaySeconds,
-    [0.1, 0.15],
-    'AddTemplate must not schedule refreshes after the final 0.2s focus retry',
-  );
-  assert.ok(
-    refreshDelaySeconds.every(seconds => seconds < 0.2),
-    'every delayed refresh must finish before the final focus retry',
-  );
-}
-
 async function assertAddTemplateFocusDoesNotSelect(KnowledgeBaseTemplate, context) {
   let wrapperFocusCount = 0;
   let helperFocusCount = 0;
@@ -385,7 +349,101 @@ async function assertAddTemplateFocusDoesNotSelect(KnowledgeBaseTemplate, contex
   assert.strictEqual(multiSelectCount, 0, 'focus retries must never enter multiple-selection mode');
 }
 
+async function assertLoggedNullPageShellThroughToolbar() {
+  const c = createUndoContext(), T = loadKnowledgeBaseTemplate(c), events = [], notes = new Map()
+  c.KnowledgeBaseConfig = { config: {} }
+  c.MNNote = { new: input => input && typeof input === 'object' ? input : notes.get(input) }
+  c.MNUtil.xdyyRefreshAfterDBChangedNow = id => {
+    assert.equal(c.MNUtil._undoGroupingDepth, 0)
+    assert.equal(id, 'NOTEBOOK-1')
+    events.push('hostRefresh')
+    return true
+  }
+  c.MNUtil.delay = async () => {}
+  const backing = { noteId: 'BACKING', notebookId: 'NOTEBOOK-1', docMd5: 'PDF', startPage: 152, groupNoteId: 'SHELL' }
+  const shell = { noteId: 'SHELL', notebookId: 'NOTEBOOK-1', docMd5: 'PDF', startPage: null, colorIndex: 10,
+    comments: [{ type: 'LinkNote', noteid: backing.noteId }, { type: 'TextNote', text: 'Proof remains intact' }],
+    childNotes: [{ noteId: 'CHILD' }], focusInMindMap() { events.push('focus') } }
+  notes.set(backing.noteId, backing); notes.set(shell.noteId, shell)
+  Object.assign(T, {
+    shouldAutoAddToReview: () => false, assertMakeCardTemplateAvailable() {}, getQuickReadingMakeCardPolicy: () => ({ mode: 'normal' }),
+    isIntermediateKnowledge: () => false, isOldTemplateCard: () => false, getNoteType: () => '命题',
+    sanitizeNoteCommentsForMake() {}, processNote: n => n, renewNote: n => n,
+    mergeTemplateAndAutoMoveNoteContent() { events.push('fields') }, templateMergedCardMake() { events.push('links') },
+    queueIntermediateKnowledgeCompletion() {}, completeIntermediateKnowledge() {}, syncFinalMakeCardIndex: () => ({ success: true }),
+    _beginMakeCardPerf() {}, _finishMakeCardPerf() {}, _recordMakeCardPerf() {}, _makeCardPerfNow: () => 0,
+  })
+  const before = JSON.stringify([shell.comments, shell.childNotes, backing])
+  const helperStart = toolbarSource.indexOf('  function _xdyy_makeNoteWithPreProcessSafety(')
+  const helperEnd = toolbarSource.indexOf('\n  function _xdyy_getPreprocessFnSafe(', helperStart)
+  const actionStart = toolbarSource.indexOf('  global.registerCustomAction("makeNote",')
+  const actionEnd = toolbarSource.indexOf('\n  // doubleClickMakeNote', actionStart)
+  assert(helperStart >= 0 && helperEnd > helperStart && actionStart >= 0 && actionEnd > actionStart)
+  Object.assign(c, {
+    global: { registerCustomAction(name, fn) { c.toolbarMakeNote = fn } },
+    _xdyy_createMakeCardPerfTrace: () => ({ traceId: 'logged-null-page' }), _xdyy_makeCardPerfNow: () => 0,
+    _xdyy_recordMakeCardPerf() {}, _xdyy_finishMakeCardPerf: (_, detail) => events.push(detail.status),
+    _xdyy_logMakeCardPerf: (message, detail, level) => { if (level === 'error') throw Error(message + JSON.stringify(detail)) },
+    _xdyy_getNoteIdSafe: n => n.noteId, _xdyy_getSafeFocusNotesFromContext: context => context.focusNotes,
+    _xdyy_prepareNoteForSafeMakeNote() {}, _xdyy_invalidateKnowledgeBaseTemplateCaches() {}, _xdyy_hasUnsafeComments: () => false,
+    _xdyy_shouldUsePreProcessSafePath: () => false, _xdyy_syncBottomUpInlineLinksWithParent() {}, _xdyy_ensureProofApplicationLinksAfterMakeNote() {},
+    _xdyy_syncKnowledgeBaseIncrementalIndex: () => ({ success: true }), _xdyy_createMakeNoteLocateSnapshot: () => ({}),
+    _xdyy_isAuthorNoteLike: () => false, _xdyy_isJournalNoteLike: () => false,
+    _xdyy_resolvePostMakeLocateNote: (_, n) => n, _xdyy_refreshNotesAfterMakeCardDBRefresh() { assert.fail('obsolete local refresh'); },
+    _xdyy_ensureProofLinkedNotesInReview: async () => ({ status: 'skipped' }),
+  })
+  const undoStart = toolbarSource.indexOf('function _xdyy_runUndoGroupingWithoutGlobalDBRefresh(')
+  const undoEnd = toolbarSource.indexOf('\nfunction _xdyy_refreshNoteLocally', undoStart)
+  assert(undoStart >= 0 && undoEnd > undoStart)
+  vm.runInContext(toolbarSource.slice(undoStart, undoEnd) + '\n' + toolbarSource.slice(helperStart, helperEnd) + '\n' + toolbarSource.slice(actionStart, actionEnd), c)
+  await c.toolbarMakeNote({ focusNotes: [shell] })
+  assert.equal(events.filter(x => x === 'fields').length, 1)
+  assert.equal(events.filter(x => x === 'links').length, 1)
+  assert.equal(events.at(-1), 'success')
+  assert.deepEqual(events.filter(event => event === 'hostRefresh' || event === 'focus'), ['hostRefresh', 'focus'])
+  assert.equal(JSON.stringify([shell.comments, shell.childNotes, backing]), before, 'Toolbar keeps the original locator, proof and child identities')
+}
+
+function assertPartiallyWrittenBacklinkRefreshesTargetStudy() {
+  const c = createUndoContext(), T = loadKnowledgeBaseTemplate(c);
+  c.MNNote = { new: note => note };
+  const source = { noteId: 'SOURCE', notebookId: 'NOTEBOOK-1' };
+  let appended = 0;
+  const target = { noteId: 'TARGET', notebookId: 'NOTEBOOK-CROSS', comments: [], appendNoteLink() {
+    appended++; this.comments.push({ type: 'linkComment', text: 'marginnote4app://note/SOURCE' });
+  } };
+  T.getHtmlFieldObjectByName = () => ({});
+  T.hasNoteLinkInField = () => false;
+  T.moveCommentsArrToField = () => { throw new Error('link placement failed'); };
+  assert.throws(() => T.runUndoGroupingWithoutGlobalDBRefresh(() => {
+    T.refreshNote(source);
+    T.addApplicationFieldLinkIfFieldExists(target, source);
+  }, { finalRefreshAfterDBChanged: true }), /link placement failed/);
+  assert.equal(appended, 1);
+  assert.deepEqual(c.__refreshCalls, ['NOTEBOOK-1', 'NOTEBOOK-CROSS']);
+}
+
+function assertClassificationCleanupRefreshesChangedStudyOnly() {
+  const c = createUndoContext(), T = loadKnowledgeBaseTemplate(c);
+  const source = { noteId: 'SOURCE', notebookId: 'NOTEBOOK-1' };
+  const changed = { noteId: 'CHANGED', notebookId: 'NOTEBOOK-CHANGED' };
+  const untouched = { noteId: 'UNTOUCHED', notebookId: 'NOTEBOOK-UNTOUCHED' };
+  T.getFirstClassificationParentNote = () => null;
+  T.getNoteType = () => '命题';
+  T.collectClassificationNotesFromField = () => [changed, untouched];
+  T.syncChildRelatedClassificationNativeLinksForNote = () => ({ checked: 0, updated: 0 });
+  T.syncClassificationRelatedInlineLinksForNote = () => ({ checked: 0, updated: 0 });
+  T.cleanupClassificationLinkFields = note => note === changed ? 1 : 0;
+  const result = T.runUndoGroupingWithoutGlobalDBRefresh(() => T.cleanupMakeCardClassificationLinkFields(source),
+    { finalRefreshAfterDBChanged: true });
+  assert.equal(result.removed, 1);
+  assert.deepEqual(c.__refreshCalls, ['NOTEBOOK-CHANGED']);
+}
+
 async function run() {
+  assertClassificationCleanupRefreshesChangedStudyOnly();
+  assertPartiallyWrittenBacklinkRefreshesTargetStudy();
+  await assertLoggedNullPageShellThroughToolbar();
   const knowledgeBaseContext = createUndoContext();
   const KnowledgeBaseTemplate = loadKnowledgeBaseTemplate(knowledgeBaseContext);
   assertUndoRefreshContract(
@@ -399,7 +457,6 @@ async function run() {
     'mnknowledgebase',
   );
   await assertAddTemplateSearchFallback(KnowledgeBaseTemplate, knowledgeBaseContext);
-  assertAddTemplateRefreshCompletesBeforeFocus(KnowledgeBaseTemplate, knowledgeBaseContext);
   await assertAddTemplateFocusDoesNotSelect(KnowledgeBaseTemplate, knowledgeBaseContext);
 
   const toolbarContext = createUndoContext();
@@ -436,11 +493,14 @@ async function run() {
     /const shouldCleanupSourceParentLinks = this\.getNoteType\(note\) === "归类"[\s\S]*?this\.linkParentNote\(note, shouldCleanupSourceParentLinks\)/,
     'upward AddTemplate must replace the exclusive belonging parent of classification cards',
   );
-  assert.match(
-    knowledgeBaseSource,
-    /useRefreshAllForFocus && note === focusNote/,
-    'AddTemplate refreshAll must be limited to the final focus target',
-  );
+  assert.doesNotMatch(addTemplateSource, /refreshTemplateCreationNotes|refreshCreatedTemplateNotesForFocus|refreshNoteLocally/,
+    'AddTemplate must rely on the write group refresh without scheduling any late redraw');
+  const chainStart = knowledgeBaseSource.indexOf('static createTemplateChain(');
+  const chainEnd = knowledgeBaseSource.indexOf('static focusCreatedTemplateNote(', chainStart);
+  assert(chainStart > 0 && chainEnd > chainStart);
+  const chain = knowledgeBaseSource.slice(chainStart, chainEnd);
+  assert.equal((chain.match(/finalRefreshAfterDBChanged: true/g) || []).length, 1);
+  assert.doesNotMatch(chain, /refreshTemplateCreationNotes|refreshCreatedTemplateNotesForFocus|refreshNoteLocally/);
   const focusCreatedTemplateNoteStart = knowledgeBaseSource.indexOf('static focusCreatedTemplateNote(');
   const focusCreatedTemplateNoteEnd = knowledgeBaseSource.indexOf(
     '\n\n  /**',
@@ -525,16 +585,16 @@ async function run() {
     moveAndMakeStart,
   );
   const moveAndMakeSource = knowledgeBaseWebControllerSource.slice(moveAndMakeStart, moveAndMakeEnd);
-  assert.strictEqual(
-    (moveAndMakeSource.match(/processedNote = KnowledgeBaseTemplate\.makeNote\(/g) || []).length,
-    4,
-    'all WebView move-and-make actions must retain the final returned note',
-  );
-  assert.strictEqual(
-    (moveAndMakeSource.match(/focusInMindMapSafely\(processedNote, 0\.5\)/g) || []).length,
-    2,
-    'both locating WebView actions must focus the final returned note',
-  );
+  for (const action of ['moveFocusNoteToTargetNoteAsChildAndMakeNote', 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndLocate',
+    'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReview', 'moveFocusNoteToTargetNoteAsChildAndMakeNoteAndAddToReviewAndLocate']) {
+    assert(moveAndMakeSource.includes(`case '${action}':`), `${action} must enter the checked move pipeline`);
+  }
+  assert.match(moveAndMakeSource, /runCheckedSearchMove\([\s\S]*?processedNote = KnowledgeBaseTemplate\.makeNote\(processedNote, false, false, false,/,
+    'WebView move-and-make must retain the final note and defer selection-independent review');
+  assert.match(moveAndMakeSource, /reviewSearchMovedNote\(processedNote\)/,
+    'review must target the final processed note explicitly');
+  assert.match(moveAndMakeSource, /if \(locateAfterMove\) focusInMindMapSafely\(processedNote, 0\.5\)/,
+    'both locating actions must use the final checked note');
   assert.doesNotMatch(
     moveAndMakeSource,
     /focusInMindMapSafely\(focusNote, 0\.5\)/,

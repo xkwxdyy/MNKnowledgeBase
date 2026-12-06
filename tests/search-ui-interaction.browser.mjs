@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = path.join(root, '.tmp/search-ui-verification');
+const output = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/search-ui-verification');
 await fs.mkdir(output, { recursive: true });
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
   // Serve only the page and runtime assets; never expose .tmp or repository metadata.
-  if (!/^\/(search\.html|KnowledgeBaseOrganization\.js|styles\/(?:search|organization)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
+  if (!/^\/(search\.html|KnowledgeBase(?:Organization|SynonymPhrase)\.js|styles\/(?:search|organization|workbench-tokens)\.css|scripts\/search\/[\w-]+\.js)$/.test(pathname)) {
     response.writeHead(404).end();
     return;
   }
@@ -31,7 +31,7 @@ let browser;
 const errors = [];
 const checks = [];
 try {
-  browser = await chromium.launch({
+  browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],
     executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined,
     headless: true,
   });
@@ -43,6 +43,35 @@ try {
     window.MNKBBridge = { postMessage: () => true };
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  const originalGroups = await page.evaluate(() => state.config.synonymGroups || []);
+  await page.evaluate(() => {
+    sendURLToNative = () => true;
+    state.config.synonymGroups = [{words: ['strong operator convergence', '强算子收敛']}];
+    window.setCardsForDataset('knowledge', [
+      {id: 'bare', title: '强算子收敛', type: '定义'},
+      {id: 'both', title: '强算子收敛与紧致性', type: '定义'},
+    ]);
+  });
+  await page.locator('#searchInput').fill('strong operator convergence 紧致性');
+  await page.waitForFunction(() => state.userInput.endsWith('紧致性') && !state.isFilteringResults
+    && state.filteredCards.length === 1 && state.filteredCards[0].id === 'both').catch(async error => {
+      throw new Error(error.message + ' ' + JSON.stringify(await page.evaluate(() => ({
+        query: state.userInput, groups: buildQueryPayload().tokenGroupsLower,
+        results: state.filteredCards.map(card => card.id), cards: state.cards.map(card => card.id),
+      }))) + ' ' + errors.join(', '));
+    });
+  const aliases = await page.evaluate(() => {
+    state.config.synonymGroups = [{words: ['Hilbert Space', '希尔伯特空间'], caseSensitive: true}];
+    const groups = raw => buildSearchTokenGroups(raw.split(' '), [], raw);
+    return [groups('hilbert Space T'), groups('Hilbert Space T'), groups('subHilbert Space T')];
+  });
+  assert(!aliases[0].flat().includes('希尔伯特空间'));
+  assert(aliases[1][0].includes('希尔伯特空间'));
+  assert.deepEqual(aliases[1][2], ['T']);
+  assert(!aliases[2].flat().includes('希尔伯特空间'));
+  await page.locator('#searchInput').fill('');
+  await page.evaluate(groups => { state.config.synonymGroups = groups; }, originalGroups);
+  checks.push('an alias covers only its own words, retaining unrelated required terms, case and word boundaries');
   await page.evaluate(() => {
     sendURLToNative = () => true;
     window.setCardsForDataset('knowledge', [
@@ -113,6 +142,37 @@ try {
   assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])), [['bidirectionalLinkFromeFocusNoteToTargetNote', 'ui-2']]);
   assert.equal(await biLink.evaluate((button) => button.classList.contains('confirm-pending')), false, 'dblclick must not arm a third action');
   checks.push('keyboard action dispatch keeps stable IDs; repeat/blur/Escape guards; double click confirms exactly once');
+
+  const completeLinkRequest = () => page.evaluate(() => {
+    const request = window.uiNativeRequests.at(-1);
+    window.completeSidebarAction({ section: request.params.sidebarSection, requestId: request.params.sidebarRequestId,
+      action: request.action, success: true });
+    window.uiNativeRequests = [];
+  });
+  await completeLinkRequest();
+  assert.match(await biLink.getAttribute('title'), /HTML 卡片 → 脑图选中卡片/);
+  await biLink.click({ delay: 620 });
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['linkSearchCardToCurrentMNSelection', 'ui-2']]);
+  assert.equal(await biLink.evaluate(button => button.classList.contains('confirm-pending')), false);
+  await completeLinkRequest();
+  await biLink.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await page.waitForTimeout(620);
+  await biLink.dispatchEvent('touchend', { touches: [], changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await biLink.dispatchEvent('click');
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['linkSearchCardToCurrentMNSelection', 'ui-2']]);
+  await completeLinkRequest();
+  await biLink.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+  await biLink.dispatchEvent('touchmove', { touches: [{ identifier: 1, clientX: 45, clientY: 10 }] });
+  await page.waitForTimeout(620);
+  await biLink.dispatchEvent('touchend');
+  assert.equal(await page.evaluate(() => window.uiNativeRequests.length), 0);
+  await biLink.dblclick();
+  assert.deepEqual(await page.evaluate(() => window.uiNativeRequests.map(({ action, params }) => [action, params.id])),
+    [['bidirectionalLinkFromeFocusNoteToTargetNote', 'ui-2']]);
+  await completeLinkRequest();
+  checks.push('link mouse/touch holds send HTML → MN selection once; release clicks are suppressed; scrolling cancels; double click remains bidirectional');
 
   await page.evaluate(() => { window.uiNativeRequests = []; });
   await card.locator('[data-action="focus-mindmap"]').click({ delay: 620 });
@@ -192,11 +252,41 @@ try {
   assert.equal(await page.locator(':focus').getAttribute('id'), 'searchInput', 'returning to search must not have its focus stolen');
   await page.locator('#sidebarPanelBtn').click();
   await page.setViewportSize({ width: 1280, height: 812 });
-  await page.waitForFunction(() => !document.querySelector('#sidebar').classList.contains('show'));
-  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarPanelBtn', 'viewport expansion must not strand focus on a hidden close control');
+  await page.waitForFunction(() => document.querySelector('#sidebar').classList.contains('show'));
+  const desktopModalRect = await page.locator('#sidebar').boundingBox();
+  assert.ok(desktopModalRect.x > 40 && desktopModalRect.x + desktopModalRect.width < 1240, 'wide viewport must present a centered floating glass window');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarCloseBtn', 'viewport expansion must retain focus on the visible close control');
   assert.equal(await page.locator('#sidebar').getAttribute('aria-hidden'), 'false');
-  checks.push('drawer close/Escape restores the opener; sticky close remains reachable; search and viewport changes retain usable focus');
+  await page.screenshot({ path: path.join(output, 'search-floating-workbench-1280.png') });
+  await page.locator('#sidebarCloseBtn').click();
+  assert.equal(await page.locator('#sidebar').getAttribute('aria-hidden'), 'true');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'sidebarPanelBtn');
+  checks.push('floating glass workbench close/Escape restores the opener; sticky close remains reachable; search and viewport changes retain usable focus');
 
+  const recovered = await page.evaluate(() => {
+    const original = JSON.stringify({
+      normal: [null, {query: '损坏范围', localSearchRoot: {rootId: 'r', scopeRootIds: 'bad'}},
+        {query: '局部', localSearchRoot: {rootId: 'r', scopeRootIds: ['child']}},
+        {query: '全局一'}, {query: '全局二'}, {query: '超出上限'}],
+      ai: [false, {query: '旧 AI 搜索', timestamp: 'invalid'}],
+    });
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, original);
+    loadSearchHistory();
+    const readOnly = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY) === original;
+    renderSearchHistoryDropdown();
+    const text = dom.searchHistoryDropdown.textContent;
+    const before = state.searchHistory.normal.slice();
+    saveSearchHistory('normal', '新搜索', 2);
+    loadSearchHistory();
+    return {before, after: state.searchHistory.normal.map(x => x.query), readOnly, text};
+  });
+  assert.equal(recovered.readOnly, true);
+  assert.deepEqual(recovered.before.map(x => x.query), ['局部', '全局一', '全局二']);
+  assert.deepEqual(recovered.before[0].localSearchRoot, {rootId: 'r', rootTitle: '未命名卡片', scopeRootIds: ['child']});
+  assert.deepEqual(recovered.after, ['新搜索', '局部', '全局一']);
+  assert.match(recovered.text, /旧 AI 搜索/);
+  assert.doesNotMatch(recovered.text, /NaN/);
+  checks.push('mixed legacy and damaged history renders, retains scoped roots and saves new queries');
   await page.evaluate(() => {
     state.searchHistory = { normal: [], ai: [] };
     saveSearchHistory('normal', '连续映射', 1);
@@ -432,6 +522,162 @@ try {
   assert.ok(chipRect.height >= 44, 'touch filter removal needs a 44px target');
   await touchPage.close();
   checks.push('320px touch: 44px shortcuts, usable search field, filter panel fits');
+  const safetyPage = await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});
+  safetyPage.on('pageerror',error=>errors.push(error.message));
+  await safetyPage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  await safetyPage.evaluate(()=>{
+    sendURLToNative=()=>true;
+    setCardsForDataset('knowledge',[{id:'SAFE-A',title:'目标知识点',type:'命题'}]);
+    window.safetyRequests=[];postBridge=(action,params)=>{window.safetyRequests.push({action,params});return true;};
+  });
+  await safetyPage.waitForFunction(()=>document.querySelector('.card[data-id="SAFE-A"]')&&!state.isRenderingResults);
+  await safetyPage.locator('.card[data-id="SAFE-A"] .card-title').click();
+  await safetyPage.evaluate(()=>{document.querySelector('#organizationCustom').open=true;setSidebarOperation('merge',{save:false});});
+  const mergeButton=safetyPage.locator('#mergeDuplicateKnowledgeNoteToTargetNoteBtn');
+  await mergeButton.focus();
+  await safetyPage.keyboard.down('Enter');await safetyPage.keyboard.down('Enter');await safetyPage.keyboard.up('Enter');
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),0,'holding Enter cannot confirm a destructive action');
+  await mergeButton.press('Enter');
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),1);
+  await safetyPage.evaluate(()=>{
+    const request=window.safetyRequests[0];
+    completeSidebarAction({action:request.action,section:request.params.sidebarSection,requestId:request.params.sidebarRequestId,
+      success:false,uncertain:true,message:'模拟原生结果未知'});
+    handleMoveSidebarAction('SAFE-A');handleAddTemplateCardAction('SAFE-A');
+  });
+  assert.equal(await safetyPage.evaluate(()=>window.safetyRequests.length),1,'unknown merge results block move and template retries');
+  await safetyPage.close();
+  checks.push('sidebar Enter repeat cannot confirm; unknown native results block other mutation sections');
+  const scopePage = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  scopePage.on('pageerror', error => errors.push(error.message));
+  await scopePage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  await scopePage.evaluate(() => {
+    window.scopeRequests = [];
+    sendURLToNative = (action, params) => { window.scopeRequests.push({ action, params }); return true; };
+    setCardsForDataset('knowledge', [{ id: 'ROOT', title: 'Root', type: '归类' },
+      ...Array.from({ length: 20 }, (_, i) => ({ id: 'CHILD' + i, title: 'Child ' + i, type: '命题', parentId: 'ROOT' }))]);
+  });
+  await scopePage.waitForFunction(() => !state.isRenderingResults && !!getCardById('ROOT'));
+  await scopePage.evaluate(() => { state.selectedCardId = 'ROOT'; updateSelectionInfo(); openSidebar(); });
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 8);
+  assert.match(await scopePage.locator('.inspector-section--children').textContent(), /\(20\)/);
+  await scopePage.locator('[data-inspector-action="more-children"]').click();
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 16);
+  await scopePage.locator('[data-inspector-action="more-children"]').click();
+  assert.equal(await scopePage.locator('.inspector-child-chip[data-inspector-select-id]').count(), 20);
+  assert.equal(await scopePage.locator('[data-inspector-action="more-children"]').count(), 0);
+  await scopePage.locator('.inspector-child-chip[data-inspector-select-id="CHILD0"]').click();
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), 'CHILD0');
+  assert.equal(await scopePage.locator('#workbenchCardTitle').textContent(), 'Child 0');
+  assert.equal(await scopePage.locator('#workbenchBackBtn').isVisible(), true);
+  await scopePage.locator('#workbenchBackBtn').click();
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), 'ROOT');
+  assert.equal(await scopePage.locator('#workbenchBackBtn').isHidden(), true);
+  const firstStepId = await scopePage.evaluate(() => state.selectedCardId);
+  await scopePage.keyboard.press('ArrowLeft');
+  const secondStepId = await scopePage.evaluate(() => state.selectedCardId);
+  assert.notEqual(secondStepId, firstStepId, 'ArrowLeft in open workbench must step to the previous result card');
+  await scopePage.keyboard.press('ArrowRight');
+  assert.equal(await scopePage.evaluate(() => state.selectedCardId), firstStepId, 'ArrowRight must return to the next result card');
+  checks.push('inspector shows full child count, drill-down back stack, and ArrowLeft/ArrowRight result stepping');
+  await scopePage.evaluate(() => {
+    activateLocalSearch('ROOT', 'Root');
+    window.oldScopeRequest = state.localSearchRequestId;
+    handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId,
+      descendantIds: Array.from({ length: 20 }, (_, i) => 'CHILD' + i) });
+    applyCardsPatch({ upserts: [{ ...getCardById('CHILD0'), parentId: 'OUTSIDE' },
+      { id: 'NEW', title: 'Moved in', type: '命题', parentId: 'ROOT' }] });
+  });
+  assert.equal(await scopePage.evaluate(() => state.localSearchLoading), true);
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0, 'stale scope must not remain active while reloading');
+  assert.equal(await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: window.oldScopeRequest, descendantIds: ['CHILD0'] })), false);
+  await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId,
+    descendantIds: ['NEW', ...Array.from({ length: 19 }, (_, i) => 'CHILD' + (i + 1))] }));
+  await scopePage.waitForFunction(() => !state.isFilteringResults && !state.isRenderingResults && state.filteredCards.some(c => c.id === 'NEW'));
+  assert.equal(await scopePage.evaluate(() => state.filteredCards.some(c => c.id === 'CHILD0')), false);
+  await scopePage.evaluate(() => setCardsForDataset('knowledge', [
+    { id: 'ROOT', title: 'Root', type: '归类' }, { id: 'FULL', title: 'Full refresh child', type: '命题', parentId: 'ROOT' },
+  ]));
+  assert.equal(await scopePage.evaluate(() => state.localSearchLoading), true, 'full data replacement also reloads local membership');
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0);
+  await scopePage.evaluate(() => handleSetDescendantCardIds({ rootId: 'ROOT', requestId: state.localSearchRequestId, descendantIds: ['FULL'] }));
+  await scopePage.waitForFunction(() => !state.isFilteringResults && !state.isRenderingResults && state.filteredCards.some(c => c.id === 'FULL'));
+  await scopePage.evaluate(() => applyCardsPatch({ removedIds: ['ROOT'] }));
+  assert.equal(await scopePage.evaluate(() => state.localSearchRootId), 'ROOT', 'a failed local scope must not silently become a global search');
+  assert.equal(await scopePage.evaluate(() => state.localSearchDescendantIds.size), 0);
+  assert.match(await scopePage.locator('#localSearchBanner [role="alert"]').textContent(), /局部搜索根已移出索引/);
+  await scopePage.waitForFunction(() => !state.isFilteringResults && state.filteredCards.length === 0);
+  checks.push('structural patches reload local scope, ignore old responses, include moved-in cards and preserve failed local scope');
+  const optimisticFeedback = await scopePage.evaluate(() => {
+    const feedback = [];
+    showMinorSuccessToast = text => feedback.push(text);
+    handleCopyLinkCardAction('FULL'); handleCopyUrlCardAction('FULL'); handlePinCardAction('FULL');
+    return feedback;
+  });
+  assert.deepEqual(optimisticFeedback, [], 'dispatching copy/Pin requests cannot claim successful completion');
+  checks.push('copy and Pin requests no longer show optimistic success overlays');
+  await scopePage.close();
+
+  const idPage = await browser.newPage();
+  idPage.on('pageerror', error => errors.push(error.message));
+  await idPage.goto(`http://127.0.0.1:${server.address().port}/search.html`);
+  const indexedId = 'A1000000-0000-4000-8000-000000000001';
+  const nativeId = 'A2000000-0000-4000-8000-000000000002';
+  const missingId = 'A1000000-0000-4000-8000-000000000003';
+  await idPage.evaluate(({ indexedId, missingId }) => {
+    window.cardIdRequests = [];
+    postBridge = (action, params) => { window.cardIdRequests.push({ action, params }); return true; };
+    state.hasRealData = true;
+    state.searchSources = ['main'];
+    setCardsForDataset('knowledge', [
+      { id: indexedId, title: '索引目标', type: '命题', indexSource: 'history-card' },
+      { id: 'text-hit', title: '标题关键词', type: '定义', searchText: `${indexedId} ${missingId}` },
+      { id: 'body-hit', title: '另一张卡片', type: '定义', searchText: '正文关键词' },
+    ]);
+    selectTypeFilter('definitions');
+  }, { indexedId, missingId });
+  const idInput = idPage.locator('#searchInput');
+  const waitForSearchIds = (ids) => idPage.waitForFunction((expected) => (
+    !state.isFilteringResults && !state.isRenderingResults
+    && JSON.stringify(Array.from(document.querySelectorAll('.card'), element => element.dataset.id)) === JSON.stringify(expected)
+  ), ids);
+  const findLookupRequest = (id) => idPage.waitForFunction((noteId) => (
+    window.cardIdRequests.find(request => request.action === 'lookupSearchCardById' && request.params.noteId === noteId)?.params.requestId
+  ), id).then(handle => handle.jsonValue());
+  await idPage.waitForFunction(() => state.filteredCards.length === 2 && !state.isFilteringResults && !state.isRenderingResults);
+  await idInput.fill(`  ${indexedId.toLowerCase()}  `);
+  await waitForSearchIds([indexedId]);
+  assert.equal(await idPage.evaluate(() => window.cardIdRequests.some(request => request.action === 'lookupSearchCardById')), false);
+  assert.deepEqual(await idPage.evaluate(() => [state.searchSources, state.currentTypeKey]), [['main'], 'definitions']);
+
+  await idInput.fill(nativeId);
+  const nativeRequestId = await findLookupRequest(nativeId);
+  await idPage.evaluate(({ requestId, id }) => MNKB.completeSearchCardLookup({ requestId, card: { id, title: '数据库目标' } }), { requestId: nativeRequestId, id: nativeId });
+  await waitForSearchIds([nativeId]);
+  const nativeCard = idPage.locator(`.card[data-id="${nativeId}"]`);
+  await nativeCard.locator('.card-title').click();
+  await nativeCard.locator('[data-action="focus-mindmap"]').click();
+  assert.deepEqual(await idPage.evaluate(() => window.cardIdRequests.filter(request => request.action === 'focusCardInMindMap').map(request => request.params.id)), [nativeId]);
+  assert.equal(await idPage.evaluate(id => state.cardLookup.has(id), nativeId), false);
+
+  await idInput.fill(missingId);
+  const missingRequestId = await findLookupRequest(missingId);
+  await idPage.evaluate(requestId => MNKB.completeSearchCardLookup({ requestId, card: null }), missingRequestId);
+  await waitForSearchIds(['text-hit']);
+  await idInput.fill(nativeId.slice(0, -1));
+  await idPage.waitForFunction(query => state.userInput === query, nativeId.slice(0, -1));
+  await waitForSearchIds([]);
+
+  await idInput.fill(nativeId.toLowerCase());
+  const staleRequestId = await findLookupRequest(nativeId.toLowerCase());
+  await idInput.fill('标题关键词');
+  assert.equal(await idPage.evaluate(({ requestId, id }) => MNKB.completeSearchCardLookup({ requestId, card: { id } }), { requestId: staleRequestId, id: nativeId }), false);
+  await waitForSearchIds(['text-hit']);
+  await idInput.fill('正文关键词');
+  await waitForSearchIds(['body-hit']);
+  checks.push('full IDs match only their card across filters, look up unindexed cards and open the exact ID; partial IDs and late replies never select a card; title and body search still work');
+  await idPage.close();
+
   assert.deepEqual(errors, [], 'page must not raise uncaught JavaScript errors');
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors }, null, 2));
   console.log(`search UI browser regression ok (${checks.length} groups); screenshots: ${output}`);

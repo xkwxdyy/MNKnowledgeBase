@@ -169,7 +169,6 @@ function setRefreshReloading(loading, options = {}) {
   }
   if (!dom.refreshBtn) return;
   dom.refreshBtn.disabled = state.isRefreshReloading;
-  dom.refreshBtn.textContent = '🔄';
   dom.refreshBtn.setAttribute('aria-busy', state.isRefreshReloading ? 'true' : 'false');
   dom.refreshBtn.setAttribute('aria-label', state.isRefreshReloading ? '正在刷新搜索列表' : '刷新搜索列表');
   dom.refreshBtn.title = state.isRefreshReloading ? '正在刷新搜索列表' : '刷新搜索列表';
@@ -290,6 +289,9 @@ function init() {
   setupResponsive();
   setupScrollBehavior();
   syncSidebarWorkflowState();
+  if (dom.searchCount && !state.isFilteringResults && !state.isRenderingResults && typeof updateSearchCount === 'function') {
+    updateSearchCount(Array.isArray(state.displayedCards) ? state.displayedCards.length : 0);
+  }
 
   if (typeof window.mnkbStartupPerfMark === 'function') {
     window.mnkbStartupPerfMark('init(done)');

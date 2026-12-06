@@ -6,34 +6,29 @@ const path = require('node:path')
 const vm = require('node:vm')
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
 const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
-function method(start, end) {
-  const a = source.indexOf(start), b = source.indexOf(end, a + start.length)
-  assert(a >= 0 && b > a)
-  return source.slice(a, b)
-}
-const actualMake = method('  static makeCard(note,', '\n  /**')
-const actualUndo = method('  static runUndoGroupingWithoutGlobalDBRefresh(', '\n  static async runUndoGroupingWithoutGlobalDBRefreshAsync(')
 function fixture() {
-  const calls = [], notes = new Map(), stored = new Map(), window = {}, instance = { window }
+  const calls = [], notes = new Map(), stored = new Map(), reviewed = new Set(), window = {}, instance = { window }
   let converted, made, deferred, applying = false, makeError, active = true
   const util = {
-    currentWindow: window, currentNotebookId: 'study',
+    delay: async () => {}, isNoteInReview: id => reviewed.has(id), currentWindow: window, currentNotebookId: 'study',
     refreshAfterDBChanged: id => calls.push(['db', id]),
     undoGroupingNotRefresh: block => { calls.push(['undo.start']); try { return block() } finally { calls.push(['undo.end']) } },
   }
   const context = vm.createContext({ console, module: { exports: {} }, Set, Map, Date, MNUtil: util, KnowledgeBaseConfig: { config: {} },
-    Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: util.currentNotebookId } }) }),
+    Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: util.currentNotebookId }, isNoteInReview: id => reviewed.has(id) }) }),
       immersiveTemplateForAddon: () => ({ allowed: active, config: { scene: 'research' } }) },
     NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: key => stored.get(key), setObjectForKey: (value, key) => stored.set(key, value) }) },
-    MNNote: { new: id => notes.get(id) },
+    MNNote: { new: id => id && typeof id === 'object' ? id : notes.get(id) },
+    Database: { sharedInstance: () => ({getNoteById: id => notes.get(id) || notes.get(String(id).toLowerCase())}) },
+    NSNotificationCenter: { defaultCenter: () => ({postNotificationNameObjectUserInfo: (_,c,info) => {reviewed.add(info.note.noteId);calls.push(['review',info.note.noteId])}}) },
     IntermediateKnowledgeIndexer: { upsertIncrementalIndexEntry: () => ({ success: true }) },
-    KnowledgeBaseUtils: { addErrorLog: error => { throw error } },
+    KnowledgeBaseUtils: { log() {}, addErrorLog: error => { throw error } },
   })
-  vm.runInContext('this.KnowledgeBaseTemplate = class {' + actualMake + '\n' + actualUndo + '}', context)
+  vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate', context)
   const T = context.KnowledgeBaseTemplate
   Object.assign(T, {
     types: { 归类: { colorIndex: 0 } }, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',
-    getNoteType: () => '命题', assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
+    getNoteType: n => n.type || '命题', extractNoteLinkUrlsFromField: n => n.proof || [], extractNoteIdFromLinkUrl: url => url.split('/').at(-1), assertMakeCardTemplateAvailable: () => calls.push(['preflight']),
     getQuickReadingMakeCardPolicy: () => ({ mode: 'rough' }),
     makeQuickReadingRoughCard: () => { throw Error('saved rough policy must not replace explicit full make') },
     _beginMakeCardPerf() {}, _finishMakeCardPerf() {}, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {},
@@ -59,36 +54,52 @@ function fixture() {
     convertTo: note => { converted = note }, makeTo: note => { made = note },
     fail: () => { makeError = Error('fixture make failure') },
     defer() { context.KnowledgeBaseDefinitionConcept = { getRuntime: () => ({ retarget() {}, deferMakeCard: (_, make) => { if (applying) return false; deferred = make; return true } }) } },
-    complete: note => { applying = true; return deferred(note) },
+    complete: note => {
+      applying = true
+      return T.runUndoGroupingWithoutGlobalDBRefresh(() => deferred(note), { feature: 'definitionConcept' })
+    },
     switchNotebook: () => { util.currentNotebookId = 'other' },
     leaveScene: () => { active = false },
   }
 }
 const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].includes(row[0]))
 ;(async () => {
+  // Match the exported device log: shell page is null; the native backing excerpt has page 152.
+  {
+    const h = fixture(), parent = h.add('parent'), backing = h.add('backing'), shell = h.add('shell', parent)
+    Object.assign(backing, { docMd5: 'SOURCE-PDF', startPage: 152, groupNoteId: shell.noteId })
+    Object.assign(shell, { docMd5: 'SOURCE-PDF', startPage: null, comments: [{ type: 'LinkNote', noteid: backing.noteId }] })
+    assert.equal(h.T.inspectBrokenExcerptShell(shell).status, 'source-backed')
+    const result = await h.command(shell)
+    assert.equal(result.noteId, shell.noteId); assert.equal(result.cardPending, false)
+    assert.equal(h.calls.filter(c => c[0] === 'fields').length, 1)
+    assert.equal(h.calls.filter(c => c[0] === 'links').length, 1)
+    assert.ok(h.calls.some(c => c[0] === 'focus' && c[1] === shell.noteId))
+    assert.equal(shell.comments[0].noteid, backing.noteId); assert.equal(backing.startPage, 152)
+  }
   {
     const h = fixture(), parent = h.add('parent'), sourceNote = h.add('excerpt', parent), converted = h.add('converted', parent)
     h.convertTo(converted)
     const result = await h.command(sourceNote)
-    assert.equal(result.noteId, 'converted'); assert.equal(result.addedToReview, false); assert.equal(result.cardPending, false)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', 'converted'], ['local', 'parent'], ['focus', 'converted', 0.3]])
+    assert.equal(result.noteId, 'converted'); assert.equal(result.addedToReview, true); assert.equal(result.cardPending, false)
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', 'converted', 0.3]])
     assert(h.calls.findIndex(row => row[0] === 'undo.end') < h.calls.findIndex(row => row[0] === 'db'))
-    assert(h.calls.findIndex(row => row[0] === 'final.index') < h.calls.findIndex(row => row[0] === 'all'))
+    assert(h.calls.findIndex(row => row[0] === 'final.index') < h.calls.findIndex(row => row[0] === 'db'))
     assert.equal(h.T.getQuickReadingMakeCardPolicy().mode, 'rough')
   }
   {
     const h = fixture(), sourceNote = h.add('classification-source'), parent = h.add('parent'), replacement = h.add('classification-result', parent)
-    sourceNote.colorIndex = 0; h.makeTo(replacement)
+    sourceNote.colorIndex = 0; sourceNote.type = replacement.type = '归类'; h.makeTo(replacement)
     const result = await h.command(sourceNote)
     assert.equal(result.noteId, replacement.noteId)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', replacement.noteId], ['local', 'parent'], ['focus', replacement.noteId, 0.3]])
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', replacement.noteId, 0.3]])
   }
   {
     const h = fixture(), note = h.add('root')
     await h.command(note)
-    assert.deepEqual(presentation(h), [['db', 'study'], ['all', 'root'], ['focus', 'root', 0.3]])
+    assert.deepEqual(presentation(h), [['db', 'study'], ['focus', 'root', 0.3]])
     h.calls.length = 0; await h.command(note)
-    assert.equal(presentation(h).length, 3, 'repeated manual make still refreshes exactly once')
+    assert.equal(presentation(h).filter(row => row[0] === 'db').length, 1, 'repeated manual make still refreshes exactly once')
   }
   {
     const h = fixture(), parent = h.add('parent'), note = h.add('pending', parent)
@@ -110,5 +121,5 @@ const presentation = h => h.calls.filter(row => ['db', 'all', 'local', 'focus'].
     h.fail(); await assert.rejects(h.command(note), /fixture make failure/)
     assert.equal(h.calls.some(row => row[0] === 'focus'), false)
   }
-  console.log('Research menu refresh: converted and replacement result, Toolbar DB/all/parent/focus order, final index, deferred presentation ownership, lifecycle guard, no review and error path passed')
+  console.log('Research menu refresh: converted and replacement result, host refresh and focus order, final index, deferred presentation ownership, lifecycle guard, no review and error path passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

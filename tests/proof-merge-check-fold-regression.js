@@ -107,7 +107,7 @@ function harness(options = {}) {
     get MNComments() {
       return this.comments.map((raw, index) => ({
         type: raw.type === 'TextNote' ? (raw.markdown ? 'markdownComment' : 'textComment')
-          : raw.type === 'PaintNote' ? 'drawingComment' : raw.q_htext || raw.q_hpic ? 'mergedTextComment' : 'linkComment',
+          : raw.type === 'HtmlNote' ? 'HtmlComment' : raw.type === 'PaintNote' ? 'drawingComment' : raw.q_htext || raw.q_hpic ? 'mergedTextComment' : 'linkComment',
         text: raw.text || raw.q_htext || '', markdown: raw.markdown === true, index,
         get note() { return Note.new(raw.noteid); },
         rawComment: raw,
@@ -162,7 +162,9 @@ function harness(options = {}) {
     merge(sourceNote) {
       wrapperCalls.push({ name: 'merge', receiver: this });
       const additions = [];
-      if (sourceNote.excerptText.trim() || sourceNote.excerptPic || options.alwaysMergedShell) {
+      if (sourceNote.documentContainer && !sourceNote.excerptText.trim() && !sourceNote.excerptPic) {
+        additions.push({type:'LinkNote',noteid:sourceNote.noteId,markdown:false,textFirst:false});
+      } else if (sourceNote.excerptText.trim() || sourceNote.excerptPic || options.alwaysMergedShell) {
         additions.push(comment(`excerpt:${sourceNote.noteId}`, '', {
           type: 'LinkNote', noteid: sourceNote.noteId, q_htext: sourceNote.excerptText,
           q_hpic: sourceNote.excerptPic,
@@ -175,7 +177,7 @@ function harness(options = {}) {
       }));
       if (this.mergeFault === 'wrong-excerpt') additions[0].noteid = 'UNEXPECTED-SOURCE';
       if (this.mergeFault === 'reorder') additions.reverse();
-      this.comments.push(...additions); this.revision++;
+      this.comments.splice(this.mergeInsertAt ?? this.comments.length, 0, ...additions); this.revision++;
       sourceNote.groupNoteId = this.noteId;
       return this;
     }
@@ -215,9 +217,13 @@ function harness(options = {}) {
       undoGrouping: block => block(), showHUD() {}, log() {}, error() {}, warn() {},
     },
   });
+  if (options.proofRecord) {
+    context.KnowledgeBasePlanDigest = require('../KnowledgeBasePlanDigest.js');
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'KnowledgeBaseProofMergeRecord.js'), 'utf8'), context);
+  }
   context.global = context;
   context.globalThis = context;
-  const identityStart = source.indexOf('  static isIntermediateKnowledge(note) {');
+  const identityStart = source.indexOf('  static isIntermediateKnowledge(note,');
   const identityEnd = source.indexOf('  static excludeWorkflowClassificationFromIndex(', identityStart);
   assert.ok(identityStart > 0 && identityEnd > identityStart);
   vm.runInContext('class WorkflowIdentity {\n' + source.slice(identityStart, identityEnd) + '\n}\nthis.WorkflowIdentity=WorkflowIdentity;', context);
@@ -230,7 +236,8 @@ function harness(options = {}) {
   vm.runInContext(`${source.slice(start, end)}\nthis.HtmlMarkdownUtils = HtmlMarkdownUtils;`, context, { filename: 'proof-merge-production.js' });
   assert.equal(typeof context.HtmlMarkdownUtils.runProofMergeWithCheckFolding, 'function');
   return {
-    Note, api: context.HtmlMarkdownUtils, nativeCalls, wrapperCalls, fresh,
+    Note, template: context.KnowledgeBaseTemplate, api: context.HtmlMarkdownUtils, record: context.KnowledgeBaseProofMergeRecord, nativeCalls, wrapperCalls, fresh,
+    pendingCompletionIds: context.KnowledgeBaseTemplate.pendingIntermediateCompletionIds,
     captureMethods(notes) {
       return notes.flatMap(note => methodNames.map(name => ({ note, name, value: note[name], descriptor: Object.getOwnPropertyDescriptor(note, name) })));
     },
@@ -244,6 +251,10 @@ function harness(options = {}) {
   };
 }
 
+module.exports = { harness, comment, drawing, link, check };
+if (require.main === module) runChecks();
+
+function runChecks() {
 let passed = 0;
 function test(name, run) {
   run(); passed++; console.log(`ok ${passed} - ${name}`);
@@ -613,6 +624,37 @@ test('deep protected nodes exclude their ancestors and complete subtrees without
   assert.deepEqual(Array.from(h.api.getProofMergeCandidates(root, [ancestor, category, unfinished, intermediate])), []);
 });
 
+test('proof steps remain mergeable when the selected proposition is inside an outer required-knowledge group', () => {
+  for (const templated of [false, true]) {
+    const h = harness();
+    const outer = new h.Note('OUTER', [], { title: '所需命题' });
+    const root = outer.addChild(new h.Note('ROOT', [], { knowledge: true, templated }));
+    const step = root.addChild(new h.Note('STEP', [comment('before', 'proof'), check('checked'), drawing('after')]));
+    step.addChild(new h.Note('LEAF', [comment('leaf', 'detail')]));
+    const formal = root.addChild(new h.Note('FORMAL', [], { knowledge: true, templated: true }));
+    formal.addChild(new h.Note('FORMAL-PROOF'));
+    const required = root.addChild(new h.Note('INNER-REQUIRED', [], { title: '所需命题' }));
+    required.addChild(new h.Note('INNER-KNOWLEDGE'));
+    const pending = root.addChild(new h.Note('PENDING'));
+    h.pendingCompletionIds.add(pending.noteId);
+    assert.deepEqual(Array.from(h.api.getProofMergeCandidates(root), note => note.noteId), ['STEP', 'LEAF']);
+    assert.equal(h.api.hasDescendantWithTitle(root), true);
+    h.api.runProofMergeWithCheckFolding(root, null, () => h.api.upwardMergeWithStyledComments(root, 'level1'));
+    assert.deepEqual(root.childNotes.map(note => note.noteId), ['FORMAL', 'INNER-REQUIRED', 'PENDING']);
+    assert.deepEqual(foldedTags(root), ['before', 'checked']);
+    assert.equal(root.comments.find(value => value.testTag === 'after').collapsed, false);
+    assert.equal(root.parentNote, outer);
+    assert.equal(formal.childNotes.length, 1);
+    assert.equal(required.childNotes.length, 1);
+  }
+});
+
+test('selecting a required-knowledge group still protects its intermediate children', () => {
+  const h = harness(), group = new h.Note('GROUP', [], { title: '所需命题' });
+  group.addChild(new h.Note('INTERMEDIATE')).addChild(new h.Note('PROOF'));
+  assert.deepEqual(Array.from(h.api.getProofMergeCandidates(group)), []);
+});
+
 test('explicit source selection refuses protected ancestors before invoking the merge operation', () => {
   const h = harness(), root = new h.Note('ROOT');
   const ancestor = root.addChild(new h.Note('ANCESTOR', [check('ancestor-check')]));
@@ -662,4 +704,133 @@ test('ordinary siblings inside a retained ancestor merge there and retain their 
   assert.equal(ancestor.comments.at(-1).collapsed, false);
 });
 
+test('consecutive clean untitled single-inference sibling cards concatenate into one space-joined paragraph on upward merge', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  const stepGoal = root.addChild(new h.Note('STEP-INJ', [], { title: '证明 $f$ 是单射' }));
+  stepGoal.addChild(new h.Note('INF-1', [comment('inf-1', '任取 $u,v\\in X$ 满足 $f(u)=f(v)$。', { markdown: true })], { title: '' }));
+  stepGoal.addChild(new h.Note('INF-2', [link('parent-link-2', 'STEP-INJ'), comment('inf-2', '两边作用左逆 $\\varphi$，[由左逆恒等式](marginnote4app://note/REF-1) 得 $\\varphi(f(u))=\\varphi(f(v))$。', { markdown: true })], { title: '' }));
+  stepGoal.addChild(new h.Note('INF-3', [comment('inf-3', '化简即得 $u=v$，故 $f$ 是单射。', { markdown: true })], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root), 'level1');
+  });
+
+  const mdComments = root.comments.filter(c => c.type === 'TextNote');
+  assert.equal(mdComments.length, 2, 'Should produce exactly 1 heading comment + 1 concatenated paragraph comment');
+  assert.match(mdComments[0].text, /<span id="level1"/);
+  assert.equal(
+    mdComments[1].text,
+    '任取 $u,v\\in X$ 满足 $f(u)=f(v)$。 两边作用左逆 $\\varphi$，[由左逆恒等式](marginnote4app://note/REF-1) 得 $\\varphi(f(u))=\\varphi(f(v))$。 化简即得 $u=v$，故 $f$ 是单射。'
+  );
+  assert.deepEqual(foldedTags(root), []);
+});
+
+test('untitled sibling cards with Check marker or >2 comments break concatenation and preserve Check folding', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  root.addChild(new h.Note('U1', [comment('u1', '第一条干净推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U2', [comment('u2', '第二条干净推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U3-CHECKED', [
+    comment('u3-orig', '待自己核验的积分等号。', { markdown: true }),
+    check('u3-check'),
+    drawing('u3-handwriting'),
+  ], { title: '' }));
+  root.addChild(new h.Note('U4', [comment('u4', '核验后的第四条推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U5', [comment('u5', '收尾第五条推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U6-MULTI', [
+    link('u6-parent', 'ROOT'),
+    comment('u6-a', '已有第一段。', { markdown: true }),
+    comment('u6-b', '用户手动补充的第二段（总评论数=3>2）。', { markdown: true }),
+  ], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root));
+  });
+
+  const nonShells = root.comments.filter(c => c.type !== 'LinkNote');
+  assert.equal(nonShells.length, 7);
+  assert.equal(nonShells[0].text, '第一条干净推断。 第二条干净推断。');
+  assert.equal(nonShells[0].collapsed, false);
+  assert.equal(nonShells[1].testTag, 'u3-orig');
+  assert.equal(nonShells[1].collapsed, true);
+  assert.equal(nonShells[2].testTag, 'u3-check');
+  assert.equal(nonShells[2].collapsed, true);
+  assert.equal(nonShells[3].testTag, 'u3-handwriting');
+  assert.equal(nonShells[3].collapsed, false);
+  assert.equal(nonShells[4].text, '核验后的第四条推断。 收尾第五条推断。');
+  assert.equal(nonShells[4].collapsed, false);
+  assert.equal(nonShells[5].testTag, 'u6-a');
+  assert.equal(nonShells[6].testTag, 'u6-b');
+});
+
+test('untitled leaf card with multiline breathable Markdown exits single-line concatenation and stays intact on upward merge', () => {
+  const h = harness({ alwaysMergedShell: true, freshWrappers: true });
+  const root = new h.Note('ROOT');
+  const multiMd = '要证等式成立，先作差：\n\n$$\na - b = c.\n$$\n\n两边同乘逆元即得。';
+  root.addChild(new h.Note('U1', [comment('u1', '第一条单行推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U2-MULTI', [comment('u2-multi', multiMd, { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U3', [comment('u3', '第三条单行推断。', { markdown: true })], { title: '' }));
+  root.addChild(new h.Note('U4', [comment('u4', '第四条单行推断。', { markdown: true })], { title: '' }));
+
+  h.api.runProofMergeWithCheckFolding(root, null, () => {
+    h.api.upwardMergeWithStyledComments(h.fresh(root));
+  });
+
+  const nonShells = root.comments.filter(c => c.type !== 'LinkNote');
+  assert.equal(nonShells.length, 3);
+  assert.equal(nonShells[0].text, '第一条单行推断。');
+  assert.equal(nonShells[1].text, multiMd);
+  assert.equal(nonShells[1].collapsed, false);
+  assert.equal(nonShells[2].text, '第三条单行推断。 第四条单行推断。');
+  assert.deepEqual(foldedTags(root), []);
+});
+
+test('progressive level styles extend past level5 for deep asymmetric proof trees without flattening', () => {
+  const h = harness({ freshWrappers: true });
+  assert.equal(h.api.isLevelType('level6'), true);
+  assert.equal(h.api.isLevelType('level8'), true);
+  assert.equal(h.api.isLevelType('level0'), false);
+  assert.equal(h.api.getSpanNextLevelType('level5'), 'level6');
+  assert.equal(h.api.getSpanNextLevelType('level6'), 'level7');
+  assert.equal(h.api.getSpanLastLevelType('level7'), 'level6');
+  assert.equal(h.api.getSpanLastLevelType('level6'), 'level5');
+
+  const span6 = h.api.createHtmlMarkdownText('六级目标', 'level6');
+  const span7 = h.api.createHtmlMarkdownText('七级目标', 'level7');
+  assert.match(span6, /<span id="level6" style="[^"]*margin:2px 0 2px 75px;/);
+  assert.match(span7, /<span id="level7" style="[^"]*margin:2px 0 2px 90px;/);
+  assert.equal(h.api.getSpanTextContent(span6), '六级目标');
+
+  const root = new h.Note('ROOT');
+  const methodNode = root.addChild(new h.Note('M1', [], { title: '终衍接触链证法' }));
+  // Asymmetric: shallow direct leaf at depth 2 + deep chain down to depth 7 (level6)
+  methodNode.addChild(new h.Note('SHALLOW', [comment('sh', '一步直出结论。', { markdown: true })], { title: '浅层单步结论' }));
+  let cursor = methodNode;
+  for (let d = 1; d <= 6; d += 1) {
+    const isLeaf = d === 6;
+    cursor = cursor.addChild(new h.Note(`DEEP_${d}`, isLeaf ? [comment('dp', '深层推导正文。', { markdown: true })] : [], { title: `第${d}级子目标` }));
+  }
+
+  h.api.upwardMergeWithStyledComments(h.fresh(root), 'method');
+  const texts = root.comments.map(c => c.text);
+  assert.ok(texts.some(t => /<span id="method"/.test(t) && t.includes('终衍接触链证法')));
+  assert.ok(texts.some(t => /<span id="level1"/.test(t) && t.includes('浅层单步结论')));
+  assert.ok(texts.some(t => /<span id="level5"/.test(t) && t.includes('第5级子目标')));
+  assert.ok(texts.some(t => /<span id="level6"/.test(t) && /margin:2px 0 2px 75px;/.test(t) && t.includes('第6级子目标')));
+
+  // Shifting highest level down from level1 to level2 must advance level6 -> level7 (not clamp to level5)
+  const shiftComments = [
+    { text: h.api.createHtmlMarkdownText('一', 'level1') },
+    { text: h.api.createHtmlMarkdownText('六', 'level6') },
+  ];
+  const shifted = h.api.adjustHtmlMDLevelsByHighest({ MNComments: shiftComments }, 'level2');
+  assert.equal(shifted, 2);
+  assert.match(shiftComments[0].text, /<span id="level2"/);
+  assert.match(shiftComments[1].text, /<span id="level7" style="[^"]*margin:2px 0 2px 90px;/);
+  const refreshed = h.api.refreshHtmlMDCommentStyle({ text: '<span id="level6" style="color:red;">· 六级旧样式</span>' });
+  assert.equal(refreshed, true);
+});
+
 console.log(`proof merge Check folding regression: ${passed} scenarios passed`);
+}

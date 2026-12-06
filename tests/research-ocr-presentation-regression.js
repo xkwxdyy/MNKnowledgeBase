@@ -11,7 +11,7 @@ function fixture() {
     delay: async () => {}, xdyyRefreshAfterDBChangedNow: id => calls.push(['view', id]), log: entry => logs.push(entry) }
   const context = vm.createContext({ MNUtil: util, Date, String })
   vm.runInContext('this.Template = class {' + block + '}', context)
-  context.Template.refreshNoteLocally = note => calls.push(['data', note.noteId])
+  context.Template.refreshNoteLocally = () => assert.fail('obsolete local refresh')
   const note = { noteId: 'converted', notebookId: 'study', focusedInMindmap: false, focusInMindMap: async () => { throw Error('selection-only wrapper must not be used') } }
   util.app = { studyController: actualWindow => { assert.equal(actualWindow, window); return { focusNoteInMindMapById: id => { calls.push(['focus', id]); note.focusedInMindmap = true } } } }
   return { calls, logs, util, note, template: context.Template }
@@ -19,7 +19,7 @@ function fixture() {
 ;(async () => {
   {
     const h = fixture(); assert.equal(await h.template.presentOCRResult(h.note), true)
-    assert.deepEqual(h.calls, [['data', 'converted'], ['view', 'study'], ['focus', 'converted']])
+    assert.deepEqual(h.calls, [['view', 'study'], ['focus', 'converted']])
     assert.deepEqual(h.logs.map(x => x.message), ['view.refreshed', 'focus.requested', 'card.focused', 'presentation.finished'])
     assert(!JSON.stringify(h.logs).includes('converted'), 'presentation logs contain no private note ids')
   }
@@ -31,13 +31,22 @@ function fixture() {
   }
   {
     const h = fixture(); h.util.delay = async () => { h.util.currentWindow = {} }
-    assert.equal(await h.template.presentOCRResult(h.note), false); assert.equal(h.calls.length, 2)
+    assert.equal(await h.template.presentOCRResult(h.note), false); assert.deepEqual(h.calls, [['view', 'study']])
   }
   {
     const h = fixture(); assert.equal(await h.template.presentOCRResult(h.note, { valid: () => false }), false)
     assert.equal(h.calls.length, 0)
     assert.equal(await h.template.presentOCRResult(h.note, { focus: false }), true)
     assert.equal(h.calls.filter(x => x[0] === 'focus').length, 0)
+  }
+  {
+    const h = fixture()
+    h.util.xdyyRefreshAfterDBChangedNow = () => false
+    h.util.refreshAfterDBChanged = id => h.calls.push(['queued', id])
+    h.util.app.refreshAfterDBChanged = () => assert.fail('lifecycle rejection must not call the raw bridge')
+    assert.equal(await h.template.presentOCRResult(h.note), false)
+    assert.deepEqual(h.calls, [['queued', 'study']])
+    assert.equal(h.logs.at(-1).detail.reason, 'refresh-deferred')
   }
   {
     const h = fixture(); delete h.util.xdyyRefreshAfterDBChangedNow
@@ -55,21 +64,24 @@ function fixture() {
     assert.equal(h.logs.some(x => x.message === 'card.focused'), false)
     assert.equal(h.logs.at(-1).detail.reason, 'focus-not-confirmed')
   }
-  {
-    let inUndo = false, presented = '', window = {}, saved = []
+  for (const researchScene of [true, false]) {
+    let inUndo = false, presented = null, window = {}, saved = []
     const timers = [], notes = new Map(), original = { noteId: 'source', noteTitle: 'original', comments: [] }
     const converted = { ...original, noteId: 'converted' }; notes.set('converted', converted)
-    const manager = Definition.create({ capture: () => ({ text: 'Definition: A Hausdorff space separates distinct points.' }), researchActive: () => true,
+    const manager = Definition.create({ capture: () => ({ text: 'Definition: A Hausdorff space separates distinct points.' }), researchActive: () => researchScene,
       context: () => 'study', window: () => window, getNote: id => notes.get(id), delay: ms => new Promise(resolve => timers.push({ ms, resolve })),
       request: async () => '{"titles":[{"zh":"豪斯多夫空间","en":"Hausdorff space"}]}', save: value => saved.push(value),
       apply: async fn => { inUndo = true; fn(); inUndo = false }, setTitle: (n, title) => { n.title = n.noteTitle = title },
-      present: async n => { assert.equal(inUndo, false, 'presentation must run after the undo group'); presented = n.noteId } })
+      present: async (n, study, window, focus) => {
+        assert.equal(inUndo, false, 'presentation must run after the undo group')
+        presented = { id: n.noteId, focus }
+      } })
     const job = manager.begin(original); manager.retarget(original, converted); manager.finish(job)
     timers.find(x => x.ms === 0).resolve(); for (let i = 0; i < 80; i++) await Promise.resolve()
-    assert.equal(presented, 'converted'); assert.equal(saved.at(-1).status, 'applied')
+    assert.deepEqual(presented, { id: 'converted', focus: researchScene }); assert.equal(saved.at(-1).status, 'applied')
   }
   const core = fs.readFileSync(path.join(__dirname, '../KnowledgeBaseResearchCore.js'), 'utf8')
   assert(core.includes('deferPresentation: true'), 'research OCR must not focus the source before conversion')
   assert(core.includes('await deps.refresh(processed, { focus: !definitionJob'), 'refresh/focus must use the final card; pending definitions focus only after completion')
-  console.log('Research OCR presentation: data/view/focus order, converted target, definition completion outside undo, context/window guards and metadata logs passed')
+  console.log('Research OCR presentation: host refresh/focus order, converted target, definition completion outside undo, context/window guards and metadata logs passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

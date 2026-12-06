@@ -41,6 +41,9 @@ vm.runInContext(
     extractPrototypeMethod('getSearchDataMutationRevision'),
     extractPrototypeMethod('recordPersistedSearchIndexPatch'),
     extractPrototypeMethod('enqueueSearchDataOperation'),
+    extractPrototypeMethod('_refreshSearchCardIndex'),
+    extractPrototypeMethod('_loadSearchDataToWebView'),
+    extractPrototypeMethod('pruneUnavailableSearchCards'),
     'this.MNKnowledgeBaseClass = MNKnowledgeBaseClass;',
   ].join('\n'),
   context,
@@ -104,9 +107,52 @@ async function assertQueueSerializesOperations() {
   assert.deepStrictEqual(events, ['first:start', 'first:end', 'second']);
 }
 
-assertQueueSerializesOperations()
+async function assertDeletedCardRefresh() {
+  const hud = [], calls = [];
+  context.MNUtil = {showHUD: message => hud.push(message)};
+  context.MNNote = {new(id, showError) { assert.equal(showError, false);return null; }};
+  instance.resolveSearchIndexSource = (_id, source) => source;
+  instance.getSearchIndexSourceSpec = source => ({source,indexPrefix:'process'});
+  instance.removeSearchCardIndex = async (id, options) => {calls.push({id,options});return {success:true,removedIds:[id],source:'patch'};};
+  const removed = await instance._refreshSearchCardIndex('deleted', {indexSource:'process',refreshRequestId:'request'});
+  assert.equal(removed.success,true);assert.equal(removed.error,'');assert.deepEqual(Array.from(removed.removedIds),['deleted']);assert.deepEqual(hud,[]);
+  assert.equal(calls[0].options.indexSource,'process');assert.equal(calls[0].options.refreshRequestId,'request');
+  instance.removeSearchCardIndex = async () => ({success:false,error:'write failed'});
+  const failed = await instance._refreshSearchCardIndex('deleted');
+  assert.equal(failed.success,false);assert.equal(failed.error,'write failed');assert.equal(failed.removedIds.length,0);assert.deepEqual(hud,['write failed']);
+  const controller=fs.readFileSync(path.join(__dirname,'../knowledgebaseWebController.js'),'utf8');
+  assert.match(controller,/targetNoteId && actionLower !== "refreshsearchcardindex"/);
+  const allowed=controller.slice(controller.indexOf('const allowActionsWithoutNote = new Set(['),controller.indexOf('if (!targetNote && !allowActionsWithoutNote'));
+  assert.match(allowed,/"refreshSearchCardIndex"/);assert.match(allowed,/"refreshsearchcardindex"/);
+}
+async function assertFullRefreshBypassesCaches() {
+  const fresh = new context.MNKnowledgeBaseClass();
+  const events = [];
+  const removed = [];
+  context.resolveAvailableNote = id => id === 'live' ? {noteId:id} : null;
+  context.KnowledgeBaseIndexer = {removeFromIncrementalIndex: id => {removed.push(id);return {success:true};}};
+  const pruned = fresh.pruneUnavailableSearchCards([{id:'deleted'},{id:'live'}], {validateAvailability:true});
+  assert.deepEqual(Array.from(pruned.cards, card => card.id), ['live']);
+  assert.deepEqual(Array.from(pruned.removedIds), ['deleted']);assert.deepEqual(removed,['deleted']);
+  context.KnowledgeBaseUtils.emitRuntimeLog = () => {};
+  context.KnowledgeBaseUtils.addErrorLog = () => {};
+  fresh.buildWebViewSearchDataCacheKey = () => 'same';
+  fresh._webViewSearchDataCache = {key:'same',fullIndexData:{cards:[{id:'deleted'}]}};
+  fresh.readPersistentWebViewSearchDataCache = () => {events.push('persistent');return {cards:[{id:'deleted'}]};};
+  fresh.pushSearchIndexToWebView = async () => {events.push('push');return true;};
+  fresh.isWebViewPushResultSuccess = value => value === true;
+  fresh.loadMainKnowledgeBaseCards = () => {events.push('load');throw Error('index read failed');};
+  const normal = await fresh._loadSearchDataToWebView({showSuccessHUD:false});
+  assert.equal(normal.source,'cache');assert.deepEqual(events,['push']);events.length=0;
+  const refresh = await fresh._loadSearchDataToWebView({pruneUnavailableCards:true,showErrorHUD:false});
+  assert.equal(refresh.success,false);assert.equal(refresh.error,'index read failed');assert.deepEqual(events,['load']);
+}
+Promise.all([assertQueueSerializesOperations(), assertDeletedCardRefresh()])
+  .then(async () => {
+    assert.equal(logs.length, 0);
+    await assertFullRefreshBypassesCaches();
+  })
   .then(() => {
-    assert.ok(logs.length === 0, 'the happy-path queue must not log failures');
     console.log('search single-card refresh persistence regression ok');
   })
   .catch((error) => {

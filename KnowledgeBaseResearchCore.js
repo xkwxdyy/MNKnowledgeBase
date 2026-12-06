@@ -4,8 +4,9 @@ var KnowledgeBaseResearchCore = (function () {
   var ADDON_ID = 'marginnote.extension.mnresearchscene'
   var COMMAND = 'MNKBResearchCommand', RESULT = 'MNKBResearchResult'
   var STORE_KEY = 'MNKB_ResearchCore_v1'
-  var REVISION = '1.87.8', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
-  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
+  var CORE_REVISION = '1.87.11.r2.20261107'
+  var REVISION = '1.87.11', DIAGNOSTICS_KEY = 'MNKB_ResearchDiagnostics_v1'
+  var commands = ['ping', 'getState', 'registerProject', 'startProject', 'stopProject', 'deleteProject', 'searchProject', 'setReceiver', 'stopReceiver', 'setInbox', 'makeCard', 'addTemplate', 'createRequiredKnowledge']
   function text(value) { return value == null ? '' : String(value).trim() }
   function value(object, key) {
     if (!object) return undefined
@@ -22,13 +23,13 @@ var KnowledgeBaseResearchCore = (function () {
   }
   function errorCode(error) {
     var code = text(value(error, 'code') || value(error, 'message'))
-    return /^(?:invalid-(?:id|request|json|template-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
+    return /^(?:invalid-(?:id|request|json|template-mode|ocr-mode)|note-unavailable|different-notebook|receiver-must-be-classification|receiver-must-be-classification-or-proposition|receiver-type-missing|inbox-unavailable|research-scene-inactive|notebook-unavailable|project-unavailable|project-not-active|project-search-scope-missing|project-search-root-unavailable|project-search-root-invalid|project-search-changed|project-search-open-failed|template-cancelled|context-changed|unknown-command|self-target|project-title-missing|project-title-too-long|project-changed|excerpt-conversion-failed|classification-create-failed|KB_TEMPLATE_MISSING)$/.test(code) ? code : 'exception'
   }
   // A bounded metadata-only record also works before MNUtil and the window observers exist.
   function trace(stage, details) {
     try {
       details = details || {}
-      var entry = { at: new Date().toISOString(), side: 'core', version: REVISION, build: REVISION, coreRevision: REVISION, stage: token(stage, 'trace.invalid-stage') }
+      var entry = { at: new Date().toISOString(), side: 'core', version: REVISION, build: REVISION, coreRevision: CORE_REVISION, stage: token(stage, 'trace.invalid-stage') }
       if (details.requestId !== undefined) entry.requestId = token(details.requestId, 'invalid')
       if (details.command !== undefined) entry.command = commands.indexOf(details.command) >= 0 ? details.command : 'unknown-command'
       for (var key of ['reason', 'errorCode', 'errorName', 'notification', 'inputType', 'userInfoType', 'clientVersion', 'initStage']) {
@@ -38,14 +39,6 @@ var KnowledgeBaseResearchCore = (function () {
         if (typeof details[flag] === 'boolean') entry[flag] = details[flag]
       }
       if (typeof details.durationMs === 'number' && Number.isFinite(details.durationMs)) entry.durationMs = Math.max(0, Math.round(details.durationMs))
-      try {
-        if (typeof NSUserDefaults !== 'undefined') {
-          var defaults = NSUserDefaults.standardUserDefaults(), saved = defaults.objectForKey(DIAGNOSTICS_KEY), entries = []
-          try { entries = Array.isArray(saved) ? saved : JSON.parse(String(saved || '[]')) } catch (_) {}
-          if (!Array.isArray(entries)) entries = []
-          defaults.setObjectForKey(JSON.stringify(entries.slice(-79).concat([entry])), DIAGNOSTICS_KEY)
-        }
-      } catch (_) {}
       var line = '[MNKB ResearchCore] ' + JSON.stringify(entry)
       try {
         if (typeof MNUtil !== 'undefined' && typeof MNUtil.log === 'function') { MNUtil.log({ source: 'MN KnowledgeBase:researchCore', level: /failed|error|rejected/.test(entry.stage) ? 'ERROR' : 'INFO', message: entry.stage, detail: entry }); return entry }
@@ -57,7 +50,7 @@ var KnowledgeBaseResearchCore = (function () {
   // Pipeline timings go directly through MNUtils to MNLog, without synchronous diagnostic-file writes.
   function pipeline(stage, details) {
     try {
-      var entry = { coreRevision: REVISION, stage: token(stage, 'trace.invalid-stage') }
+      var entry = { coreRevision: CORE_REVISION, stage: token(stage, 'trace.invalid-stage') }
       for (var key of ['traceId', 'route', 'phase', 'reason']) if (details && details[key] !== undefined) entry[key] = token(details[key], 'invalid')
       for (var key of ['durationMs', 'queueWaitMs']) if (details && Number.isFinite(details[key])) entry[key] = Math.max(0, Math.round(details[key]))
       for (var key of ['ok', 'pending', 'indexed', 'skipped', 'hasTitle']) if (details && typeof details[key] === 'boolean') entry[key] = details[key]
@@ -81,10 +74,13 @@ var KnowledgeBaseResearchCore = (function () {
     }
     if (!source || (typeof source !== 'object' && typeof source !== 'function')) throw new Error('invalid-request')
     var payload = value(source, 'payload'), normalizedPayload = {}
-    for (var key of ['anchorNoteId', 'title', 'projectId', 'noteId', 'mode', 'titleInput']) {
+    for (var key of ['anchorNoteId', 'title', 'expectedTitle', 'projectId', 'noteId', 'mode', 'titleInput', 'receiverChoiceId', 'expectedSearchRootId']) {
       var item = value(payload, key)
       if (item !== undefined && item !== null) normalizedPayload[key] = typeof item === 'string' ? item : String(item)
     }
+    // Preserve the two-phase receiver confirmation across JSON and native dictionaries.
+    var ocrMode = value(payload, 'ocrMode')
+    if (ocrMode !== undefined && ocrMode !== null) normalizedPayload.ocrMode = protocolVersion(ocrMode)
     var receive = value(payload, 'receive')
     if (receive !== undefined && receive !== null) normalizedPayload.receive = typeof receive === 'object' && value(receive, 'boolValue') !== undefined ? bool(receive) : receive
     return { version: protocolVersion(value(source, 'version')), requestId: text(value(source, 'requestId')), command: text(value(source, 'command')), notebookId: text(value(source, 'notebookId')), clientVersion: text(value(source, 'clientVersion')), payload: normalizedPayload }
@@ -118,18 +114,18 @@ var KnowledgeBaseResearchCore = (function () {
     function persist() { deps.save(clone(stored)) }
     function session(instance) {
       var found = sessions.find(function (item) { return item.window === instance.window })
-      if (!found) { found = { window: instance.window, notebookId: '', activeId: '', lifecycle: 0, projectRevision: 0, queue: Promise.resolve(), seen: new Set(), closed: false }; sessions.push(found) }
+      if (!found) { found = { window: instance.window, notebookId: '', activeId: '', lifecycle: 0, projectRevision: 0, queue: Promise.resolve(), seen: new Set(), retryTypes: new Map(), closed: false }; sessions.push(found) }
       return found
     }
     function context(instance) {
       var s = session(instance), notebookId = text(deps.notebookId(instance)), mode = collectionMode(instance)
       if (s.mode !== mode) {
-        if (s.mode !== undefined) { receiverActive = false; receiverRevision += 1; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear() }
+        if (s.mode !== undefined) { receiverActive = false; receiverRevision += 1; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear() }
         s.mode = mode
       }
       if (s.notebookId !== notebookId) {
         if (s.notebookId && stored.receiver && stored.receiver.notebookId === s.notebookId) { receiverActive = false; receiverRevision += 1 }
-        s.notebookId = notebookId; s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear()
+        s.notebookId = notebookId; s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear()
       }
       return s
     }
@@ -155,24 +151,70 @@ var KnowledgeBaseResearchCore = (function () {
     function activeProject(s) {
       return notebook(s.notebookId).projects.find(function (project) { return project.id === s.activeId }) || null
     }
-    function receiverPolicy(target) {
+    function receiverPolicy(target, mode) {
       if (deps.isClassification(target)) {
         var type = text(deps.classificationType(target))
         return type && type !== '归类' ? { kind: 'classification', type: type } : null
       }
-      return deps.cardType(target) === '命题' ? { kind: 'proposition', type: '命题' } : null
+      var type = deps.cardType(target)
+      if (type === '命题') return { kind: 'proposition', type: type }
+      if (mode === 'research' && type === '例子') return { kind: 'example', type: type }
+      return mode === 'research' && type === '定义' ? { kind: 'definition', type: type } : null
     }
     function receiverInfo(s) {
       var saved = stored.receiver
       if (!saved || saved.notebookId !== s.notebookId) return null
       var current, policy
-      try { current = note(saved.noteId, s.notebookId); policy = receiverPolicy(current) } catch (_) {}
+      try { current = note(saved.noteId, s.notebookId); policy = receiverPolicy(current, s.mode) } catch (_) {}
       if (s.mode === 'intensive' && policy && policy.kind !== 'classification') policy = null
-      return { noteId: saved.noteId, notebookId: saved.notebookId, title: current ? deps.title(current) : saved.title, type: policy ? policy.type : saved.type, kind: policy ? policy.kind : saved.kind, active: receiverActive && receiverMode === s.mode && !!policy, available: !!policy }
+      return { noteId: saved.noteId, notebookId: saved.notebookId, title: current ? deps.title(current) : saved.title, type: policy ? policy.type : saved.type, kind: policy ? policy.kind : saved.kind, ocrMode: saved.ocrMode, active: receiverActive && receiverMode === s.mode && !!policy && policy.kind === saved.kind && policy.type === saved.type, available: !!policy }
+    }
+    function projectState(project) {
+      if (!project) return null
+      var out = clone(project)
+      // Old manual bindings are preserved in storage but no longer determine search scope.
+      delete out.searchRootId; delete out.searchRoot
+      return out
+    }
+    function searchScope(project, notebookId) {
+      var anchor = note(project.anchorNoteId, notebookId), seen = new Set()
+      function classifications(candidates) {
+        var found = []
+        ;(candidates || []).forEach(function (candidate) {
+          try {
+            var current = note(typeof candidate === 'string' ? candidate : candidate.noteId, notebookId)
+            if (!seen.has(text(current.noteId)) && deps.isClassification(current)) { seen.add(text(current.noteId)); found.push(current) }
+          } catch (_) {}
+        })
+        return found
+      }
+      var linked = classifications(typeof deps.relatedClassifications === 'function' ? deps.relatedClassifications(anchor) : [])
+      if (linked.length) return { anchor: anchor, roots: linked }
+      // Legacy cards without relation links use the nearest classification layer.
+      var layer = [anchor], visited = new Set([text(anchor.noteId)])
+      while (layer.length) {
+        var next = []
+        layer.forEach(function (parent) {
+          Array.from(parent.childNotes || []).forEach(function (child) {
+            if (!child || text(deps.noteNotebookId(child)) !== notebookId) return
+            var id = text(child.noteId)
+            if (id && !visited.has(id)) { visited.add(id); next.push(child) }
+          })
+        })
+        var roots = classifications(next)
+        if (roots.length) return { anchor: anchor, roots: roots }
+        layer = next
+      }
+      throw new Error('project-search-scope-missing')
     }
     function state(instance) {
       var s = context(instance)
-      return { projects: s.notebookId ? clone(notebook(s.notebookId).projects) : [], activeProject: s.notebookId ? clone(activeProject(s)) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      var book = s.notebookId ? notebook(s.notebookId) : { projects: [] }
+      var recent = book.projects.slice().sort(function (a, b) { return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) })
+      var last = book.projects.find(function (p) { return p.id === book.lastProjectId }) || null
+      var result = { projects: recent.map(function (p) { return projectState(p, s.notebookId) }), lastProject: projectState(last, s.notebookId), activeProject: s.notebookId ? projectState(activeProject(s), s.notebookId) : null, receiver: receiverInfo(s), sceneActive: isSceneActive(instance), collectionMode: s.mode, notebookId: s.notebookId }
+      if (s.mode === 'broad' && typeof deps.inboxInfo === 'function') result.inbox = deps.inboxInfo(instance)
+      return result
     }
     function guard(instance, notebookId, lifecycle, explicitCardAction) {
       var s = context(instance)
@@ -183,11 +225,11 @@ var KnowledgeBaseResearchCore = (function () {
         stored.receiver.noteId = text(newNote.noteId); stored.receiver.title = deps.title(newNote); persist()
       }
     }
-    function setReceiver(s, target) {
+    function setReceiver(s, target, ocrMode) {
       if (s.mode === 'intensive' && !deps.isClassification(target)) throw new Error('receiver-must-be-classification')
-      var policy = receiverPolicy(target)
+      var policy = receiverPolicy(target, s.mode)
       if (!policy) throw new Error(deps.isClassification(target) ? 'receiver-type-missing' : 'receiver-must-be-classification-or-proposition')
-      stored.receiver = { noteId: text(target.noteId), notebookId: s.notebookId, title: deps.title(target), type: policy.type, kind: policy.kind }
+      stored.receiver = { noteId: text(target.noteId), notebookId: s.notebookId, title: deps.title(target), type: policy.type, kind: policy.kind, ocrMode: ocrMode }
       receiverActive = true; receiverMode = s.mode; receiverRevision += 1; persist()
       return target
     }
@@ -203,19 +245,69 @@ var KnowledgeBaseResearchCore = (function () {
       var original, processed, result, type, lifecycle = s.lifecycle
       if (command === 'registerProject') {
         original = note(payload.anchorNoteId, s.notebookId)
-        var project = { id: text(original.noteId), projectId: text(original.noteId), anchorNoteId: text(original.noteId), title: text(payload.title || deps.title(original)).slice(0, 500) || '科研课题' }
+        var explicitTitle = payload.title !== undefined, projectTitle = text(explicitTitle ? payload.title : deps.title(original))
+        if (explicitTitle && !projectTitle) throw new Error('project-title-missing')
+        if (explicitTitle && projectTitle.length > 500) throw new Error('project-title-too-long')
+        var project = { id: text(original.noteId), projectId: text(original.noteId), anchorNoteId: text(original.noteId), title: explicitTitle ? projectTitle : projectTitle.slice(0, 500) || '科研课题' }
         var items = notebook(s.notebookId).projects, index = items.findIndex(function (item) { return item.id === project.id })
-        if (index >= 0) items[index] = project; else items.push(project)
+        if (payload.expectedTitle !== undefined) {
+          if (index < 0) throw new Error('project-unavailable')
+          if (items[index].title !== String(payload.expectedTitle)) throw new Error('project-changed')
+        }
+        if (index >= 0) { project = Object.assign({}, items[index], project); items[index] = project }
+        else { project.createdAt = Date.now(); items.push(project) }
         persist(); result = { noteId: project.anchorNoteId, project: clone(project) }
       } else if (command === 'startProject') {
         var id = identifier(payload.projectId), selected = notebook(s.notebookId).projects.find(function (item) { return item.id === id })
         if (!selected) throw new Error('project-unavailable')
         original = note(selected.anchorNoteId, s.notebookId)
+        selected.lastUsedAt = Math.max(Date.now(), notebook(s.notebookId).projects.reduce(function (latest, p) { return Math.max(latest, Number(p.lastUsedAt) || 0) }, 0) + 1)
+        notebook(s.notebookId).lastProjectId = selected.id; persist()
         s.activeId = selected.id; s.projectRevision += 1; result = { noteId: text(original.noteId) }
       } else if (command === 'stopProject') {
         s.activeId = ''; s.projectRevision += 1; result = { noteId: '' }
+      } else if (command === 'deleteProject') {
+        var book = notebook(s.notebookId), removeId = identifier(payload.projectId)
+        var removing = book.projects.find(function (p) { return p.id === removeId })
+        if (!removing) throw new Error('project-unavailable')
+        if (payload.expectedTitle !== undefined && removing.title !== String(payload.expectedTitle)) throw new Error('project-changed')
+        book.projects = book.projects.filter(function (p) { return p.id !== removeId })
+        if (book.lastProjectId === removeId) book.lastProjectId = ''
+        sessions.forEach(function (other) { if (other.notebookId === s.notebookId && other.activeId === removeId) { other.activeId = ''; other.projectRevision += 1 } })
+        persist(); result = { removed: true, projectId: removeId }
+      } else if (command === 'searchProject') {
+        if (s.mode !== 'research') throw new Error('research-scene-inactive')
+        var searchProjectId = identifier(payload.projectId)
+        var searchProject = notebook(s.notebookId).projects.find(function (p) { return p.id === searchProjectId })
+        if (!searchProject) throw new Error('project-unavailable')
+        if (s.activeId !== searchProjectId) throw new Error('project-not-active')
+        var scope = searchScope(searchProject, s.notebookId), searchRevision = s.projectRevision
+        var scopeIds = scope.roots.map(function (root) { return text(root.noteId) }), signature = scopeIds.slice().sort().join('|')
+        var validSearch = function () {
+          if (!guard(instance, requestedNotebook || s.notebookId, lifecycle) || s.activeId !== searchProjectId || s.projectRevision !== searchRevision || notebook(s.notebookId).projects.indexOf(searchProject) < 0) return false
+          try { return searchScope(searchProject, s.notebookId).roots.map(function (root) { return text(root.noteId) }).sort().join('|') === signature } catch (_) { return false }
+        }
+        if (typeof deps.openProjectSearch !== 'function') throw new Error('project-search-open-failed')
+        var opened = await deps.openProjectSearch(instance, scope.anchor, validSearch, scopeIds)
+        if (!validSearch()) throw new Error('context-changed')
+        if (opened !== true) throw new Error('project-search-open-failed')
+        result = { projectId: searchProjectId, searchRootId: text(scope.anchor.noteId), scopeRootIds: scopeIds, searchOpened: true }
       } else if (command === 'setReceiver') {
-        original = setReceiver(s, note(payload.noteId, s.notebookId)); result = { noteId: text(original.noteId) }
+        original = note(payload.noteId, s.notebookId)
+        var policy = receiverPolicy(original, s.mode), ocrMode
+        if (s.mode === 'research' && policy && (policy.kind === 'proposition' || policy.kind === 'example')) {
+          if (!payload.receiverChoiceId) {
+            s.receiverChoice = { id: text(request.requestId), noteId: text(original.noteId), lifecycle: s.lifecycle, revision: receiverRevision }
+            return Object.assign({ requiresOCRMode: true, receiverChoiceId: s.receiverChoice.id, noteId: s.receiverChoice.noteId }, state(instance))
+          }
+          var choice = s.receiverChoice
+          if (!choice || choice.id !== payload.receiverChoiceId || choice.noteId !== text(original.noteId) || choice.lifecycle !== s.lifecycle || choice.revision !== receiverRevision) throw new Error('context-changed')
+          if (payload.ocrMode !== 0 && payload.ocrMode !== 1 && payload.ocrMode !== 2) throw new Error('invalid-ocr-mode')
+          ocrMode = payload.ocrMode
+          s.receiverChoice = null
+        } else if (payload.receiverChoiceId) throw new Error('context-changed')
+        else if (s.mode === 'research' && policy && policy.kind === 'definition') ocrMode = 1
+        original = setReceiver(s, original, ocrMode); result = { noteId: text(original.noteId) }
       } else if (command === 'stopReceiver') {
         receiverActive = false; receiverRevision += 1; result = { noteId: stored.receiver ? stored.receiver.noteId : '' }
       } else if (command === 'setInbox') {
@@ -226,12 +318,14 @@ var KnowledgeBaseResearchCore = (function () {
         original = note(payload.noteId, s.notebookId)
         type = deps.cardType(original)
         if (deps.assertCard) deps.assertCard(original, type)
-        processed = deps.convert(original) || original
+        processed = deps.convert(original)
+        if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
         deps.syncIndex(original, processed); retarget(original, processed)
-        result = deps.makeCard(processed, type, function () { return guard(instance, s.notebookId, lifecycle, explicitCardAction) }, { present: true, addToReview: s.mode === 'intensive' }) || { note: processed }
+        result = deps.makeCard(processed, type, function () { return guard(instance, s.notebookId, lifecycle, explicitCardAction) }, { present: true, addToReview: s.mode === 'intensive' || s.mode === 'research' }) || { note: processed }
+        if (result.reviewTask) { var reviewed = await result.reviewTask; result.addedToReview = reviewed.addedToReview === true }
         processed = result.note || processed
         retarget(original, processed)
-        result = { noteId: text(processed.noteId), cardPending: !!result.pending, addedToReview: result.addedToReview === true, reviewAllowed: s.mode === 'intensive' }
+        result = { noteId: text(processed.noteId), cardPending: !!result.pending, addedToReview: result.addedToReview === true, reviewAllowed: s.mode === 'intensive' || s.mode === 'research' }
       } else if (command === 'createRequiredKnowledge') {
         original = note(payload.noteId, s.notebookId)
         if (!guard(instance, s.notebookId, lifecycle, explicitCardAction)) throw new Error('context-changed')
@@ -240,11 +334,13 @@ var KnowledgeBaseResearchCore = (function () {
         processed = note(processed.noteId, s.notebookId)
         result = { noteId: text(processed.noteId) }
       } else if (command === 'addTemplate') {
-        original = note(payload.noteId, s.notebookId)
-        processed = await deps.addTemplate(original, payload)
+        var templateNotebookId = s.notebookId, templateWindow = s.window
+        var validTemplate = function () { return instance.window === templateWindow && guard(instance, templateNotebookId, lifecycle, explicitCardAction) }
+        original = note(payload.noteId, templateNotebookId)
+        processed = await deps.addTemplate(original, payload, validTemplate)
+        if (!validTemplate()) throw new Error('context-changed')
         if (!processed) return Object.assign({ cancelled: true }, state(instance))
-        if (!guard(instance, s.notebookId, lifecycle, explicitCardAction)) throw new Error('context-changed')
-        processed = note(processed.noteId, s.notebookId)
+        processed = note(processed.noteId, templateNotebookId)
         result = { noteId: text(processed.noteId) }
       } else { throw new Error('unknown-command') }
       return Object.assign(result, state(instance))
@@ -263,21 +359,29 @@ var KnowledgeBaseResearchCore = (function () {
       var receiver = receiverInfo(s)
       if (s.mode === 'intensive' && !(receiver && receiver.active && receiver.kind === 'classification')) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'no-active-receiver' })
       // Type resolution consumes recognized tag comments. Read exactly once at event time.
-      var type = deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
-      var manual = !!(receiver && receiver.active && (receiver.kind === 'proposition' || (type && receiver.type === type)))
+      var skipReceiverOCR = !!(receiver && receiver.active && s.mode === 'research' && receiver.kind !== 'classification' && receiver.ocrMode === 0)
+      var type = skipReceiverOCR ? '' : s.retryTypes.has(sourceId) ? s.retryTypes.get(sourceId) : deps.excerptType(instance, inputNote), project = s.mode === 'research' ? activeProject(s) : null
+      s.retryTypes.delete(sourceId)
+      var manual = !!(receiver && receiver.active && (receiver.kind !== 'classification' || (type && receiver.type === type)))
       if (s.mode === 'intensive' && !manual) return Promise.resolve({ handled: true, noteId: sourceId, skipped: 'receiver-type-mismatch' })
       var fullCard = manual && receiver.kind === 'classification'
       var inbox = !manual && s.mode === 'broad' && deps.defaultAnchor ? deps.defaultAnchor(instance) : null
       if (inbox) inbox = note(inbox.noteId, s.notebookId)
-      var job = { sourceId: sourceId, type: type, notebookId: s.notebookId, lifecycle: s.lifecycle, receiverRevision: receiverRevision, projectRevision: s.projectRevision, targetId: manual ? receiver.noteId : '', anchorId: project ? project.anchorNoteId : inbox ? text(inbox.noteId) : '', mode: s.mode, manual: manual, fullCard: fullCard, receiverKind: manual ? receiver.kind : '' }
+      var job = { sourceId: sourceId, type: type, notebookId: s.notebookId, lifecycle: s.lifecycle, receiverRevision: receiverRevision, projectRevision: s.projectRevision, targetId: manual ? receiver.noteId : '', anchorId: project ? project.anchorNoteId : inbox ? text(inbox.noteId) : '', mode: s.mode, manual: manual, fullCard: fullCard, receiverKind: manual ? receiver.kind : '', ocrMode: manual && s.mode === 'research' && receiver.kind !== 'classification' ? receiver.ocrMode : undefined }
       var queuedAt = Date.now(), traceId = 'excerpt-' + (++excerptSequence), route = manual ? 'receiver' : job.anchorId ? (job.mode === 'broad' ? 'inbox' : 'project') : 'in-place'
       function log(stage, details) { return pipeline(stage, Object.assign({ traceId: traceId, route: route }, details || {})) }
       log('excerpt.queued')
+      function retryOCR() {
+        if (!guard(instance, job.notebookId, job.lifecycle)) return
+        s.seen.delete(sourceId)
+        s.retryTypes.set(sourceId, job.type)
+        if (s.retryTypes.size > 500) s.retryTypes.delete(s.retryTypes.keys().next().value)
+      }
       function valid() {
         if (!guard(instance, job.notebookId, job.lifecycle)) return false
         if (!job.manual) return s.projectRevision === job.projectRevision
         var currentReceiver = receiverInfo(s)
-        return receiverRevision === job.receiverRevision && !!(currentReceiver && currentReceiver.active && currentReceiver.noteId === job.targetId && currentReceiver.kind === job.receiverKind && (!job.fullCard || currentReceiver.type === job.type))
+        return receiverRevision === job.receiverRevision && !!(currentReceiver && currentReceiver.active && currentReceiver.noteId === job.targetId && currentReceiver.kind === job.receiverKind && (job.fullCard || job.mode !== 'research' || currentReceiver.ocrMode === job.ocrMode) && (!job.fullCard || currentReceiver.type === job.type))
       }
       var task = s.queue.then(async function () {
         var startedAt = Date.now(), phase = 'route', phaseStartedAt = startedAt, completed = false
@@ -300,16 +404,26 @@ var KnowledgeBaseResearchCore = (function () {
           }
           log('route.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'ocr'; phaseStartedAt = Date.now()
-          if (!(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
-          if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
+          var skipOCR = job.manual && !job.fullCard && job.mode === 'research' && job.ocrMode === 0
+          if (!skipOCR && !(job.manual && !job.fullCard) && job.type === '定义' && deps.beginDefinition) definitionJob = deps.beginDefinition(original, { researchScene: job.mode === 'research', valid: valid })
+          if (skipOCR) log('ocr.skipped', { skipped: true, reason: 'receiver-no-ocr' })
+          else if (!definitionJob) { log('ocr.started'); var ocrResult = await deps.ocr(instance, original, { researchScene: job.mode === 'research', ocrMode: job.ocrMode, valid: valid }); log('ocr.finished', { ok: !!ocrResult, hasTitle: !!text(deps.title(original)), durationMs: Date.now() - phaseStartedAt }) }
           else log('definition.accepted', { pending: true, durationMs: Date.now() - phaseStartedAt })
           if (!valid()) { log('excerpt.finished', { skipped: true, reason: 'context-changed', durationMs: Date.now() - startedAt }); completed = true; return { handled: true, noteId: text(original.noteId), skipped: 'context-changed' } }
+          // A failed recognition must keep the source excerpt intact for manual retry.
+          if (!skipOCR && !definitionJob && ocrResult === false) {
+            log('excerpt.finished', { ok: false, phase: 'ocr', reason: 'ocr-failed', durationMs: Date.now() - startedAt })
+            retryOCR()
+            completed = true
+            return { handled: true, ok: false, noteId: sourceId, reason: 'ocr-failed', route: route }
+          }
           // No anchor is a supported state: OCR/conversion keeps the original parent.
           phase = 'convert'; phaseStartedAt = Date.now()
-          processed = deps.convert(original) || original
+          processed = deps.convert(original)
+          if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
           log('convert.finished', { durationMs: Date.now() - phaseStartedAt })
           phase = 'index'; phaseStartedAt = Date.now()
-          var indexed = deps.syncIndex(original, processed)
+          var indexed = skipOCR ? { skipped: true } : deps.syncIndex(original, processed)
           log('index.finished', { indexed: !!(indexed && indexed.success && !indexed.skipped), skipped: !!(indexed && indexed.skipped), ok: !!(indexed && (indexed.skipped || indexed.success)), durationMs: Date.now() - phaseStartedAt })
           remember(s, text(processed.noteId))
           phase = 'make-card'; phaseStartedAt = Date.now()
@@ -320,9 +434,10 @@ var KnowledgeBaseResearchCore = (function () {
           phase = 'refresh'; phaseStartedAt = Date.now()
           var presented = await deps.refresh(processed, { focus: !definitionJob, notebookId: job.notebookId, window: instance.window, valid: valid })
           log('refresh.finished', { ok: presented !== false, durationMs: Date.now() - phaseStartedAt })
-          log('excerpt.finished', { ok: true, pending: !!definitionJob || !!(made && made.pending), durationMs: Date.now() - startedAt }); completed = true
+          log('excerpt.finished', { ok: presented !== false, pending: !!definitionJob || !!(made && made.pending), durationMs: Date.now() - startedAt }); completed = true
           return { handled: true, noteId: text(processed.noteId), noteType: job.type, route: route, targetNoteId: target ? text(target.noteId) : '', madeCard: !!made && !made.pending, cardPending: !!(made && made.pending), addedToReview: false }
         } catch (error) {
+          if (phase === 'ocr' && !definitionJob) retryOCR()
           log('excerpt.failed', { ok: false, phase: phase, reason: errorCode(error), durationMs: Date.now() - phaseStartedAt })
           throw error
         } finally {
@@ -337,10 +452,10 @@ var KnowledgeBaseResearchCore = (function () {
     function close(instance, notebookId) {
       var s = session(instance), closedNotebook = text(notebookId || s.notebookId)
       if (stored.receiver && stored.receiver.notebookId === closedNotebook) { receiverActive = false; receiverRevision += 1 }
-      s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.closed = true
+      s.activeId = ''; s.lifecycle += 1; s.projectRevision += 1; s.seen.clear(); s.retryTypes.clear(); s.closed = true
     }
     function disconnect(instance) { close(instance); session(instance).closed = true }
-    return { dispatch: dispatch, state: state, processExcerpt: processExcerpt, isSceneActive: isSceneActive, close: close, disconnect: disconnect, connect: function (instance) { session(instance).closed = false } }
+    return { indexProjectIds: function () { return Object.keys(stored.notebooks).reduce(function (ids, key) { return ids.concat(((stored.notebooks[key] || {}).projects || []).map(function (project) { return text(project.anchorNoteId || project.id) }).filter(Boolean)) }, []) }, dispatch: dispatch, state: state, processExcerpt: processExcerpt, isSceneActive: isSceneActive, close: close, disconnect: disconnect, connect: function (instance) { session(instance).closed = false } }
   }
   var runtime
   function getRuntime() {
@@ -360,8 +475,53 @@ var KnowledgeBaseResearchCore = (function () {
       maker.getQuickReadingMakeCardPolicy = function () { return { mode: 'normal', noteType: type || null, colorIndex: note.colorIndex } }
       return maker
     }
+    async function reviewProofChain(note, valid) {
+      var origin = MNUtil.currentWindow, controller = Application.sharedInstance().studyController(origin)
+      var notebookId = text(controller && controller.notebookController && controller.notebookController.notebookId)
+      function assertCurrent() {
+        if ((valid && !valid()) || MNUtil.currentWindow !== origin || !controller || text(controller.notebookController.notebookId) !== notebookId) throw new Error('复习所在学习集已切换，已停止处理')
+      }
+      async function verify(id) {
+        for (var attempt = 0; attempt < 35; attempt++) {
+          assertCurrent()
+          if (controller.isNoteInReview(id)) return
+          await MNUtil.delay(attempt < 5 ? 0.02 : 1)
+        }
+        throw new Error('加入复习尚未确认，请检查学习集绑定的复习卡组')
+      }
+      var maker = template(), type = maker.getNoteType(note, true)
+      if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type) < 0) return { addedToReview: false }
+      await verify(note.noteId)
+      var queue = [], seen = new Set([text(note.noteId).toUpperCase()])
+      function enqueue(current) {
+        if (['命题', '例子'].indexOf(maker.getNoteType(current, true)) < 0) return
+        maker.extractNoteLinkUrlsFromField(current, '证明', { rawComments: true }).forEach(function (url) {
+          var id = text(maker.extractNoteIdFromLinkUrl(url)).toUpperCase()
+          if (!id || seen.has(id)) return
+          seen.add(id); queue.push(id)
+        })
+      }
+      enqueue(note)
+      for (var index = 0; index < queue.length; index++) {
+        assertCurrent()
+        if (index && index % 8 === 0) { await MNUtil.delay(0.001); assertCurrent() }
+        var nativeNote = Database.sharedInstance().getNoteById(queue[index])
+        if (!nativeNote) throw new Error('证明字段中的链接目标不存在，复习未全部加入')
+        var linked = MNNote.new(nativeNote, false)
+        if (!linked) throw new Error('无法读取证明链接目标，复习未全部加入')
+        // Reviewed targets still expose their own proof chains. Seeded source IDs break cycles.
+        enqueue(linked)
+        if (controller.isNoteInReview(nativeNote.noteId)) continue
+        assertCurrent()
+        NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview', controller, { note: nativeNote })
+        await verify(nativeNote.noteId)
+      }
+      return { addedToReview: true }
+    }
+
     function makeSceneCard(note, type, valid, options) {
-      var maker = cardFacade(note, type)
+      var maker = cardFacade(note, type), reviewTask
+      maker.shouldAutoAddToReview = function () { return !!(options && options.addToReview) }
       // A scene command owns an explicit card; native selection commands can be disabled or target another card.
       maker.addToReview = function (current, reviewEverytime) {
         if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type || maker.getNoteType(current, true)) < 0) return
@@ -374,24 +534,26 @@ var KnowledgeBaseResearchCore = (function () {
       }
       var make = function (current) {
         if (valid && !valid()) throw new Error('context-changed')
-        return maker.makeCard(current, !!(options && options.addToReview), true, { noteType: type || null, silent: true, throwOnFailure: true }) || current
+        var made = maker.makeCard(current, !!(options && options.addToReview), true, { noteType: type || null, silent: true, throwOnFailure: true }) || current
+        if (options && options.addToReview) {
+          reviewTask = Promise.resolve().then(function () { return reviewProofChain(made, valid) })
+          reviewTask.catch(function (error) {
+            try { if (typeof MNUtil.log === 'function') MNUtil.log({ source: 'researchReview', level: 'ERROR', message: 'review.failed', detail: { reason: 'proof-review-failed' } }) } catch (_) {}
+            try { if (typeof MNUtil.showHUD === 'function') MNUtil.showHUD(String(error.message || error)) } catch (_) {}
+          })
+        }
+        return made
       }
       // DefinitionConcept already presents deferred cards after its outer undo group.
       if (typeof KnowledgeBaseDefinitionConcept !== 'undefined' && KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, make)) return { note: note, pending: true }
       if (!options || !options.present) return { note: make(note), pending: false }
-      // Port Toolbar makeNote's final DB refresh, result/parent refresh and focus; keep the shared card maker.
+      // Present the final result after the write group has requested the host redraw.
       var processed
       maker.runUndoGroupingWithoutGlobalDBRefresh(function () { processed = make(note) }, { feature: 'mnknowledgebase.research.makeCard', finalRefreshAfterDBChanged: true })
-      if (!valid || valid()) {
-        maker.refreshNoteLocally(processed, true)
-        var parent
-        try { parent = processed.parentNote } catch (_) {}
-        if (parent && text(parent.noteId) !== text(processed.noteId)) maker.refreshNoteLocally(parent, false)
-        processed.focusInMindMap(0.3)
-      }
+      if (!valid || valid()) processed.focusInMindMap(0.3)
       var addedToReview = false
       try { addedToReview = !!(options && options.addToReview && MNUtil.isNoteInReview(processed.noteId)) } catch (_) {}
-      return { note: processed, pending: false, addedToReview: addedToReview }
+      return { note: processed, pending: false, addedToReview: addedToReview, reviewTask: reviewTask }
     }
 
     runtime = create({
@@ -412,6 +574,22 @@ var KnowledgeBaseResearchCore = (function () {
         if (!instance.ensureInboxAutoMoveTargets()) throw new Error('inbox-unavailable')
         return instance.classInputRootNote
       },
+      inboxInfo: function (instance) {
+        var configured = '', currentNotebook = getNotebookId(instance), candidate = null
+        if (typeof template().getConfiguredReference === 'function') configured = template().getConfiguredReference('roots', 'classInput')
+        else if (typeof KnowledgeBaseConfig !== 'undefined') configured = ((KnowledgeBaseConfig.config.referenceNoteIds || {}).roots || {}).classInput || ''
+        // Match routing's cached/configured priority without its cache-resetting initializer.
+        for (var source of [instance.classInputRootNote, configured]) {
+          if (!source) continue
+          try {
+            var resolved = typeof source === 'string' ? MNNote.new(source, false) : source
+            if (resolved && resolved.note && text(resolved.noteId)) { candidate = resolved; break }
+          } catch (_) {}
+        }
+        if (!candidate) return { noteId: '', notebookId: '', title: '', available: false, reason: configured || instance.classInputRootNote ? 'note-unavailable' : 'not-configured' }
+        var sameNotebook = text(candidate.notebookId) === currentNotebook
+        return { noteId: text(candidate.noteId), notebookId: text(candidate.notebookId), title: text(candidate.noteTitle || candidate.title), available: sameNotebook, reason: sameNotebook ? '' : 'different-notebook' }
+      },
       getNote: function (id) { var n = MNNote.new(id); return n && n.note ? n : null },
       noteNotebookId: function (n) { return n.notebookId },
       title: function (n) { return text(n && (n.noteTitle || n.title)) },
@@ -421,15 +599,48 @@ var KnowledgeBaseResearchCore = (function () {
       cardType: function (n) { return template().getNoteType(n, true) },
       excerptType: function (instance, n) { return instance.getReadingAutoTypeFromNote(n) },
       classification: function (anchor, type) {
-        var target = (anchor.childNotes || []).find(function (n) { return template().isClassificationNote(n) && (template().parseNoteTitle(n) || {}).type === type })
-        if (target) return target
-        var parsed = template().parseNoteTitle(anchor) || {}
-        var title = text(parsed.content || anchor.noteTitle || anchor.title)
+        var maker = template(), target = (anchor.childNotes || []).find(function (n) { return maker.isClassificationNote(n) && (maker.parseNoteTitle(n) || {}).type === type })
+        var fieldName = maker.getNoteType(anchor) === '归类' ? '包含' : '相关链接', fieldSource = null, rawIndices
+        // A registered project may be an ordinary card; copy only its missing relation header.
+        if (!maker.findFieldObjectByNormalizedName(anchor, fieldName)) {
+          var fieldTemplateId = fieldName === '包含' ? maker.types['归类'].templateNoteId : maker.getConfiguredReference('relatedLinksTemplateNoteId')
+          fieldSource = MNNote.new(maker.requireMakeCardTemplate(fieldTemplateId, fieldName), false)
+          var field = maker.findFieldObjectByNormalizedName(fieldSource, fieldName)
+          if (!field) { var missing = new Error('KB_TEMPLATE_MISSING'); missing.code = 'KB_TEMPLATE_MISSING'; throw missing }
+          rawIndices = maker.getRawCommentIndicesForManagerIndices(fieldSource, [field.index])
+          if (rawIndices.length !== 1) throw new Error('classification-create-failed')
+        }
+        if (target && !fieldSource && maker.hasNoteLinkInField(target, '所属', anchor.noteId)) return target
+        var parsed = maker.parseNoteTitle(anchor) || {}, title = text(parsed.content || anchor.noteTitle || anchor.title)
         if (!title) throw new Error('project-title-missing')
-        template().runUndoGroupingWithoutGlobalDBRefresh(function () { target = template().createClassificationNoteAsChildNote(anchor, title, type, true, false) }, { feature: 'mnknowledgebase.research.createClassification' })
-        if (!target) throw new Error('classification-create-failed')
+        var callbackError, callbackRan = false, completed = false, open = true
+        try {
+          maker.runUndoGroupingWithoutGlobalDBRefresh(function () {
+            if (!open || callbackRan) return
+            callbackRan = true
+            // JSB can swallow exceptions thrown across the Native undo callback boundary.
+            try {
+              if (fieldSource) {
+                var copy = fieldSource.clone(false)
+                if (!copy || !copy.noteId || copy.noteId === fieldSource.noteId || copy.noteId === anchor.noteId) throw new Error('classification-create-failed')
+                var retained = maker.resolveClonedCommentIndicesBySourceIndices(fieldSource, rawIndices, copy)
+                if (retained.length !== 1 || retained[0] < 0) throw new Error('classification-create-failed')
+                copy.removeCommentsByIndexArr(Array.from({ length: copy.comments.length }, function (_, i) { return i }).filter(function (i) { return i !== retained[0] }).reverse())
+                copy.title = ''
+                copy.mergeInto(anchor)
+                if (!maker.findFieldObjectByNormalizedName(anchor, fieldName)) throw new Error('classification-create-failed')
+              }
+              if (target) maker.linkParentNote(target)
+              else target = maker.createClassificationNoteAsChildNote(anchor, title, type, true, false)
+              completed = !!target
+            } catch (error) { callbackError = error }
+          }, { feature: 'mnknowledgebase.research.createClassification' })
+        } finally { open = false }
+        if (callbackError) throw callbackError
+        if (!completed) throw new Error('classification-create-failed')
         if (typeof KnowledgeBaseIndexer !== 'undefined') KnowledgeBaseIndexer.addToIncrementalIndex(target)
-        template().refreshNoteLocally(target, false, { stage: 'research.classification' })
+        maker.refreshNoteLocally(anchor, false, { stage: 'research.classification.anchor' })
+        maker.refreshNoteLocally(target, false, { stage: 'research.classification' })
         return target
       },
       move: function (n, parent) {
@@ -438,13 +649,15 @@ var KnowledgeBaseResearchCore = (function () {
       },
       ocr: function (instance, n, options) {
         var settings = Object.assign({ ignoreDefinitionSkip: true, skipIndex: true, deferPresentation: true }, options)
-        return Number(KnowledgeBaseConfig.config.excerptOCRMode) === 2
+        var mode = settings.ocrMode === 1 || settings.ocrMode === 2 ? settings.ocrMode : Number(KnowledgeBaseConfig.config.excerptOCRMode)
+        return mode === 2
           ? instance.applyOCRToTitleWithMode(n, 2, settings)
           : instance.applyQuickReadingOCRToTitle(n, settings)
       },
       convert: function (n) {
-        var processed = n
-        template().runUndoGroupingWithoutGlobalDBRefresh(function () { processed = template().toNoExcerptVersion(n, undefined, { allowTextExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false }) || n }, { feature: 'mnknowledgebase.research.convert' })
+        var processed
+        template().runUndoGroupingWithoutGlobalDBRefresh(function () { processed = template().toNoExcerptVersion(n, undefined, { allowTextExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false }) }, { feature: 'mnknowledgebase.research.convert' })
+        if (!processed || !text(processed.noteId)) throw new Error('excerpt-conversion-failed')
         return processed
       },
       syncIndex: function (original, processed) {
@@ -462,13 +675,35 @@ var KnowledgeBaseResearchCore = (function () {
         KnowledgeBaseConfig.save()
         instance.classInputRootNote = n
       },
+      relatedClassifications: function (anchor) {
+        return template().extractNoteLinkUrlsFromField(anchor, '相关链接', { rawComments: true }).map(function (url) { return template().extractNoteIdFromLinkUrl(url) }).filter(Boolean)
+      },
+      openProjectSearch: function (instance, root, valid, scopeRootIds) {
+        if (!valid()) throw new Error('context-changed')
+        return instance.openSearchWebViewWithLocalRoot(root.noteId, text(root.noteTitle || root.title), { isCurrent: valid, scopeRootIds: scopeRootIds })
+      },
       makeCard: makeSceneCard,
       assertCard: function (n, type) { cardFacade(n, type).assertMakeCardTemplateAvailable(n, { noteType: type || null, directMakeCard: true }) },
       createRequiredKnowledge: function (n) { return template().createRequiredKnowledgeClassification(n) },
-      addTemplate: async function (n, payload) {
+      addTemplate: async function (n, payload, valid) {
+        function assertCurrent() { if (valid && !valid()) throw new Error('context-changed') }
+        assertCurrent()
         // OCR-only cards have colors/types but no makeCard title prefix yet.
         // Adapt only this invocation; retain every parsed title field and any explicit type.
         var base = template(), creator = Object.create(base)
+        creator.focusCreatedTemplateNote = function (created, duration, diagnosticSession) {
+          assertCurrent()
+          // The existing helper focuses after a delay. Check the operation again
+          // at execution without mutating the shared note wrapper or helper.
+          var guardedNote = Object.create(created)
+          guardedNote.focusInMindMap = function () {
+            if (!valid || valid()) return created.focusInMindMap.apply(created, arguments)
+          }
+          return base.focusCreatedTemplateNote.call(creator, guardedNote, duration, diagnosticSession)
+        }
+        creator.confirmSingleDefinitionTemplateCreation = function (note, title, type, diagnosticSession) {
+          return base.confirmSingleDefinitionTemplateCreation.call(creator, note, title, type, diagnosticSession, valid)
+        }
         creator.parseNoteTitle = function (note) {
           var parsed = base.parseNoteTitle.apply(base, arguments) || {}
           if (text(parsed.type)) return parsed
@@ -478,9 +713,10 @@ var KnowledgeBaseResearchCore = (function () {
         if (payload.titleInput != null) {
           var allowedModes = ['sibling', 'down-sequential', 'down-reverse', 'up'], mode = payload.mode || 'sibling'
           if (allowedModes.indexOf(mode) < 0) throw new Error('invalid-template-mode')
+          assertCurrent()
           return creator.createTemplateChain(n, { mode: mode, titleInput: String(payload.titleInput), focusLastNote: true }).lastNote
         }
-        return creator.addTemplate(n, true)
+        return creator.addTemplate(n, true, { beforeCreate: assertCurrent, afterCreate: assertCurrent, throwOnFailure: true })
       },
       log: function (error, source) { KnowledgeBaseUtils.addErrorLog(error, source) },
     })
@@ -501,11 +737,11 @@ var KnowledgeBaseResearchCore = (function () {
     try {
       if (decodeError) throw decodeError
       trace('dispatch.started', meta)
-      response = { version: 1, build: REVISION, coreRevision: REVISION, requestId: text(request && request.requestId), ok: true, result: await getRuntime().dispatch(instance, request) }
+      response = { version: 1, build: REVISION, coreRevision: CORE_REVISION, requestId: text(request && request.requestId), ok: true, result: await getRuntime().dispatch(instance, request) }
       trace('dispatch.succeeded', Object.assign({}, meta, { durationMs: Date.now() - startedAt }))
     } catch (error) {
       trace(decodeError ? 'command.rejected' : 'dispatch.failed', Object.assign({}, meta, { reason: decodeError ? 'request-decode-failed' : 'dispatch-error', errorCode: errorCode(error), errorName: text(error && error.name), durationMs: Date.now() - startedAt }))
-      response = { version: 1, build: REVISION, coreRevision: REVISION, requestId: text(request && request.requestId), ok: false, error: { code: text(error && (error.code || error.message)) || 'exception', message: text(error && error.message) || '科研操作失败' } }
+      response = { version: 1, build: REVISION, coreRevision: CORE_REVISION, requestId: text(request && request.requestId), ok: false, error: { code: text(error && (error.code || error.message)) || 'exception', message: text(error && error.message) || '科研操作失败' } }
     }
     try {
       MNUtil.postNotification(RESULT, { window: instance.window, json: JSON.stringify(response) })
@@ -515,6 +751,6 @@ var KnowledgeBaseResearchCore = (function () {
     }
   }
   trace('module.loaded', { hasMNUtil: typeof MNUtil !== 'undefined', hasDefaults: typeof NSUserDefaults !== 'undefined' })
-  return { create: create, getRuntime: getRuntime, handleNotification: handleNotification, sceneSnapshot: sceneSnapshot, trace: trace, pipeline: pipeline, diagnosticsKey: DIAGNOSTICS_KEY, coreRevision: REVISION, commandNotification: COMMAND, resultNotification: RESULT, addonId: ADDON_ID }
+  return { create: create, getRuntime: getRuntime, handleNotification: handleNotification, sceneSnapshot: sceneSnapshot, trace: trace, pipeline: pipeline, diagnosticsKey: DIAGNOSTICS_KEY, coreRevision: CORE_REVISION, commandNotification: COMMAND, resultNotification: RESULT, addonId: ADDON_ID }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseResearchCore

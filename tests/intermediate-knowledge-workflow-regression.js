@@ -26,6 +26,8 @@ function harness() {
   Object.assign(Template, {
     _beginMakeCardPerf() { return null; }, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, _makeCardPerfNow() { return 0; },
     requireConfiguredReference() { return {}; },
+    findFieldObjectByNormalizedName() { return { index: 0 }; }, hasNoteLinkInField() { return true; },
+    getNoteIndexInAnotherNote() { return 0; },
     getKeywordsFromNote() { return ''; }, ifTemplateMerged(note) { return !!note.templated; },
     renewLinks() {}, getFirstClassificationParentNote() { return null; },
   });
@@ -266,7 +268,7 @@ async function test(name, fn) {
         return owner.addChild(h.grouping('CREATED', `“${title}”相关${type}`));
       };
       h.Template.linkParentNote = child => h.calls.links.push(child.noteId);
-      h.Template.refreshTemplateCreationNotes = (owner, child) => h.calls.refresh.push([owner.noteId, child.noteId]);
+      h.Template.refreshTemplateCreationNotes = () => assert.fail('grouping must rely on the undo refresh');
       const created = h.Template.createRequiredPropositionsClassification(parent);
       assert.equal(h.Template.createRequiredPropositionsClassification(parent), created);
       assert.equal(h.calls.create, existingTitle ? 0 : 1);
@@ -296,6 +298,69 @@ async function test(name, fn) {
     }
   });
 
+  await test('quick grouping creation and reuse focus the actual grouping after refresh', async () => {
+    for (const method of ['createRequiredKnowledgeClassification', 'createRequiredPropositionsClassification']) {
+      for (const existingTitle of [null, '所需命题', '“所需知识”相关命题']) {
+        const h = harness(), parent = h.note('P'), events = [], scheduled = [];
+        h.context.RuntimeUtils.getActivePersistentDiagnosticSession = () => null;
+        h.context.MNUtil.delay = seconds => new Promise(resolve => scheduled.push({ seconds, resolve }));
+        let inGroup = false;
+        h.context.MNUtil.undoGrouping = run => {
+          inGroup = true;
+          try { run(); } finally { inGroup = false; events.push('group-finished', 'host-refresh-requested'); }
+        };
+        const group = h.grouping('TARGET', existingTitle || '所需知识');
+        group.focusInMindMap = duration => {
+          assert.equal(inGroup, false); assert.equal(duration, 0.3); events.push('focus:TARGET');
+        };
+        if (existingTitle) parent.addChild(group);
+        h.Template.createClassificationNoteAsChildNote = owner => owner.addChild(group);
+        h.Template.linkParentNote = () => {};
+        h.Template.refreshTemplateCreationNotes = () => assert.fail('extra refresh after the grouping write');
+        assert.equal(h.Template[method](parent), group);
+        assert.equal(events.includes('focus:TARGET'), false, 'focus must wait for native refresh');
+        assert.equal(scheduled.length, 1, 'new and reused groupings must both schedule focus');
+        assert.equal(scheduled[0].seconds, 0.2);
+        assert.deepEqual(events, existingTitle ? [] : ['group-finished', 'host-refresh-requested']);
+        scheduled[0].resolve(); await Promise.resolve(); await Promise.resolve();
+        assert.equal(events.at(-1), 'focus:TARGET');
+        assert.deepEqual(h.calls.errors, []); assert.deepEqual(h.calls.hud, []);
+        assert.deepEqual(h.calls.writes, []); assert.deepEqual(h.calls.review, []);
+      }
+    }
+  });
+
+  await test('delayed quick grouping focus preserves a switched notebook and its document view', async () => {
+    const h = harness(), parent = h.note('P'), group = parent.addChild(h.grouping()); let finish;
+    h.context.RuntimeUtils.getActivePersistentDiagnosticSession = () => null;
+    h.context.MNUtil.currentNotebookId = 'original-study'; h.context.MNUtil.docMapSplitMode = 2;
+    h.context.MNUtil.delay = () => new Promise(resolve => { finish = resolve; });
+    group.focusInMindMap = () => assert.fail('stale focus must not run');
+    assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+    h.context.MNUtil.currentNotebookId = 'another-study'; finish(); await Promise.resolve(); await Promise.resolve();
+    assert.equal(h.context.MNUtil.docMapSplitMode, 2);
+  });
+
+  await test('unmade propositions keep their fields unchanged while new and partial groupings gain belonging', () => {
+    for (const reuse of [false, true]) {
+      const h = harness(), parent = h.note('P'), group = h.grouping('TARGET', '所需知识');
+      parent.comments = [{type: 'LinkNote', noteid: 'SOURCE'}];
+      const before = JSON.stringify(parent.comments); if (reuse) parent.addChild(group);
+      let groups = 0, links = 0;
+      h.context.MNUtil.undoGrouping = run => { groups++; run(); };
+      h.Template.findFieldObjectByNormalizedName = () => null;
+      h.Template.hasNoteLinkInField = () => false;
+      h.Template.requireMakeCardTemplate = () => assert.fail('quick add must not start preparing the parent template');
+      h.Template.createClassificationNoteAsChildNote = owner => { h.calls.create++; return owner.addChild(group); };
+      h.Template.linkParentNote = () => assert.fail('an unmade parent has no relation field');
+      h.Template.upsertNoteNativeLinkInField = (child, owner, field) => { assert.equal(groups, 1); assert.equal(child, group); assert.equal(owner, parent); assert.equal(field, '所属'); links++; };
+      h.Template.focusCreatedTemplateNote = child => assert.equal(child, group);
+      assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+      assert.equal(h.calls.create, reuse ? 0 : 1); assert.equal(parent.childNotes.length, 1);
+      assert.equal(groups, 1); assert.equal(links, 1); assert.equal(JSON.stringify(parent.comments), before);
+    }
+  });
+
   await test('required knowledge shortcut propagates swallowed link failures and rejects late callbacks', () => {
     const h = harness(), parent = h.note('P');
     h.Template.createClassificationNoteAsChildNote = owner => owner.addChild(h.grouping('NEW', '所需知识'));
@@ -306,6 +371,15 @@ async function test(name, fn) {
     h.context.MNUtil.undoGrouping = run => { late = run };
     assert.throws(() => h.Template.createRequiredKnowledgeClassification(second), /未完成/);
     late(); assert.equal(second.childNotes.length, 0);
+  });
+
+  await test('reusing an old inline grouping link runs native repair instead of returning early', () => {
+    const h = harness(), parent = h.note('P'), group = parent.addChild(h.grouping('TARGET', '所需知识'));
+    let repaired = 0;
+    h.Template.getNoteIndexInAnotherNote = () => -1;
+    h.Template.linkParentNote = child => { assert.equal(child, group); repaired++; };
+    assert.equal(h.Template.createRequiredKnowledgeClassification(parent), group);
+    assert.equal(repaired, 1);
   });
 
   await test('required knowledge template validation finishes before opening the undo group', () => {

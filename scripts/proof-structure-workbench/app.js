@@ -3,18 +3,24 @@
   const Core = global.ProofStructureCore;
   const state = { payload: null, parsed: null, selectedId: 'proof-root', mode: 'read', branchId: '', scale: 1, panX: 20, panY: 20, dragging: false, requestId: 0 };
   const dom = {};
-  ['loadingView', 'workbenchView', 'fieldTitle', 'noteTitle', 'fieldName', 'fieldRange', 'structureCount', 'contentCount', 'viewport', 'stage', 'nodesLayer', 'connectors', 'outline', 'canvasMeta', 'toast', 'backBtn', 'closeBtn', 'zoomIn', 'zoomOut', 'fitMap', 'readMode', 'mapMode', 'readerPanel', 'readerBody', 'canvasPanel', 'readingContext', 'showAllBtn', 'outlineToggle', 'outlineClose', 'sidebarBackdrop', 'refreshBtn', 'viewCaption', 'mediaViewer', 'mediaImage', 'mediaTitle', 'mediaClose', 'mediaSize', 'mediaScroll', 'previousEntry', 'nextEntry', 'readingPosition', 'readingProgress', 'mapScale', 'mapLocate', 'mediaPrevious', 'mediaNext', 'mediaPosition'].forEach(id => { dom[id] = document.getElementById(id); });
+  ['loadingView', 'workbenchView', 'fieldTitle', 'noteTitle', 'fieldName', 'fieldRange', 'structureCount', 'contentCount', 'viewport', 'stage', 'nodesLayer', 'connectors', 'outline', 'canvasMeta', 'toast', 'backBtn', 'closeBtn', 'zoomIn', 'zoomOut', 'fitMap', 'readMode', 'mapMode', 'readerPanel', 'readerBody', 'canvasPanel', 'readingContext', 'showAllBtn', 'outlineToggle', 'outlineClose', 'sidebarBackdrop', 'refreshBtn', 'viewCaption', 'mediaViewer', 'mediaImage', 'mediaTitle', 'mediaClose', 'mediaSize', 'mediaScroll', 'previousEntry', 'nextEntry', 'readingPosition', 'readingProgress', 'mapScale', 'mapLocate', 'mediaPrevious', 'mediaNext', 'mediaPosition', 'mapDetail', 'detailTitle', 'detailBody', 'detailClose', 'previewStatus', 'restoreActions', 'restoreCount', 'nextRestoreNote', 'proofWarnings', 'restoreProof'].forEach(id => { dom[id] = document.getElementById(id); });
   const labels = { goal: '目标', level1: '章节', level2: '小节', level3: '小节', level4: '小节', level5: '小节', step: '步骤', method: '方法', idea: '思路', key: '关键', question: '问题', alert: '注意', danger: '易错', case: '情形', check: '检验', sketch: '证明提纲', remark: '说明', textComment: '正文', markdownComment: '正文', mergedTextComment: '摘录', mergedMarkdownComment: '摘录', linkComment: '引用卡片', drawingComment: '手写', imageComment: '图片', imageCommentWithDrawing: '图片与手写', mergedImageComment: '图片摘录', mergedImageCommentWithDrawing: '图片摘录与手写', audioComment: '音频', HtmlComment: '字段', blankTextComment: '空白评论' };
   let currentLayout = null;
+  let nodeById = new Map();
+  let itemById = new Map();
+  const collapsedNodes = new Set();
+  let detailNodeId = '';
+  let restoreIds = null;
+  let restoreIndices = null;
   let currentSizes = new Map();
   let toastTimer;
   let mediaOpener;
   let mathQueue = Promise.resolve();
   let readingInteraction = 0;
   let readingFrame = 0;
-  let readingPin = null;
+  let readingSelectionPinned = false;
   let mapInitialized = false;
-  let mapViewportSize = null;
+  let readerDirty = true;
   let mapGesture = null;
   let suppressMapClick = false;
   const mapPointers = new Map();
@@ -24,13 +30,21 @@
   const text = value => value == null ? '' : String(value);
   const escapeHTML = value => text(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const shortTitle = item => {
-    const firstLine = text(item.body || item.title).split(/\n/).find(line => line.trim()) || item.title;
+    // Untitled restored cards keep an empty title in MarginNote. Their first
+    // owned paragraph (or media description) distinguishes them in the map.
+    const node = nodeById.get(item.id);
+    const excerpt = !item.body && node && node.role !== 'root' && node.evidence[0];
+    const firstLine = text(item.body || (excerpt && (excerpt.body || excerpt.title)) || item.title).split(/\n/).find(line => line.trim()) || item.title;
     const title = Core.stripHtml(firstLine).replace(/^#{1,6}\s+/, '').replace(/\*\*|__|`|\$/g, '');
     return title.length > 100 ? `${title.slice(0, 100)}…` : title;
   };
-  const label = item => labels[item.htmlMDType || item.detailedType] || '评论';
-  const flatNodes = () => state.parsed ? Core.flatten(state.parsed.tree) : [];
-  const findItem = id => state.parsed && (state.parsed.items.find(item => item.id === id) || state.parsed.tree);
+  const label = item => {
+    const key = item.htmlMDType || item.detailedType;
+    if (labels[key]) return labels[key];
+    if (/^level[1-9]\d*$/.test(String(key || ''))) return '小节';
+    return item.role === 'level' ? '子卡' : '评论';
+  };
+  const findItem = id => itemById.get(id) || nodeById.get(id);
 
   function postToNative(action, params) {
     const query = Object.keys(params || {}).filter(key => params[key] != null).map(key => `${encodeURIComponent(key)}=${encodeURIComponent(text(params[key]))}`).join('&');
@@ -117,12 +131,12 @@
     }
     return sanitizeHTML(html);
   }
-  function typeset() {
+  function typeset(element = state.mode === 'map' ? dom.detailBody : dom.readerBody) {
     if (!global.MathJax || typeof global.MathJax.typesetPromise !== 'function') return;
     const generation = state.parsed;
     mathQueue = mathQueue.catch(() => {}).then(() => {
       if (generation !== state.parsed) return;
-      return global.MathJax.typesetPromise([dom.readerBody]);
+      return global.MathJax.typesetPromise([element]);
     }).catch(() => { showToast('部分公式未能排版，已保留原文'); });
   }
   global.MathJax = {
@@ -135,93 +149,101 @@
     return currentSizes.get(node.id) || { width: node.role === 'root' ? 260 : 246, height: 92 };
   }
 
-  function layoutTopDown(root) {
+  function visibleChildren(node) {
+    return collapsedNodes.has(node.id) ? [] : node.children;
+  }
+
+  // Start each branch beside its first child. This keeps the opening branch in
+  // view even when the root has many siblings below it.
+  function layoutMap(root) {
     const positions = new Map();
-    const subtreeWidths = new Map();
-    const rowHeights = [];
+    const nodes = [];
+    const margin = 24;
     const gapX = 42;
-    const gapY = 78;
-    const margin = 54;
-
-    function measureSubtree(node, depth) {
+    const gapY = 20;
+    let right = 0;
+    function place(node, left, top, parent) {
       const size = sizeOf(node);
-      rowHeights[depth] = Math.max(rowHeights[depth] || 0, size.height);
-      const childWidths = (node.children || []).map((child) => measureSubtree(child, depth + 1));
-      const childrenWidth = childWidths.reduce((sum, width) => sum + width, 0)
-        + Math.max(0, childWidths.length - 1) * gapX;
-      const subtreeWidth = Math.max(size.width, childrenWidth);
-      subtreeWidths.set(node.id, subtreeWidth);
-      return subtreeWidth;
-    }
-
-    measureSubtree(root, 0);
-    const rowCenters = [margin + rowHeights[0] / 2];
-    for (let depth = 1; depth < rowHeights.length; depth += 1) {
-      rowCenters[depth] = rowCenters[depth - 1]
-        + rowHeights[depth - 1] / 2 + gapY + rowHeights[depth] / 2;
-    }
-
-    function place(node, depth, left) {
-      const subtreeWidth = subtreeWidths.get(node.id);
-      positions.set(node.id, { x: left + subtreeWidth / 2, y: rowCenters[depth] });
-      const children = node.children || [];
-      const childBandWidth = children.reduce((sum, child) => sum + subtreeWidths.get(child.id), 0)
-        + Math.max(0, children.length - 1) * gapX;
-      let cursor = left + (subtreeWidth - childBandWidth) / 2;
-      children.forEach((child) => {
-        place(child, depth + 1, cursor);
-        cursor += subtreeWidths.get(child.id) + gapX;
+      const x = left + size.width / 2;
+      const y = top + size.height / 2;
+      nodes.push({ node, parent });
+      positions.set(node.id, { x, y });
+      right = Math.max(right, left + size.width);
+      let bottom = top;
+      visibleChildren(node).forEach(child => {
+        bottom = place(child, left + size.width + gapX, bottom, node) + gapY;
       });
+      return Math.max(top + size.height, bottom - gapY);
     }
-
-    place(root, 0, margin);
-    const lastDepth = rowHeights.length - 1;
-    return {
-      positions,
-      width: Math.max(760, subtreeWidths.get(root.id) + margin * 2),
-      height: Math.max(640, rowCenters[lastDepth] + rowHeights[lastDepth] / 2 + margin),
-    };
+    const bottom = place(root, margin, margin, null);
+    return { positions, nodes, width: right + margin, height: bottom + margin };
   }
 
   function renderMedia(item) {
     const sources = mediaSources(item);
-    let html = sources.map(media => `<figure class="proof-media"><button type="button" class="media-open" data-media-item="${item.id}" data-media-kind="${media.kind}" aria-label="放大查看${media.label}，评论 #${item.sourceIndex}"><img src="${escapeHTML(media.src)}" alt="${media.label}，评论 #${item.sourceIndex}" loading="lazy" /></button><figcaption>${media.label} · 点击放大</figcaption></figure>`).join('');
+    let html = sources.map(media => `<figure class="proof-media"><button type="button" class="media-open" data-media-item="${escapeHTML(item.id)}" data-media-kind="${media.kind}" aria-label="放大查看${media.label}，评论 #${item.sourceIndex}"><img src="${escapeHTML(media.src)}" alt="${media.label}，评论 #${item.sourceIndex}" loading="lazy" /></button><figcaption>${media.label} · 点击放大</figcaption></figure>`).join('');
     if (item.drawingPreviewPending) html += '<p class="media-status" role="status">手写正在转换，完成后自动显示…</p>';
     else if (item.drawingPreviewError) html += '<p class="media-status is-warning">手写暂时无法显示，可刷新重试或定位原评论查看。</p>';
     else if (!sources.length && item.role === 'media') html += `<p class="media-status">${item.detailedType === 'audioComment' ? '音频请定位到原评论播放。' : '媒体预览暂不可用，请定位原评论查看。'}</p>`;
     return html;
   }
   function sourceActions(item) {
+    if (!Number.isInteger(item.sourceIndex) || item.sourceIndex < 0) return '';
     const studio = item.detailedType === 'markdownComment' || !!item.htmlMDType;
-    return `<button type="button" data-source-action="locate" data-source-id="${item.id}" title="定位原评论 #${item.sourceIndex}" aria-label="定位原评论 #${item.sourceIndex}">↗ 原评论</button>${studio ? `<button type="button" data-source-action="studio" data-source-id="${item.id}" title="编辑评论 #${item.sourceIndex}" aria-label="编辑评论 #${item.sourceIndex}">编辑</button>` : ''}`;
+    return `<button type="button" data-source-action="locate" data-source-id="${escapeHTML(item.id)}" title="定位原评论 #${item.sourceIndex}" aria-label="定位原评论 #${item.sourceIndex}">↗ 原评论</button>${studio ? `<button type="button" data-source-action="studio" data-source-id="${escapeHTML(item.id)}" title="编辑评论 #${item.sourceIndex}" aria-label="编辑评论 #${item.sourceIndex}">编辑</button>` : ''}`;
   }
   function branchItems(id) {
     if (!id || id === 'proof-root') return state.parsed.items;
-    const ids = new Set([id]);
-    state.parsed.items.forEach(item => { if (ids.has(item.parentId)) ids.add(item.id); });
+    const node = nodeById.get(id);
+    if (!node) return [];
+    const ids = new Set();
+    Core.flatten(node).forEach(entry => {
+      ids.add(entry.node.id);
+      entry.node.evidence.forEach(item => ids.add(item.id));
+    });
     return state.parsed.items.filter(item => ids.has(item.id));
   }
+
+  function restoreDestination(item) {
+    if (!restoreIds || item.role === 'root') return '';
+    const isNode = nodeById.has(item.id);
+    const moves = restoreIds.has(isNode ? item.id : item.parentId) &&
+      (isNode || !restoreIndices || restoreIndices.has(item.sourceIndex));
+    const destination = moves ? (isNode ? '拆回子卡' : '归入子卡') : '留在字段';
+    return `<span class="restore-destination${moves ? ' to-card' : ''}">${destination}</span>`;
+  }
+
+  function renderEntry(item, inMap) {
+    const node = nodeById.get(item.id);
+    const id = escapeHTML(item.id);
+    const source = Number.isInteger(item.sourceIndex) && item.sourceIndex >= 0 ? `<span class="source-index">#${item.sourceIndex}</span>` : '';
+    const branch = !inMap && node && (node.children.length || node.evidence.length)
+      ? `<button type="button" class="branch-button" data-branch-id="${id}">只看此分支</button>` : '';
+    let body = renderBody(item);
+    if (!body && node) body = escapeHTML(item.title);
+    if (!body && item.role === 'blank') body = '<p class="empty-copy">空白评论</p>';
+    const link = item.linkedNoteId && item.detailedType === 'linkComment' ? `<p class="reference-copy">↗ ${escapeHTML(item.linkedNoteTitle || '引用卡片')}</p>` : '';
+    const diagnostic = item.diagnostics && item.diagnostics.length ? `<details class="parse-details"><summary>结构说明</summary><p>${escapeHTML(item.reason)}</p></details>` : '';
+    const location = inMap ? `data-detail-id="${id}"` : `id="read-${id}" data-read-id="${id}"`;
+    return `<article class="proof-entry${node ? ' is-structure' : ''}" ${location} data-kind="${escapeHTML(item.htmlMDType || item.role)}" tabindex="-1"><div class="entry-heading"><span class="entry-label">${escapeHTML(label(item))}</span>${source}${restoreDestination(item)}<div class="entry-tools">${sourceActions(item)}${branch}</div></div><div class="proof-content${node ? ' structure-content' : ''}">${body}</div>${renderMedia(item)}${link}${diagnostic}</article>`;
+  }
   function renderReader() {
+    readerDirty = false;
     if (global.MathJax && global.MathJax.typesetClear) global.MathJax.typesetClear([dom.readerBody]);
     const items = branchItems(state.branchId);
     const fieldName = state.payload.field.name;
     dom.readingContext.textContent = state.branchId ? `${fieldName} / ${shortTitle(findItem(state.branchId))}` : `${fieldName} · 全文`;
     dom.showAllBtn.hidden = !state.branchId;
-    dom.readerBody.innerHTML = `<div class="proof-intro"><span class="field-label">${escapeHTML(fieldName)}</span><h2>${escapeHTML(state.payload.noteTitle || '无标题卡片')}</h2><p>${state.parsed.structuralCount ? '沿目录逐步阅读；每段均可定位原评论。' : '此字段尚无层级标记，以下按原评论顺序完整展示。'}</p></div>` + (items.length ? items.map(item => {
-      const structural = Core.structuralTypes.has(item.htmlMDType);
-      const body = renderBody(item);
-      const node = structural && flatNodes().find(entry => entry.node.id === item.id);
-      return `<article class="proof-entry${structural ? ' is-structure' : ''}" id="read-${item.id}" data-read-id="${item.id}" data-kind="${escapeHTML(item.htmlMDType || item.role)}" tabindex="-1"><div class="entry-heading"><span class="entry-label">${escapeHTML(label(item))}</span><span class="source-index">#${item.sourceIndex}</span><div class="entry-tools">${sourceActions(item)}${node && (node.node.children.length || node.node.evidence.length) ? `<button type="button" class="branch-button" data-branch-id="${item.id}">只看此分支</button>` : ''}</div></div><div class="proof-content${structural ? ' structure-content' : ''}">${body || (item.role === 'blank' ? '<p class="empty-copy">空白评论</p>' : '')}</div>${renderMedia(item)}${item.linkedNoteId && item.detailedType === 'linkComment' ? `<p class="reference-copy">↗ ${escapeHTML(item.linkedNoteTitle || '引用卡片')}</p>` : ''}${item.diagnostics.length ? `<details class="parse-details"><summary>结构说明</summary><p>${escapeHTML(item.reason)}</p></details>` : ''}</article>`;
-    }).join('') : '<div class="empty-state"><h3>这个字段还没有内容</h3><p>返回评论管理器，在字段下添加文字、步骤或手写后即可阅读。</p><button type="button" data-return>返回评论管理器</button></div>');
-    typeset();
+    dom.readerBody.innerHTML = `<div class="proof-intro"><span class="field-label">${escapeHTML(fieldName)}</span><h2>${escapeHTML(state.payload.noteTitle || '无标题卡片')}</h2><p>${state.parsed.structuralCount ? '沿目录逐步阅读；每段均可定位原评论。' : '此字段尚无层级标记，以下按原评论顺序完整展示。'}</p></div>` + (items.length ? items.map(item => renderEntry(item, false)).join('') : '<div class="empty-state"><h3>这个字段还没有内容</h3><p>返回评论管理器，在字段下添加文字、步骤或手写后即可阅读。</p><button type="button" data-return>返回评论管理器</button></div>');
+    if (state.mode === 'read') typeset(dom.readerBody);
     updateReadingState(state.selectedId);
   }
   function renderOutline() {
     const collapsed = new Set(Array.from(dom.outline.querySelectorAll('details:not([open])')).map(el => el.dataset.nodeId));
-    const itemRow = item => `<button class="outline-btn" type="button" data-item-id="${item.id}" aria-current="${item.id === state.selectedId}"><span class="comment-icon">${escapeHTML(item.icon)}</span><span class="outline-label">${escapeHTML(shortTitle(item))}</span><span class="outline-index">#${item.sourceIndex}</span></button>`;
+    const itemRow = item => `<button class="outline-btn" type="button" data-item-id="${escapeHTML(item.id)}" aria-current="${item.id === state.selectedId}"><span class="comment-icon">${escapeHTML(item.icon)}</span><span class="outline-label">${escapeHTML(shortTitle(item))}</span><span class="outline-index">${Number.isInteger(item.sourceIndex) && item.sourceIndex >= 0 ? '#' + item.sourceIndex : ''}</span></button>`;
     function treeRow(node) {
       const contents = (node.evidence || []).map(itemRow).join('') + (node.children || []).map(treeRow).join('');
-      return `<details class="outline-branch" data-node-id="${node.id}" ${collapsed.has(node.id) ? '' : 'open'}><summary><span>${escapeHTML(label(node))}</span><span class="branch-count">${node.children.length + node.evidence.length}</span></summary>${itemRow(node)}<div class="outline-children">${contents}</div></details>`;
+      return `<details class="outline-branch" data-node-id="${escapeHTML(node.id)}" ${collapsed.has(node.id) ? '' : 'open'}><summary><span>${escapeHTML(label(node))}</span><span class="branch-count">${node.children.length + node.evidence.length}</span></summary>${itemRow(node)}<div class="outline-children">${contents}</div></details>`;
     }
     const root = state.parsed.tree;
     dom.outline.innerHTML = `<button class="outline-btn field-overview" type="button" data-item-id="proof-root" aria-current="${state.selectedId === 'proof-root'}">${escapeHTML(state.payload.field.name)} · 全部内容</button>${root.evidence.map(itemRow).join('')}${root.children.map(treeRow).join('')}`;
@@ -238,7 +260,7 @@
   }
   function currentMapNodeId() {
     const path = currentPath(state.selectedId);
-    const node = path.reverse().find(item => Core.structuralTypes.has(item.htmlMDType));
+    const node = path.reverse().find(item => nodeById.has(item.id));
     return node ? node.id : 'proof-root';
   }
   function updateReadingState(itemId) {
@@ -255,7 +277,7 @@
     dom.readerBody.querySelectorAll('[data-read-id]').forEach(element => {
       element.classList.toggle('is-current', element.dataset.readId === itemId);
     });
-    const context = [state.payload.field.name].concat(path.filter(item => Core.structuralTypes.has(item.htmlMDType)).map(shortTitle));
+    const context = [state.payload.field.name].concat(path.filter(item => nodeById.has(item.id)).map(shortTitle));
     if (context.length === 1) context.push(state.branchId ? shortTitle(findItem(state.branchId)) : '全文');
     dom.readingContext.textContent = `${context[0]} / ${context[context.length - 1]}`;
     dom.readingContext.title = context.join(' / ');
@@ -272,18 +294,14 @@
   function syncReadingPosition() {
     readingFrame = 0;
     if (!state.parsed || state.mode !== 'read') return;
-    // A requested paragraph remains current when the browser clamps scrolling
-    // near the end of the document. Resume scroll tracking on user movement.
-    if (readingPin && Math.abs(dom.readerPanel.scrollTop - readingPin.scrollTop) < 1) {
-      updateReadingState(readingPin.id);
-      return;
-    }
-    readingPin = null;
+    // Resizing or asynchronous layout can change scrollTop even when the
+    // reader has explicitly selected a paragraph at the end of the document.
+    if (readingSelectionPinned) return;
     const heading = dom.readerPanel.querySelector('.reading-heading');
     const line = heading.getBoundingClientRect().bottom + 18;
     const entries = Array.from(dom.readerBody.querySelectorAll('[data-read-id]'));
     let current = entries.find(element => element.getBoundingClientRect().bottom > line);
-    if (dom.readerPanel.scrollTop <= 1 || (current === entries[0] && current.getBoundingClientRect().top > line + 20)) current = null;
+    if (dom.readerPanel.scrollTop <= 1 || (current && current === entries[0] && current.getBoundingClientRect().top > line + 20)) current = null;
     if (dom.readerPanel.scrollTop > 1 && dom.readerPanel.scrollTop + dom.readerPanel.clientHeight >= dom.readerPanel.scrollHeight - 2) current = entries[entries.length - 1];
     updateReadingState(current ? current.dataset.readId : 'proof-root');
   }
@@ -308,50 +326,148 @@
     row.scrollIntoView({ block: 'nearest' });
     if (focus) row.focus({ preventScroll: true });
   }
-  function renderNode(node, position) {
-    const element = document.createElement('button');
-    element.type = 'button';
+  function renderNode(node, selectedNodeId) {
+    const element = document.createElement('div');
     element.className = 'map-node';
     element.dataset.itemId = node.id;
     element.dataset.role = node.role;
-    element.setAttribute('aria-current', String(node.id === currentMapNodeId()));
-    element.style.left = `${position.x}px`;
-    element.style.top = `${position.y}px`;
-    const media = node.evidence.flatMap(mediaSources)[0];
-    element.innerHTML = `<span class="node-type">${node.role === 'root' ? '字段' : escapeHTML(label(node))}</span><strong class="node-title">${escapeHTML(shortTitle(node))}</strong>${media ? `<img class="node-media" src="${escapeHTML(media.src)}" alt="${media.label}预览" />` : ''}<span class="node-preview">${node.evidence.length} 条正文 · ${node.children.length} 个子章节或步骤</span><span class="node-open">打开正文 ↗</span>`;
+    element.setAttribute('aria-current', String(node.id === selectedNodeId));
+    const name = node.role === 'root' ? state.payload.field.name : shortTitle(node);
+    const kind = node.role === 'root' ? '字段' : label(node);
+    const fold = node.children.length ? `<button type="button" class="node-fold" data-fold-id="${escapeHTML(node.id)}" aria-expanded="${!collapsedNodes.has(node.id)}" aria-label="${collapsedNodes.has(node.id) ? '展开' : '折叠'}${escapeHTML(name)}的子分支" title="${collapsedNodes.has(node.id) ? '展开子分支' : '折叠子分支'}">${collapsedNodes.has(node.id) ? '▸' : '▾'} ${node.children.length}</button>` : '';
+    element.innerHTML = `<button type="button" class="node-select" aria-controls="mapDetail" aria-expanded="${detailNodeId === node.id}" title="阅读节点正文"><span class="node-type">${escapeHTML(kind)}</span>${restoreDestination(node)}<strong class="node-title">${escapeHTML(name)}</strong></button>${fold}`;
     return element;
   }
-  function renderMap() {
-    dom.nodesLayer.innerHTML = '';
-    const nodes = flatNodes();
-    nodes.forEach(({ node }) => {
-      const element = renderNode(node, { x: 0, y: 0 });
-      element.style.visibility = 'hidden';
-      dom.nodesLayer.appendChild(element);
-    });
-    currentSizes = new Map(Array.from(dom.nodesLayer.children).map(el => [el.dataset.itemId, { width: el.offsetWidth, height: el.offsetHeight }]));
-    currentLayout = layoutTopDown(state.parsed.tree);
-    const nextSize = { width: dom.viewport.clientWidth, height: dom.viewport.clientHeight };
-    if (mapInitialized && mapViewportSize) {
-      state.panX += (nextSize.width - mapViewportSize.width) / 2;
-      state.panY += (nextSize.height - mapViewportSize.height) / 2;
+
+  function renderMap(anchorId) {
+    const prior = anchorId && currentLayout && currentLayout.positions.get(anchorId);
+    dom.nodesLayer.replaceChildren();
+    const root = state.parsed.tree;
+    const stack = [root];
+    const elements = new Map();
+    const fragment = document.createDocumentFragment();
+    const selectedNodeId = currentMapNodeId();
+    while (stack.length) {
+      const node = stack.pop();
+      const element = renderNode(node, selectedNodeId);
+      fragment.appendChild(element);
+      elements.set(node.id, element);
+      const children = visibleChildren(node);
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
     }
-    mapViewportSize = nextSize;
+    dom.nodesLayer.appendChild(fragment);
+    currentSizes = new Map(Array.from(elements, ([id, el]) => [id, { width: el.offsetWidth, height: el.offsetHeight }]));
+    currentLayout = layoutMap(root);
+    const after = anchorId && currentLayout.positions.get(anchorId);
+    if (prior && after) {
+      state.panX += (prior.x - after.x) * state.scale;
+      state.panY += (prior.y - after.y) * state.scale;
+    }
     dom.stage.style.width = `${currentLayout.width}px`;
     dom.stage.style.height = `${currentLayout.height}px`;
-    dom.nodesLayer.innerHTML = '';
-    nodes.forEach(({ node }) => dom.nodesLayer.appendChild(renderNode(node, currentLayout.positions.get(node.id))));
+    for (const [id, element] of elements) {
+      const pos = currentLayout.positions.get(id);
+      element.style.left = `${pos.x}px`;
+      element.style.top = `${pos.y}px`;
+    }
     dom.connectors.setAttribute('viewBox', `0 0 ${currentLayout.width} ${currentLayout.height}`);
-    dom.connectors.innerHTML = nodes.filter(entry => entry.parent).map(({ node, parent }) => {
+    dom.connectors.innerHTML = currentLayout.nodes.filter(entry => entry.parent).map(({ node, parent }) => {
       const from = currentLayout.positions.get(parent.id);
       const to = currentLayout.positions.get(node.id);
-      const y1 = from.y + sizeOf(parent).height / 2;
-      const y2 = to.y - sizeOf(node).height / 2;
-      return `<path class="connector" d="M ${from.x} ${y1} C ${from.x} ${(y1 + y2) / 2}, ${to.x} ${(y1 + y2) / 2}, ${to.x} ${y2}"></path>`;
+      const x1 = from.x + sizeOf(parent).width / 2;
+      const x2 = to.x - sizeOf(node).width / 2;
+      const mid = (x1 + x2) / 2;
+      return `<path class="connector" d="M ${x1} ${from.y} C ${mid} ${from.y}, ${mid} ${to.y}, ${x2} ${to.y}"></path>`;
     }).join('');
-    dom.canvasMeta.textContent = state.parsed.structuralCount ? '连线表示章节归属；点击节点阅读' : '尚无层级标记，点击字段阅读全部评论';
+    dom.canvasMeta.textContent = state.parsed.structuralCount ? '' : '按原评论顺序阅读';
     applyTransform();
   }
+
+  function mapButton(id) {
+    return Array.from(dom.nodesLayer.children).find(el => el.dataset.itemId === id)?.querySelector('.node-select');
+  }
+
+  function renderMapDetail(keepScroll) {
+    const node = nodeById.get(detailNodeId);
+    const scroll = keepScroll ? dom.detailBody.scrollTop : 0;
+    if (global.MathJax && global.MathJax.typesetClear) global.MathJax.typesetClear([dom.detailBody]);
+    dom.mapDetail.hidden = !node;
+    dom.canvasPanel.classList.toggle('has-detail', !!node);
+    if (node) {
+      dom.detailTitle.textContent = node.role === 'root' ? state.payload.field.name : shortTitle(node);
+      const showHeading = node.role !== 'root' && (text(node.body).trim() || node.sourceIndex >= 0);
+      const rows = showHeading ? [node, ...node.evidence] : node.evidence;
+      dom.detailBody.innerHTML = rows.length ? rows.map(item => renderEntry(item, true)).join('') : '<p class="empty-copy">这个节点没有直属正文。</p>';
+      typeset(dom.detailBody);
+      dom.detailBody.scrollTop = scroll;
+    } else {
+      dom.detailBody.replaceChildren();
+    }
+    for (const el of dom.nodesLayer.children) {
+      el.querySelector('.node-select').setAttribute('aria-expanded', String(el.dataset.itemId === detailNodeId));
+    }
+  }
+
+  function keepMapNodeVisible(id) {
+    const button = mapButton(id);
+    if (!button) return;
+    const card = button.parentElement.getBoundingClientRect();
+    const viewport = dom.viewport.getBoundingClientRect();
+    const adjust = (start, end, min, max) => {
+      if (end - start > max - min || start < min) return min - start;
+      return Math.min(0, max - end);
+    };
+    state.panX += adjust(card.left, card.right, viewport.left + 8, viewport.right - 8);
+    state.panY += adjust(card.top, card.bottom, viewport.top + 8, viewport.bottom - 8);
+    applyTransform();
+  }
+
+  function closeMapDetail(restoreFocus) {
+    const id = detailNodeId;
+    detailNodeId = '';
+    renderMapDetail();
+    if (restoreFocus) mapButton(id)?.focus({preventScroll: true});
+  }
+
+  function revealMapAncestors(id) {
+    let changed = false;
+    for (const ancestor of currentPath(id)) {
+      if (ancestor.id !== id && collapsedNodes.delete(ancestor.id)) changed = true;
+    }
+    if (id !== 'proof-root' && collapsedNodes.delete('proof-root')) changed = true;
+    return changed;
+  }
+
+  function openMapItem(id, fromOutline) {
+    if (!findItem(id)) return;
+    readingInteraction++;
+    updateReadingState(id);
+    const nodeId = currentMapNodeId();
+    if (revealMapAncestors(nodeId)) renderMap();
+    detailNodeId = nodeId;
+    setOutline(false);
+    renderMapDetail();
+    if (fromOutline) {
+      locateOnMap();
+      const entry = Array.from(dom.detailBody.children).find(el => el.dataset.detailId === id);
+      if (entry) dom.detailBody.scrollTop += entry.getBoundingClientRect().top - dom.detailBody.getBoundingClientRect().top;
+      dom.detailClose.focus({ preventScroll: true });
+    } else keepMapNodeVisible(nodeId);
+  }
+
+  function toggleMapBranch(id) {
+    if (collapsedNodes.has(id)) collapsedNodes.delete(id);
+    else {
+      collapsedNodes.add(id);
+      if (id !== state.selectedId && (id === 'proof-root' || currentPath(state.selectedId).some(item => item.id === id))) {
+        updateReadingState(id);
+        if (detailNodeId) { detailNodeId = id; renderMapDetail(); }
+      }
+    }
+    renderMap(id);
+    mapButton(id)?.parentElement.querySelector('.node-fold')?.focus({preventScroll: true});
+  }
+
   function applyTransform() {
     dom.stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.scale})`;
     dom.mapScale.textContent = `${Math.round(state.scale * 100)}%`;
@@ -360,7 +476,9 @@
   }
   function locateOnMap() {
     if (!currentLayout) return;
-    const position = currentLayout.positions.get(currentMapNodeId());
+    const nodeId = currentMapNodeId();
+    if (revealMapAncestors(nodeId)) renderMap();
+    const position = currentLayout.positions.get(nodeId);
     if (!position) return;
     state.scale = Math.max(0.8, state.scale);
     state.panX = dom.viewport.clientWidth / 2 - position.x * state.scale;
@@ -392,12 +510,23 @@
     dom.canvasPanel.hidden = mode !== 'map';
     dom.readMode.setAttribute('aria-pressed', String(mode === 'read'));
     dom.mapMode.setAttribute('aria-pressed', String(mode === 'map'));
-    dom.viewCaption.textContent = mode === 'read' ? '按原评论顺序阅读' : '先看结构，再读正文';
+    dom.viewCaption.textContent = mode === 'read' ? '按原评论顺序阅读' : '';
     resetMapGesture();
     if (mode === 'map' && state.parsed) {
       renderMap();
-      if (!mapInitialized) { fitMap(); mapInitialized = true; }
-    } else scheduleReadingPosition();
+      if (!mapInitialized) {
+        state.scale = 1;
+        state.panX = 0;
+        state.panY = 0;
+        applyTransform();
+        mapInitialized = true;
+      }
+      if (detailNodeId) renderMapDetail(true);
+    } else {
+      if (readerDirty) renderReader();
+      else typeset(dom.readerBody);
+      scheduleReadingPosition();
+    }
   }
   function setOutline(open, restoreFocus) {
     open = open && compactLayout.matches;
@@ -420,14 +549,14 @@
       state.branchId = branchOnly && id !== 'proof-root' ? id : '';
       renderReader();
     }
-    setMode('read');
+    if (state.mode !== 'read') setMode('read');
     updateReadingState(item.id);
     setOutline(false);
     const target = document.getElementById(`read-${id}`);
     if (target) { target.scrollIntoView({ block: 'start' }); target.focus({ preventScroll: true }); }
     else dom.readerPanel.scrollTop = 0;
     if (!compactLayout.matches) revealCurrentOutline(false);
-    readingPin = { id: item.id, scrollTop: dom.readerPanel.scrollTop };
+    readingSelectionPinned = true;
   }
   function captureReadingPosition() {
     const top = dom.readerPanel.getBoundingClientRect().top;
@@ -439,19 +568,34 @@
     const element = anchor.id && document.getElementById(anchor.id);
     dom.readerPanel.scrollTop = anchor.scroll;
     if (element) dom.readerPanel.scrollTop += element.getBoundingClientRect().top - dom.readerPanel.getBoundingClientRect().top - anchor.offset;
-    if (readingPin) readingPin.scrollTop = dom.readerPanel.scrollTop;
   }
   function loadProofStructureWorkbenchData(payload) {
     if (!payload || !payload.noteId || !payload.field || !text(payload.field.name).trim() || !Array.isArray(payload.comments)) return false;
     const indices = payload.comments.map(item => item && item.index);
     if (indices.some(index => !Number.isInteger(index) || index < 0) || new Set(indices).size !== indices.length) return false;
-    if (Array.isArray(payload.field.commentIndices) && indices.some(index => !payload.field.commentIndices.includes(index))) return false;
+    if (Array.isArray(payload.field.commentIndices)) {
+      const fieldIndices = new Set(payload.field.commentIndices);
+      if (indices.some(index => !fieldIndices.has(index))) return false;
+    }
     if (Number(payload.requestId) > 0 && Number(payload.requestId) < state.requestId) return false;
     const sameField = state.payload && state.payload.noteId === payload.noteId && state.payload.field.name === payload.field.name;
     const presentationKeys = ['index', 'text', 'htmlText', 'detailedType', 'type', 'originalType', 'markdown', 'htmlMarkdownType', 'htmlMarkdownContent', 'imageBase64', 'imageMimeType', 'drawingPreviewDataURI', 'drawingPreviewPending', 'drawingPreviewError', 'linkedNoteId', 'linkedNoteTitle'];
     const samePresentation = sameField && state.payload.noteTitle === payload.noteTitle
+      && ['restoreRequested', 'restoreNodeIds', 'restoreSourceIndices', 'proofRootChildIds', 'proofGroups', 'proofWarnings', 'proofBlockedIndices', 'proofMarkerIndices'].every(key => JSON.stringify(payload[key]) === JSON.stringify(state.payload[key]))
       && state.payload.comments.length === payload.comments.length
       && payload.comments.every((comment, index) => presentationKeys.every(key => comment[key] === state.payload.comments[index][key]));
+    const restorePreview = payload.restoreRequested === true;
+    restoreIds = restorePreview && Array.isArray(payload.restoreNodeIds) ? new Set(payload.restoreNodeIds) : null;
+    restoreIndices = restorePreview && Array.isArray(payload.restoreSourceIndices) ? new Set(payload.restoreSourceIndices) : null;
+    dom.restoreActions.hidden = !restorePreview;
+    dom.restoreCount.textContent = payload.restoreResuming ? '上次拆回尚未完成' : restoreIds ? `将拆回 ${restoreIds.size} 张子卡` : '拆回预览';
+    dom.restoreProof.textContent = payload.restoreResuming ? '继续拆回' : '按层级拆回';
+    dom.restoreProof.disabled = payload.canRestoreProof === false;
+    dom.nextRestoreNote.hidden = !restorePreview || payload.hasNextRestoreNote !== true;
+    const warnings = Array.isArray(payload.proofWarnings) ? payload.proofWarnings.filter(message => typeof message === 'string' && message.trim()) : [];
+    dom.previewStatus.hidden = !restorePreview && !warnings.length;
+    dom.proofWarnings.hidden = warnings.length === 0;
+    dom.proofWarnings.textContent = warnings.join(' · ');
     state.requestId = Number(payload.requestId) || state.requestId;
     if (samePresentation) {
       // Conversion polling must not rebuild the document or re-typeset every second.
@@ -462,30 +606,38 @@
     const interaction = readingInteraction;
     state.payload = payload;
     state.parsed = Core.parsePayload(payload);
+    nodeById = new Map(Core.flatten(state.parsed.tree).map(({node}) => [node.id, node]));
+    itemById = new Map(state.parsed.items.map(item => [item.id, item]));
     if (!sameField) {
-      state.selectedId = 'proof-root'; state.branchId = ''; state.mode = 'read'; readingPin = null;
-      mapInitialized = false; mapViewportSize = null; currentLayout = null;
+      state.selectedId = 'proof-root'; state.branchId = ''; state.mode = state.parsed.structuralCount ? 'map' : 'read'; readingSelectionPinned = false;
+      collapsedNodes.clear(); detailNodeId = ''; renderMapDetail();
+      mapInitialized = false; currentLayout = null;
       dom.outline.innerHTML = '';
       closeMedia(); setOutline(false); resetMapGesture();
     }
     else {
-      if (!state.parsed.items.some(item => item.id === state.selectedId)) { state.selectedId = 'proof-root'; readingPin = null; }
+      if (!state.parsed.items.some(item => item.id === state.selectedId)) { state.selectedId = 'proof-root'; readingSelectionPinned = false; }
       if (state.branchId && !state.parsed.items.some(item => item.id === state.branchId)) state.branchId = '';
     }
     dom.fieldTitle.textContent = `${payload.field.name}阅读`;
     dom.noteTitle.textContent = payload.noteTitle || '无标题卡片';
     dom.fieldName.textContent = payload.field.name;
-    dom.fieldRange.textContent = payload.comments.length ? `${payload.comments.length} 条评论 · #${payload.field.startIndex}–#${payload.field.endIndex}` : '字段为空';
+    dom.fieldRange.textContent = indices.length ? `${indices.length} 条评论 · #${indices[0]}–#${indices[indices.length - 1]}` : '字段为空';
     dom.structureCount.textContent = `${state.parsed.structuralCount} 个章节与步骤`;
     dom.contentCount.textContent = `${payload.comments.length} 条评论`;
     dom.loadingView.hidden = true;
     dom.workbenchView.hidden = false;
     dom.refreshBtn.disabled = false;
-    renderReader();
+    readerDirty = true;
     renderOutline();
-    if (sameField && state.mode === 'map') renderMap();
+    if (sameField && state.mode === 'read') renderReader();
+    if (sameField && state.mode === 'map') {
+      if (!nodeById.has(detailNodeId)) detailNodeId = '';
+      renderMap(detailNodeId);
+      renderMapDetail(true);
+    }
     else setMode(state.mode);
-    if (sameField) {
+    if (sameField && state.mode === 'read') {
       restoreReadingPosition(anchor);
       const parsed = state.parsed;
       mathQueue.then(() => {
@@ -508,7 +660,8 @@
     dom.mediaImage.removeAttribute('src');
     document.querySelector('.app-shell').removeAttribute('inert');
     if (mediaOpener) {
-      const currentButton = Array.from(dom.readerBody.querySelectorAll('[data-media-item]')).find(button =>
+      const host = state.mode === 'map' ? dom.detailBody : dom.readerBody;
+      const currentButton = Array.from(host.querySelectorAll('[data-media-item]')).find(button =>
         button.dataset.mediaItem === mediaOpener.dataset.mediaItem && button.dataset.mediaKind === mediaOpener.dataset.mediaKind);
       if (currentButton) currentButton.focus({ preventScroll: true });
       else dom.readerPanel.focus({ preventScroll: true });
@@ -518,7 +671,9 @@
     mediaIndex = -1;
   }
   function collectMediaGallery() {
-    return branchItems(state.branchId).flatMap(item => mediaSources(item).map(media => Object.assign({ itemId: item.id, sourceIndex: item.sourceIndex }, media)));
+    const node = state.mode === 'map' && nodeById.get(detailNodeId);
+    const items = node ? [node, ...node.evidence] : branchItems(state.branchId);
+    return items.flatMap(item => mediaSources(item).map(media => Object.assign({ itemId: item.id, sourceIndex: item.sourceIndex }, media)));
   }
   function displayMedia(index) {
     const source = mediaGallery[index];
@@ -591,15 +746,21 @@
     }
     const media = target.closest('[data-media-item]');
     if (media) { openMedia(media); return; }
+    const fold = target.closest('[data-fold-id]');
+    if (fold) { toggleMapBranch(fold.dataset.foldId); return; }
     const branch = target.closest('[data-branch-id]');
     if (branch) { selectItem(branch.dataset.branchId, true); return; }
     const item = target.closest('[data-item-id]');
-    if (item) { selectItem(item.dataset.itemId); return; }
+    if (item) {
+      if (state.mode === 'map') openMapItem(item.dataset.itemId, dom.outline.contains(item));
+      else selectItem(item.dataset.itemId);
+      return;
+    }
     if (target.closest('[data-return]')) { returnToCommentManager(-1); return; }
     const source = target.closest('[data-source-action]');
     if (source && state.payload) {
       const sourceItem = findItem(source.dataset.sourceId);
-      if (sourceItem.role === 'root') return;
+      if (!sourceItem || sourceItem.role === 'root' || !Number.isInteger(sourceItem.sourceIndex) || sourceItem.sourceIndex < 0) return;
       if (source.dataset.sourceAction === 'locate') returnToCommentManager(sourceItem.sourceIndex);
       else postToNative('openProofStructureHtmlMDStudio', { id: state.payload.noteId, fieldName: state.payload.field.name, commentIndex: sourceItem.sourceIndex, revision: state.payload.revision || '' });
     }
@@ -608,9 +769,9 @@
       event.preventDefault();
       // Native already owns link navigation in the original comment. Keep the
       // reader and its field context alive instead of navigating this WebView.
-      const article = link.closest('[data-read-id]');
-      const sourceItem = article && findItem(article.dataset.readId);
-      if (sourceItem) returnToCommentManager(sourceItem.sourceIndex);
+      const article = link.closest('[data-read-id], [data-detail-id]');
+      const sourceItem = article && findItem(article.dataset.readId || article.dataset.detailId);
+      if (sourceItem && Number.isInteger(sourceItem.sourceIndex) && sourceItem.sourceIndex >= 0) returnToCommentManager(sourceItem.sourceIndex);
     }
   });
   document.addEventListener('error', event => {
@@ -647,6 +808,7 @@
         return;
       }
     }
+    if (event.key === 'Escape' && state.mode === 'map' && detailNodeId) { event.preventDefault(); closeMapDetail(true); return; }
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && event.target && event.target.closest) {
       const outlineBtn = event.target.closest('.outline-btn');
       if (outlineBtn && dom.outline) {
@@ -664,16 +826,36 @@
       }
     }
   });
-  dom.readMode.addEventListener('click', () => setMode('read'));
+  dom.nextRestoreNote.addEventListener('click', () => {
+    const payload = state.payload;
+    if (payload && payload.restoreRequested === true && payload.hasNextRestoreNote === true) {
+      postToNative('nextProofTreeRestore', { noteId: payload.noteId, fieldName: payload.field.name });
+    }
+  });
+  dom.restoreProof.addEventListener('click', () => {
+    const payload = state.payload;
+    if (!payload || payload.restoreRequested !== true || payload.canRestoreProof === false) return;
+    postToNative('restoreProofTree', { id: payload.noteId, fieldName: payload.field.name, revision: payload.revision, planKey: payload.restorePlanKey });
+  });
+  dom.detailClose.addEventListener('click', () => closeMapDetail(true));
+  dom.readMode.addEventListener('click', () => {
+    if (state.mode !== 'read' && detailNodeId) {
+      const id = state.selectedId;
+      closeMapDetail(false);
+      selectItem(id);
+    } else setMode('read');
+  });
   dom.readerPanel.addEventListener('scroll', scheduleReadingPosition, { passive: true });
   dom.readerBody.addEventListener('load', scheduleReadingPosition, true);
   dom.previousEntry.addEventListener('click', () => moveReading(-1));
   dom.nextEntry.addEventListener('click', () => moveReading(1));
-  ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(name => dom.readerPanel.addEventListener(name, event => {
+  ['wheel', 'touchmove', 'pointerdown', 'keydown'].forEach(name => dom.readerPanel.addEventListener(name, event => {
     readingInteraction += 1;
-    // Keep an explicit selection until navigation handles the click; clearing
-    // it on pointerdown can let a pending scroll frame skip the next paragraph.
-    if (!event.target.closest('.reading-heading')) readingPin = null;
+    // Pressing a navigation button must keep the current step until its click.
+    if (!event.target.closest('.reading-heading') || name === 'wheel' || name === 'touchmove'
+      || (name === 'keydown' && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))) {
+      readingSelectionPinned = false;
+    }
   }, { passive: true }));
   dom.mapMode.addEventListener('click', () => { if (state.parsed) setMode('map'); });
   dom.showAllBtn.addEventListener('click', () => { const id = state.selectedId; state.branchId = ''; renderReader(); selectItem(id); });

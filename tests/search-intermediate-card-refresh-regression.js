@@ -66,6 +66,7 @@ const context = {
     },
   },
   IntermediateKnowledgeIndexer: {
+    isLiteratureNote() { return false; },
     upsertIncrementalIndexEntry(note, options) {
       intermediateCalls.push({ note, options });
       return {
@@ -140,22 +141,27 @@ async function run() {
   assert.strictEqual(mainCalls[0].options.usageScore, 8, '主卡刷新必须继承使用权重');
   assert.strictEqual(intermediateCalls.length, 1);
   assert.strictEqual(mainResult.entry.indexSource, 'main');
-  assert.strictEqual(conversions, 2, 'ordinary manual index refresh keeps its original conversion policy');
+  assert.strictEqual(conversions, 0, 'manual index refresh must not convert or replace document excerpts');
   const readOnlyResult = await instance._refreshSearchCardIndex('CARD-3', {
     indexSource: 'main', showErrorHUD: false, showSuccessHUD: false, allowCardMutation: false,
   });
   assert.strictEqual(readOnlyResult.success, true);
-  assert.strictEqual(conversions, 2, 'post-transaction indexing must not create another card or undo group');
+  assert.strictEqual(conversions, 0, 'post-transaction indexing must not create another card or undo group');
   context.KnowledgeBaseUtils.webViewController = { webViewLoaded: true, currentHTMLType: 'search', webView: {} };
   instance.pushSearchIndexPatchToWebView = async () => false;
   instance.isWebViewPushResultSuccess = () => false;
   instance._loadSearchDataToWebView = async () => { throw Error('read-only indexing must not run a full reload fallback'); };
   const patchFailure = await instance._refreshSearchCardIndex('CARD-4', {
-    indexSource: 'main', showErrorHUD: false, showSuccessHUD: false, allowCardMutation: false,
+    indexSource: 'main', showErrorHUD: false, showSuccessHUD: false,
   });
   assert.strictEqual(patchFailure.success, false);
   assert.strictEqual(patchFailure.persisted, true);
-  assert.strictEqual(conversions, 2);
+  assert.strictEqual(conversions, 0);
+  context.KnowledgeBaseUtils.webViewController = null;
+  assert.strictEqual((await instance._refreshSearchCardIndex('EXPLICIT-CONVERSION', {
+    allowCardMutation: true, showErrorHUD: false, showSuccessHUD: false,
+  })).success, true);
+  assert.strictEqual(conversions, 1, 'card conversion requires an explicit internal opt-in');
 
   assert.match(searchInteractionsSource, /params\.indexSource\s*=\s*String\(card\.indexSource\)/);
   assert.match(controllerSource, /indexSource:\s*config\.params\.indexSource/);

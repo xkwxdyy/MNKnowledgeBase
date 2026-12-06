@@ -4,6 +4,30 @@ var SEARCH_HISTORY_STORAGE_KEY = 'mnkb_search_history';
 var SEARCH_HISTORY_MAX_PER_TYPE = 3;
 var restoringSearchHistoryFocus = false;
 
+function readHistoryEntries(list) {
+  const result = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item.query !== 'string' || !item.query.trim()) continue;
+    const entry = { query: item.query.trim() };
+    if (Number.isFinite(item.timestamp) && Number.isFinite(new Date(item.timestamp).getTime())) entry.timestamp = item.timestamp;
+    if (Number.isSafeInteger(item.resultCount) && item.resultCount >= 0) entry.resultCount = item.resultCount;
+    const root = item.localSearchRoot;
+    if (root != null) {
+      if (typeof root.rootId !== 'string' || !root.rootId.trim()) continue;
+      const ids = root.scopeRootIds;
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim()))) continue;
+      entry.localSearchRoot = {
+        rootId: root.rootId.trim(),
+        rootTitle: typeof root.rootTitle === 'string' && root.rootTitle.trim() || '未命名卡片',
+      };
+      if (ids && ids.length) entry.localSearchRoot.scopeRootIds = [...new Set(ids.map(id => id.trim()))];
+    }
+    result.push(entry);
+    if (result.length === SEARCH_HISTORY_MAX_PER_TYPE) break;
+  }
+  return result;
+}
+
 function loadSearchHistory() {
   if (!window.state) {
     window.__MNKB_pendingSearchHistory = true;
@@ -15,8 +39,8 @@ function loadSearchHistory() {
     if (stored) {
       var parsed = JSON.parse(stored);
       if (parsed && typeof parsed === 'object') {
-        if (Array.isArray(parsed.normal)) history.normal = parsed.normal.slice(0, SEARCH_HISTORY_MAX_PER_TYPE);
-        if (Array.isArray(parsed.ai)) history.ai = parsed.ai.slice(0, SEARCH_HISTORY_MAX_PER_TYPE);
+        history.normal = readHistoryEntries(parsed.normal);
+        history.ai = readHistoryEntries(parsed.ai);
       }
     }
   } catch (error) {
@@ -31,6 +55,11 @@ function persistSearchHistory() {
   } catch (error) {
     console.warn('保存搜索历史失败', error);
   }
+}
+
+function searchHistoryScopeKey(root) {
+  var ids = root && Array.isArray(root.scopeRootIds) ? Array.from(new Set(root.scopeRootIds.map(String))).sort() : [];
+  return JSON.stringify([root && root.rootId || '', ids]);
 }
 
 function saveSearchHistory(type, query, resultCount, localSearchRoot) {
@@ -52,6 +81,7 @@ function saveSearchHistory(type, query, resultCount, localSearchRoot) {
       rootId: String(localSearchRoot.rootId),
       rootTitle: String(localSearchRoot.rootTitle || '').trim() || '未命名卡片',
     };
+    if (Array.isArray(localSearchRoot.scopeRootIds) && localSearchRoot.scopeRootIds.length) entry.localSearchRoot.scopeRootIds = localSearchRoot.scopeRootIds.slice();
   }
 
   var list = state.searchHistory[type] || [];
@@ -61,7 +91,7 @@ function saveSearchHistory(type, query, resultCount, localSearchRoot) {
     var oldRoot = existing.localSearchRoot;
     var newRoot = entry.localSearchRoot;
     if (!oldRoot && !newRoot) return false; // 同 query + 都是全局搜索 → 重复
-    if (oldRoot && newRoot && oldRoot.rootId === newRoot.rootId) return false; // 同 query + 同根卡片 → 重复
+    if (oldRoot && newRoot && searchHistoryScopeKey(oldRoot) === searchHistoryScopeKey(newRoot)) return false; // 同 query + 同根卡片 → 重复
     return true;
   });
   filtered.unshift(entry);
@@ -87,9 +117,8 @@ function isSameAsLastSavedNormalEntry(query) {
   if (!lastQuery) return false;
   if (String(query || '').trim().toLowerCase() !== lastQuery.toLowerCase()) return false;
 
-  var lastRootId = getLastSavedNormalRootId();
-  var currentRootId = state.localSearchRootId || null;
-  return lastRootId === currentRootId;
+  var lastRoot = state.searchHistory.normal[0].localSearchRoot;
+  return searchHistoryScopeKey(lastRoot) === searchHistoryScopeKey({ rootId: state.localSearchRootId, scopeRootIds: state.localSearchScopeRootIds });
 }
 
 function getRelativeTimeText(timestamp) {
@@ -104,12 +133,54 @@ function getRelativeTimeText(timestamp) {
   return month + '-' + day;
 }
 
+function createHistoryIconSvg(kind) {
+  if (typeof document.createElementNS !== 'function') {
+    var fallback = document.createElement('span');
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = kind === 'close' ? '×' : '';
+    return fallback;
+  }
+  var ns = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'ui-icon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+
+  function addPath(d) {
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  function addCircle(cx, cy, r) {
+    var circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', cx);
+    circle.setAttribute('cy', cy);
+    circle.setAttribute('r', r);
+    svg.appendChild(circle);
+  }
+
+  if (kind === 'ai') {
+    addPath('M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9Z');
+    addPath('M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z');
+  } else if (kind === 'local') {
+    addCircle('12', '10', '3');
+    addPath('M12 21c4.5-4.2 7-7.5 7-11a7 7 0 1 0-14 0c0 3.5 2.5 6.8 7 11Z');
+  } else if (kind === 'close') {
+    addPath('m7 7 10 10M17 7 7 17');
+  } else {
+    addCircle('11', '11', '7');
+    addPath('m20 20-4.2-4.2');
+  }
+  return svg;
+}
+
 function buildHistoryDropdownItem(type, entry, index) {
   var isLocal = !!(entry.localSearchRoot && entry.localSearchRoot.rootId);
 
   var item = document.createElement('div');
   item.className = 'search-history-item';
   item.setAttribute('data-type', type);
+  if (isLocal) item.setAttribute('data-local', 'true');
   item.setAttribute('data-index', String(index));
 
   var selectBtn = document.createElement('button');
@@ -118,12 +189,13 @@ function buildHistoryDropdownItem(type, entry, index) {
 
   var icon = document.createElement('span');
   icon.className = 'search-history-item__icon';
+  icon.setAttribute('aria-hidden', 'true');
   if (type === 'ai') {
-    icon.textContent = '\uD83E\uDD16';
+    icon.appendChild(createHistoryIconSvg('ai'));
   } else if (isLocal) {
-    icon.textContent = '\uD83D\uDCCD';
+    icon.appendChild(createHistoryIconSvg('local'));
   } else {
-    icon.textContent = '\uD83D\uDD0D';
+    icon.appendChild(createHistoryIconSvg('search'));
   }
 
   var content = document.createElement('span');
@@ -144,7 +216,7 @@ function buildHistoryDropdownItem(type, entry, index) {
   } else {
     metaParts.push('\u666E\u901A');
   }
-  metaParts.push(getRelativeTimeText(entry.timestamp));
+  if (Number.isFinite(entry.timestamp)) metaParts.push(getRelativeTimeText(entry.timestamp));
   if (typeof entry.resultCount === 'number') {
     metaParts.push(entry.resultCount + ' \u6761\u7ED3\u679C');
   }
@@ -157,7 +229,7 @@ function buildHistoryDropdownItem(type, entry, index) {
   deleteBtn.className = 'search-history-item__delete';
   deleteBtn.type = 'button';
   deleteBtn.setAttribute('aria-label', '\u5220\u9664\u8FD9\u6761\u5386\u53F2');
-  deleteBtn.textContent = '\u2715';
+  deleteBtn.appendChild(createHistoryIconSvg('close'));
   deleteBtn.addEventListener('click', function(event) {
     event.stopPropagation();
     var restoreFocus = item.contains(document.activeElement);
@@ -199,7 +271,8 @@ function renderSearchHistoryDropdown() {
   if (hasNormal) {
     var normalHeader = document.createElement('div');
     normalHeader.className = 'search-history-section-header';
-    normalHeader.textContent = '\uD83D\uDD0D \u6700\u8FD1\u641C\u7D22';
+    normalHeader.appendChild(createHistoryIconSvg('search'));
+    normalHeader.appendChild(document.createTextNode('\u6700\u8FD1\u641C\u7D22'));
     fragment.appendChild(normalHeader);
 
     history.normal.forEach(function(entry, index) {
@@ -216,7 +289,8 @@ function renderSearchHistoryDropdown() {
 
     var aiHeader = document.createElement('div');
     aiHeader.className = 'search-history-section-header';
-    aiHeader.textContent = '\uD83E\uDD16 AI \u627E\u5361\u7247';
+    aiHeader.appendChild(createHistoryIconSvg('ai'));
+    aiHeader.appendChild(document.createTextNode('AI \u627E\u5361\u7247'));
     fragment.appendChild(aiHeader);
 
     history.ai.forEach(function(entry, index) {
@@ -304,6 +378,7 @@ function executeSearchHistoryItem(type, entry) {
     if (dom.searchInput) {
       dom.searchInput.value = entry.query;
       state.userInput = entry.query;
+      if (typeof syncClearSearchInputButton === 'function') syncClearSearchInputButton();
     }
     hideSearchHistoryDropdown();
     if (typeof handleAICardSearchClick === 'function') {
@@ -315,6 +390,7 @@ function executeSearchHistoryItem(type, entry) {
   // 普通搜索（含局部搜索）
   if (dom.searchInput) {
     dom.searchInput.value = entry.query;
+    if (typeof syncClearSearchInputButton === 'function') syncClearSearchInputButton();
   }
   state.userInput = entry.query;
   hideSearchHistoryDropdown();
@@ -335,11 +411,15 @@ function executeSearchHistoryItem(type, entry) {
     // 激活局部搜索：设置状态 + 请求子孙 ID。
     // Native 返回后代 ID 后会自动触发 scheduleSearch，届时 query 已在 state.userInput 中。
     if (typeof activateLocalSearch === 'function') {
-      activateLocalSearch(localRoot.rootId, localRoot.rootTitle);
+      activateLocalSearch(localRoot.rootId, localRoot.rootTitle, { scopeRootIds: localRoot.scopeRootIds });
     } else {
-      // 降级：只填 query，不做局部限定
+      state.localSearchRootId = localRoot.rootId;
+      state.localSearchRootTitle = localRoot.rootTitle;
+      state.localSearchScopeRootIds = localRoot.scopeRootIds || [];
+      state.localSearchDescendantIds = new Set();
       bumpSearchExecutionRevision('searchHistory');
-      scheduleSearch({ triggerNative: true });
+      showToast('局部搜索功能未就绪，请重新打开搜索面板');
+      scheduleSearch({ triggerNative: false });
     }
   } else {
     // 全局搜索：如果是局部搜索状态下点击全局历史，先退出局部搜索
@@ -374,6 +454,7 @@ function trySaveNormalSearchHistory() {
     localRoot = {
       rootId: state.localSearchRootId,
       rootTitle: state.localSearchRootTitle,
+      scopeRootIds: state.localSearchScopeRootIds,
     };
   }
   saveSearchHistory('normal', query, resultCount, localRoot);
@@ -425,6 +506,7 @@ function handleSearchHistoryOutsideClick(event) {
   if (!target) return;
   if (dom.searchHistoryDropdown.contains(target)) return;
   if (dom.searchInput && dom.searchInput.contains(target)) return;
+  if (dom.clearSearchInputBtn && dom.clearSearchInputBtn.contains(target)) return;
   hideSearchHistoryDropdown();
 }
 

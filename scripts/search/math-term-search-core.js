@@ -843,14 +843,45 @@
       : fallback;
   }
 
+  function summarizeAIRerankCard(card, index) {
+    return {
+      id: String(card.id || ''),
+      localRank: index + 1,
+      type: clipCandidateText(card.type, 16),
+      classificationSubtype: clipCandidateText(card.classificationSubtype, 24),
+      prefix: clipCandidateText(card.prefix, 180),
+      title: clipCandidateText(card.title, 220),
+      titleLinkWords: clipCandidateText(card.titleLinkWords, 220),
+      content: clipCandidateText(card.content, 220),
+      excerptArea: clipCandidateText(card.excerptArea || candidateEvidence(card, 'excerptArea'), 420),
+      keywords: clipCandidateText(card.keywords || candidateEvidence(card, 'keywords'), 260),
+      searchEvidence: (Array.isArray(card.searchEvidence) ? card.searchEvidence : [])
+        .slice(0, 4)
+        .map((entry) => ({
+          field: String(entry?.field || '').slice(0, 32),
+          text: clipCandidateText(entry?.text, 420),
+        }))
+        .filter((entry) => entry.field && entry.text),
+      exactSource: !!card.__mnkbAISearch?.exactSource,
+      localReason: clipCandidateText(card.__mnkbAISearch?.reason, 80),
+    };
+  }
+
   function buildAIRerankCandidates(cards, options = {}) {
     const limit = boundedCardLimit(options.limit, 36, 48);
     const seenIds = new Set();
+    const seenEvidence = new Set();
     const localCards = (Array.isArray(cards) ? cards : [])
       .map((card, index) => ({ card, index }))
-      .filter(({ card }) => {
+      .filter(item => {
+        const card = item.card;
         if (!card || !isStableCardId(card.id) || seenIds.has(card.id)) return false;
         seenIds.add(card.id);
+        item.summary = summarizeAIRerankCard(card, item.index);
+        const { id, localRank, exactSource, localReason, ...evidence } = item.summary;
+        const key = JSON.stringify(evidence);
+        if (seenEvidence.has(key)) return false;
+        seenEvidence.add(key);
         return true;
       });
     const preferredTypes = new Set(
@@ -883,27 +914,7 @@
     localCards.forEach(append);
     selected.sort((a, b) => a.index - b.index);
 
-    return selected.map(({ card, index }) => ({
-      id: String(card.id || ''),
-      localRank: index + 1,
-      type: clipCandidateText(card.type, 16),
-      classificationSubtype: clipCandidateText(card.classificationSubtype, 24),
-      prefix: clipCandidateText(card.prefix, 180),
-      title: clipCandidateText(card.title, 220),
-      titleLinkWords: clipCandidateText(card.titleLinkWords, 220),
-      content: clipCandidateText(card.content, 220),
-      excerptArea: clipCandidateText(card.excerptArea || candidateEvidence(card, 'excerptArea'), 420),
-      keywords: clipCandidateText(card.keywords || candidateEvidence(card, 'keywords'), 260),
-      searchEvidence: (Array.isArray(card.searchEvidence) ? card.searchEvidence : [])
-        .slice(0, 4)
-        .map((entry) => ({
-          field: String(entry?.field || '').slice(0, 32),
-          text: clipCandidateText(entry?.text, 420),
-        }))
-        .filter((entry) => entry.field && entry.text),
-      exactSource: !!card.__mnkbAISearch?.exactSource,
-      localReason: clipCandidateText(card.__mnkbAISearch?.reason, 80),
-    }));
+    return selected.map(item => item.summary);
   }
 
   function applyAIRerank(cards, modelResult, options = {}) {

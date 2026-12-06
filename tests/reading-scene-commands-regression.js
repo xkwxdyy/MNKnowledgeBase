@@ -38,7 +38,7 @@ const {harness} = require('./research-core-regression');
       MNNote:{new:()=>note},KnowledgeBaseConfig:{config,save:()=>saves++},
       NSUserDefaults:{standardUserDefaults:()=>({objectForKey(){},setObjectForKey(){}})},
       IntermediateKnowledgeIndexer:{upsertIncrementalIndexEntry:()=>({success:true})},
-      KnowledgeBaseTemplate:{getReadingScene:()=>currentMode,getNoteType:(n,useColor)=>useColor?'命题':'',assertMakeCardTemplateAvailable(){},toNoExcerptVersion:n=>n,
+      KnowledgeBaseTemplate:{extractNoteLinkUrlsFromField:()=>[],getReadingScene:()=>currentMode,getNoteType:(n,useColor)=>useColor?'命题':'',assertMakeCardTemplateAvailable(){},toNoExcerptVersion:n=>n,
         runUndoGroupingWithoutGlobalDBRefresh:block=>block(),refreshNoteLocally(){},addToReview(){},
         makeCard(n,allowReview){assert.equal(this.getQuickReadingMakeCardPolicy().mode,'normal');assert.equal(allowReview,currentMode==='intensive');if(allowReview)this.addToReview(n,true);return n;}},
     };

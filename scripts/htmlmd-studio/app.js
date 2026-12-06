@@ -165,6 +165,10 @@
   const dom = {};
   const state = {
     noteId: '',
+    revision: '',
+    lastRequestId: 0,
+    candidateByIndex: new Map(),
+    submittedEdits: new Map(),
     noteTitle: '',
     comments: [],
     candidates: [],
@@ -395,10 +399,27 @@
     }, {});
   }
 
+  function parseLevelNumber(typeId) {
+    const match = String(typeId || '').trim().match(/^level([1-9]\d*)$/);
+    return match ? parseInt(match[1], 10) : null;
+  }
+
+  function getBuiltinStyleText(baseType) {
+    if (Object.prototype.hasOwnProperty.call(BUILTIN_STYLE_MAP, baseType)) {
+      return BUILTIN_STYLE_MAP[baseType];
+    }
+    const levelNum = parseLevelNumber(baseType);
+    if (levelNum !== null && levelNum > 5) {
+      const indentPx = (levelNum - 1) * 15;
+      return `display:inline-block;box-sizing:border-box;font-weight:500;font-size:0.87em;line-height:1.4;color:#64748B;background:transparent;border-left:1.5px dashed #CBD5E1;padding:2px 8px;margin:2px 0 2px ${indentPx}px;`;
+    }
+    return BUILTIN_STYLE_MAP.remark;
+  }
+
   function getBaseStyleMap(typeId) {
     const baseType = getTypeDefinition(typeId).baseType || typeId || 'remark';
     if (!STYLE_PARSE_CACHE[baseType]) {
-      STYLE_PARSE_CACHE[baseType] = parseStyleTextToMap(BUILTIN_STYLE_MAP[baseType] || BUILTIN_STYLE_MAP.remark);
+      STYLE_PARSE_CACHE[baseType] = parseStyleTextToMap(getBuiltinStyleText(baseType));
     }
     return cloneStyleMap(STYLE_PARSE_CACHE[baseType]);
   }
@@ -522,7 +543,20 @@
   function getTypeDefinition(typeId) {
     const fallback = BUILTIN_TYPES.find((item) => item.id === 'remark');
     const allTypes = getAllTypes();
-    return allTypes.find((item) => item.id === typeId) || fallback;
+    const matched = allTypes.find((item) => item.id === typeId);
+    if (matched) return matched;
+    const levelNum = parseLevelNumber(typeId);
+    if (levelNum !== null && levelNum > 5) {
+      return {
+        id: `level${levelNum}`,
+        label: `${levelNum}级`,
+        icon: '·',
+        prefix: '',
+        baseType: `level${levelNum}`,
+        isLevel: true,
+      };
+    }
+    return fallback;
   }
 
   function collectEmbeddedType(typeId, attrs) {
@@ -617,7 +651,7 @@
   }
 
   function getCandidateByIndex(index) {
-    return state.candidates.find((item) => item.index === index) || null;
+    return state.candidateByIndex.get(index) || null;
   }
 
   function focusPreferredCandidate() {
@@ -635,7 +669,7 @@
       return false;
     }
 
-    const target = state.candidates.find((item) => item.index === preferredCommentIndex) || null;
+    const target = getCandidateByIndex(preferredCommentIndex);
     if (!target) {
       return false;
     }
@@ -1050,7 +1084,7 @@
     };
     const definition = getTypeDefinition(draft.typeId);
     const baseType = definition.baseType || definition.id || 'remark';
-    const baseStyle = BUILTIN_STYLE_MAP[baseType] || BUILTIN_STYLE_MAP.remark;
+    const baseStyle = getBuiltinStyleText(baseType);
     const overrideStyle = buildOverrideStyle(draft.overrides);
     const finalStyle = mergeStyles([
       baseStyle,
@@ -1354,6 +1388,10 @@
   }
 
   function postToNative(action, params) {
+    if (action === 'applyHtmlMDCommentUpdates' || action === 'appendHtmlMDComment') {
+      state.submittedEdits = new Map((params.updates || []).map(item => [item.index, item.text.replace(/\r?\n/g, '&#10;').trim()]));
+      params = { ...params, baseRevision: state.revision };
+    }
     const query = Object.keys(params || {}).map((key) => {
       const value = typeof params[key] === 'object' ? JSON.stringify(params[key]) : params[key];
       return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
@@ -1405,7 +1443,7 @@
     const markup = buildHtmlMDMarkup(activeDraft());
     postToNative('applyHtmlMDCommentUpdates', {
       id: state.noteId,
-      updates: JSON.stringify([{ index: state.activeIndex, text: markup }]),
+      updates: [{ index: state.activeIndex, text: markup }],
     });
     showToast('已发送更新请求');
   }
@@ -1438,7 +1476,7 @@
     }
     postToNative('applyHtmlMDCommentUpdates', {
       id: state.noteId,
-      updates: JSON.stringify(updates),
+      updates,
     });
     showToast(`已发送 ${updates.length} 条批量更新`);
   }
@@ -1467,13 +1505,13 @@
       const candidate = getCandidateByIndex(index);
       if (!candidate || !candidate.parsedHtmlMD) return null;
       const currentType = candidate.parsedHtmlMD.typeId;
-      const levelIndex = LEVEL_ORDER.indexOf(currentType);
-      if (levelIndex < 0) return null;
+      const levelRank = currentType === 'goal' ? 0 : parseLevelNumber(currentType);
+      if (levelRank === null || levelRank < 0) return null;
 
-      const nextIndex = direction === 'up'
-        ? Math.max(0, levelIndex - 1)
-        : Math.min(LEVEL_ORDER.length - 1, levelIndex + 1);
-      const nextType = LEVEL_ORDER[nextIndex];
+      const nextRank = direction === 'up'
+        ? Math.max(0, levelRank - 1)
+        : levelRank + 1;
+      const nextType = nextRank === 0 ? 'goal' : `level${nextRank}`;
       const sourceDraft = mode === 'single'
         ? activeDraft()
         : createDraftFromCandidate(candidate);
@@ -1497,7 +1535,7 @@
     }
     postToNative('applyHtmlMDCommentUpdates', {
       id: state.noteId,
-      updates: JSON.stringify(updates),
+      updates,
     });
     showToast(`已发送 ${updates.length} 条层级调整`);
   }
@@ -1534,7 +1572,7 @@
 
     postToNative('applyHtmlMDCommentUpdates', {
       id: state.noteId,
-      updates: JSON.stringify(updates),
+      updates,
     });
     showToast(`已发送 ${updates.length} 条预设样式刷新`);
   }
@@ -1701,17 +1739,31 @@
   }
 
   function loadDataFromNative(data) {
-    const previousNoteId = state.noteId;
-    const nextNoteId = data && data.noteId ? String(data.noteId) : '';
-    const switchedNote = previousNoteId && nextNoteId && previousNoteId !== nextNoteId;
+    const requestId = Number(data && data.requestId || 0);
+    const revision = data && typeof data.revision === 'string' ? data.revision : '';
+    if (!data || !data.noteId || !Array.isArray(data.comments) || !Number.isSafeInteger(requestId)
+      || requestId < 0 || (state.lastRequestId && requestId <= state.lastRequestId)) {
+      return { accepted: false, requestId, revision };
+    }
+    const receipt = { accepted: true, requestId, revision };
+    const nextNoteId = String(data.noteId);
+    const switchedNote = nextNoteId !== state.noteId;
+    const previous = state.candidateByIndex;
+    const preferred = data.uiContext && data.uiContext.preferredCommentIndex;
+    state.lastRequestId = requestId;
+    if (!switchedNote && revision && revision === state.revision && !data.forceApply
+      && !(Number.isInteger(preferred) && preferred >= 0)) return receipt;
 
+    const submitted = state.submittedEdits;
+    if (switchedNote || revision !== state.revision) state.submittedEdits = new Map();
     state.noteId = nextNoteId;
-    state.noteTitle = data && data.noteTitle ? String(data.noteTitle) : '';
-    state.comments = Array.isArray(data && data.comments) ? data.comments : [];
-    state.uiContext = data && data.uiContext ? data.uiContext : {};
+    state.noteTitle = String(data.noteTitle || '');
+    state.revision = revision;
+    state.comments = data.comments;
+    state.uiContext = data.uiContext || {};
     state.embeddedTypes = [];
     state.candidates = state.comments.map(classifyCandidate).filter(Boolean);
-
+    state.candidateByIndex = new Map(state.candidates.map(item => [item.index, item]));
     if (switchedNote) {
       state.workflowMode = 'new';
       state.selectedIndices = new Set();
@@ -1719,30 +1771,25 @@
       state.drafts.new = createDefaultDraft();
       state.drafts.edit = createDefaultDraft();
     }
+    if (focusPreferredCandidate()) return receipt;
 
-    if (focusPreferredCandidate()) {
-      return;
-    }
-
-    if (state.selectedIndices.size > 0) {
-      const nextSelected = new Set();
-      Array.from(state.selectedIndices).forEach((index) => {
-        if (state.candidates.some((item) => item.index === index)) {
-          nextSelected.add(index);
-        }
-      });
-      state.selectedIndices = nextSelected;
-      if (state.workflowMode === 'edit' && nextSelected.size === 0) {
-        clearEditSelection();
-      } else if (state.workflowMode === 'edit') {
-        syncDraftFromSelection();
-      } else {
-        render();
+    const selected = Array.from(state.selectedIndices);
+    const retained = selected.filter(index => {
+      const old = previous.get(index), next = getCandidateByIndex(index);
+      if (!old || !next || old.originalType !== next.originalType) return false;
+      if (next.markdown && submitted.get(index) === next.text) return true;
+      return old.studioSourceKey === next.studioSourceKey && old.text === next.text && old.markdown === next.markdown;
+    });
+    if (retained.length !== selected.length) {
+      state.selectedIndices = new Set(retained);
+      if (state.workflowMode === 'edit') {
+        if (retained.length) syncDraftFromSelection();
+        else clearEditSelection();
+        return receipt;
       }
-      return;
     }
-
     render();
+    return receipt;
   }
 
   function initOptions() {
@@ -1768,7 +1815,7 @@
       postToNative('copyText', { text });
     },
     loadCommentData(data) {
-      loadDataFromNative(data);
+      return loadDataFromNative(data);
     },
   };
   window.addEventListener('load', boot);

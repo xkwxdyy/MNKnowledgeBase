@@ -22,20 +22,28 @@
       </div>
       <div class="top-actions">
         <button type="button" id="backBtn">返回评论</button>
-        <button type="button" id="closeBtn" class="icon-btn" title="关闭" aria-label="关闭">×</button>
+        <button type="button" id="closeBtn" class="icon-btn" title="关闭" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
     </header>
 
-    <div class="toolbar">
+    <div class="toolbar" role="region" aria-label="证明阅读工具">
       <button id="outlineToggle" type="button" aria-expanded="false" aria-controls="sidebar">目录</button>
       <div class="view-switch" aria-label="阅读视图">
-        <button id="readMode" type="button" aria-pressed="true">阅读全文</button>
-        <button id="mapMode" type="button" aria-pressed="false">路线图</button>
+        <button id="mapMode" type="button" aria-pressed="true">证明导图</button>
+        <button id="readMode" type="button" aria-pressed="false">阅读全文</button>
       </div>
-      <span class="toolbar-caption" id="viewCaption">按原评论顺序阅读</span>
-      <button id="refreshBtn" type="button">刷新</button>
+      <span class="toolbar-caption" id="viewCaption"></span>
+      <button id="refreshBtn" type="button" aria-label="刷新" title="刷新" class="icon-btn"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
     </div>
 
+    <section id="previewStatus" class="preview-status" aria-label="拆回范围" hidden>
+      <div id="restoreActions" class="restore-actions" hidden>
+        <strong id="restoreCount">拆回预览</strong>
+        <button type="button" id="nextRestoreNote" hidden>下一张</button>
+        <button type="button" id="restoreProof">拆回子卡</button>
+      </div>
+      <div id="proofWarnings" class="proof-warnings" hidden></div>
+    </section>
     <main id="loadingView" class="loading-view">
       <strong>正在读取证明内容</strong>
       <span>文字、图片与手写将一起显示。</span>
@@ -68,7 +76,6 @@
 
       <section class="canvas-panel" id="canvasPanel" aria-label="证明路线图" hidden>
         <div class="canvas-header">
-          <strong>证明路线图</strong>
           <span id="canvasMeta"></span>
           <div class="map-tools">
             <button class="icon-btn" id="zoomOut" type="button" title="缩小" aria-label="缩小">−</button>
@@ -85,6 +92,10 @@
             <div id="nodesLayer"></div>
           </div>
         </div>
+        <aside class="map-detail" id="mapDetail" aria-label="当前节点的正文" hidden>
+          <div class="map-detail-heading"><strong id="detailTitle"></strong><button type="button" id="detailClose" class="icon-btn" title="收起正文" aria-label="收起正文">×</button></div>
+          <div class="map-detail-body" id="detailBody"></div>
+        </aside>
       </section>
 
     </main>
@@ -103,6 +114,7 @@
     <div class="media-scroll" id="mediaScroll"><img id="mediaImage" alt="" /></div>
   </div>
   <script src="./scripts/proof-structure-workbench/vendor/marked.js"></script>
+  <script src="./KnowledgeBaseProofOrder.js"></script>
   <script src="./scripts/proof-structure-workbench/core.js"></script>
   <script src="./scripts/proof-structure-workbench/app.js"></script>
   <script defer src="./scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js"></script>

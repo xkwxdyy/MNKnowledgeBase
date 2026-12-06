@@ -5,57 +5,35 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <title>模板工作台</title>
+  <link rel="stylesheet" href="./styles/workbench-tokens.css" />
   <style>
     :root {
       color-scheme: light dark;
       accent-color: var(--blue);
-      --bg: #f5f7fb;
-      --panel: #ffffff;
-      --surface-soft: #fbfcff;
-      --line: #d9e0ea;
-      --border-hover: #b8c4d9;
-      --button-hover-bg: #f8faff;
-      --text: #1d2330;
-      --muted: #697386;
-      --blue: #2f6fed;
-      --blue-hover: #245cd1;
-      --blue-soft: #e8f0ff;
-      --quick-border: #bfd2ff;
-      --quick-ink: #173f91;
-      --quick-hover-bg: #e1ecff;
-      --quick-hover-border: #9cbcf8;
-      --green: #1f8f62;
-      --orange: #c46a17;
-      --confirm-bg: #fff7ed;
-      --confirm-ink: #9a4a09;
-      --danger: #b42318;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --bg: var(--color-canvas);
+      --panel: var(--color-paper);
+      --surface-soft: var(--color-paper-2);
+      --line: var(--color-rule);
+      --border-hover: var(--color-rule-strong);
+      --button-hover-bg: var(--color-paper-2);
+      --text: var(--color-ink);
+      --muted: var(--color-muted);
+      --blue: var(--color-accent);
+      --blue-hover: var(--color-accent-strong);
+      --blue-soft: var(--color-accent-soft);
+      --quick-border: var(--color-rule);
+      --quick-ink: var(--color-accent-strong);
+      --quick-hover-bg: var(--color-paper-3);
+      --quick-hover-border: var(--color-accent);
+      --green: var(--color-accent-strong);
+      --orange: var(--color-amber);
+      --confirm-bg: var(--color-amber-soft);
+      --confirm-ink: var(--color-amber);
+      --danger: var(--color-red);
+      font-family: var(--font-body);
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #141821;
-        --panel: #1c222e;
-        --surface-soft: #222938;
-        --line: #30394b;
-        --border-hover: #495772;
-        --button-hover-bg: #252d3d;
-        --text: #ebeff7;
-        --muted: #98a3b8;
-        --blue: #5890ff;
-        --blue-hover: #73a3ff;
-        --blue-soft: rgba(88, 144, 255, 0.16);
-        --quick-border: rgba(88, 144, 255, 0.36);
-        --quick-ink: #a8c7ff;
-        --quick-hover-bg: rgba(88, 144, 255, 0.24);
-        --quick-hover-border: rgba(88, 144, 255, 0.54);
-        --green: #3dd68c;
-        --orange: #f5a524;
-        --confirm-bg: rgba(245, 165, 36, 0.16);
-        --confirm-ink: #fbd38d;
-        --danger: #f97066;
-      }
-    }
+
 
     * {
       box-sizing: border-box;
@@ -76,14 +54,18 @@
       margin: 0;
       background: var(--bg);
       color: var(--text);
-      font-size: 14px;
+      font-size: var(--text-md);
       -webkit-text-size-adjust: 100%;
     }
 
     .app {
-      min-height: 100vh;
+      height: 100vh;
+      height: 100dvh;
       display: grid;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+      width: 100%;
     }
 
     .topbar {
@@ -91,7 +73,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding: 14px 18px;
+      padding: var(--space-3) var(--space-4);
       border-bottom: 1px solid var(--line);
       background: var(--panel);
     }
@@ -101,7 +83,8 @@
       align-items: center;
       justify-content: flex-end;
       gap: 10px;
-      min-width: 270px;
+      min-width: 0;
+      flex-wrap: wrap;
     }
 
     .title {
@@ -118,7 +101,7 @@
     }
 
     .status {
-      min-width: 160px;
+      min-width: 0;
       color: var(--muted);
       text-align: right;
       font-size: 13px;
@@ -136,31 +119,23 @@
     .close-mode-btn.active {
       border-color: var(--blue);
       background: var(--blue);
-      color: #fff;
+      color: var(--color-accent-ink);
     }
 
     .workspace {
-      padding: 14px;
+      padding: var(--space-4);
+      overflow-y: auto;
+      min-height: 0;
     }
 
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
       max-width: 920px;
       margin: 0 auto;
       min-width: 0;
       overflow: hidden;
-    }
-
-    .panel__header {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--line);
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
     }
 
     .panel__body {
@@ -182,7 +157,7 @@
     select {
       width: 100%;
       border: 1px solid var(--line);
-      border-radius: 6px;
+      border-radius: var(--radius-md);
       background: var(--panel);
       color: var(--text);
       font: inherit;
@@ -196,25 +171,25 @@
       resize: vertical;
       overscroll-behavior: contain;
       scrollbar-gutter: stable;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: var(--font-mono);
     }
 
     .base-title-input {
-      min-height: 76px;
+      min-height: 60px;
       font-family: inherit;
       font-size: 15px;
       line-height: 1.55;
     }
 
     .template-input {
-      min-height: 132px;
+      min-height: 96px;
     }
 
     input:focus,
     textarea:focus,
     select:focus {
       border-color: var(--blue);
-      box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.12);
+      box-shadow: 0 0 0 3px var(--color-focus-ring);
     }
 
     .hint {
@@ -234,11 +209,11 @@
 
     button {
       border: 1px solid var(--line);
-      border-radius: 6px;
+      border-radius: var(--radius-md);
       background: var(--panel);
       color: var(--text);
       font: inherit;
-      min-height: 36px;
+      min-height: var(--control-height);
       padding: 8px 10px;
       cursor: pointer;
       user-select: none;
@@ -284,7 +259,7 @@
     .mode-btn[aria-pressed="true"] {
       border-color: var(--blue);
       background: var(--blue);
-      color: #fff;
+      color: var(--color-accent-ink);
       font-weight: 700;
     }
 
@@ -301,13 +276,13 @@
       background: var(--confirm-bg);
       color: var(--confirm-ink);
       font-weight: 700;
-      box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.2);
+      box-shadow: 0 0 0 2px var(--color-amber-soft);
     }
 
     .preview-block {
       margin: 14px 0;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
       overflow: hidden;
       background: var(--surface-soft);
     }
@@ -338,7 +313,7 @@
 
     .preview-item {
       border: 1px solid var(--line);
-      border-radius: 6px;
+      border-radius: var(--radius-md);
       padding: 9px 10px;
       background: var(--panel);
     }
@@ -360,15 +335,17 @@
       align-items: center;
       justify-content: flex-end;
       gap: 10px;
-      margin-top: 14px;
-      padding-top: 14px;
+      margin: 0;
+      padding: var(--space-3) max(var(--space-4), calc((100vw - 920px) / 2 + 14px));
+      padding-bottom: max(var(--space-3), env(safe-area-inset-bottom));
+      background: var(--panel);
       border-top: 1px solid var(--line);
     }
 
     .primary {
       border-color: var(--blue);
       background: var(--blue);
-      color: #fff;
+      color: var(--color-accent-ink);
       font-weight: 650;
     }
 
@@ -385,7 +362,7 @@
     .empty {
       color: var(--muted);
       border: 1px dashed var(--line);
-      border-radius: 6px;
+      border-radius: var(--radius-md);
       padding: 16px;
       text-align: center;
       text-wrap: pretty;
@@ -401,7 +378,7 @@
 
     @media (pointer: coarse) {
       button {
-        min-height: 44px;
+        min-height: var(--control-touch);
         padding: 10px 12px;
       }
     }
@@ -411,15 +388,18 @@
       .segmented {
         grid-template-columns: 1fr 1fr;
       }
-      .topbar {
-        align-items: flex-start;
-        flex-direction: column;
-      }
+      .topbar { gap: var(--space-2); flex-wrap: wrap; }
+      .topbar > div:first-child { flex: 1 1 160px; min-width: 0; }
+      .footer-actions .primary { flex: 1; }
+      .quick-btn:last-child { grid-column: 1 / -1; }
       .top-actions {
         justify-content: space-between;
-        width: 100%;
         min-width: 0;
+        flex: 1 1 auto;
       }
+      .status { font-size: var(--text-sm); }
+      .workspace { padding: var(--space-3); }
+      .target { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -448,9 +428,6 @@
 
     <main class="workspace">
       <section class="panel">
-        <div class="panel__header">
-          <span>模板生成</span>
-        </div>
         <div class="panel__body">
           <div class="field">
             <label for="baseTitleInput">基准标题</label>
@@ -490,13 +467,14 @@
             <div class="hint" id="actionHint">单击切换预览；再次点击当前生成模式（或点下方主按钮）立即创建。</div>
           </div>
 
-          <div class="footer-actions">
-            <button class="secondary" id="resetBtn" type="button">重置</button>
-            <button class="primary" id="createBtn" type="button" disabled>按当前模式创建</button>
-          </div>
+
         </div>
       </section>
     </main>
+    <div class="footer-actions">
+      <button class="secondary" id="resetBtn" type="button">重置</button>
+      <button class="primary" id="createBtn" type="button" disabled>按当前模式创建</button>
+    </div>
   </div>
 
   <script>

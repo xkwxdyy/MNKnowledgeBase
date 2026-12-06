@@ -77,7 +77,6 @@
       if (!submitted) return false;
 
       // 显示操作提示
-      showToast(`正在提取 ${sorted.length} 条评论...`);
 
       // 清空选择
       clearSelection();
@@ -95,108 +94,22 @@
       return state.comments[index];
     }
 
-    function classifyDeleteIndices(sortedIndices) {
-      const linkIndices = [];
-      const normalIndices = [];
-
-      sortedIndices.forEach((index) => {
-        const comment = getCommentByIndex(index);
-        if (comment && (comment.type === 'linkComment' || comment.type === 'linkToNote')) {
-          linkIndices.push(index);
-        } else {
-          normalIndices.push(index);
-        }
-      });
-
-      return { linkIndices, normalIndices };
+    function selectionCanRemoveBacklinks(indices) {
+      return Array.from(indices).some(index => getCommentByIndex(index)?.canRemoveBacklink === true);
     }
 
-    function logDeleteClassification(linkIndices, normalIndices) {
-      if (linkIndices.length > 0) {
-        debugLog(`[HTML] 双向删除链接评论 -> indices=${linkIndices}`);
-      }
-      if (normalIndices.length > 0) {
-        debugLog(`[HTML] 普通删除评论 -> indices=${normalIndices}`);
-      }
-    }
-
-    function performDeleteByClassification(noteId, sortedIndices, linkIndices, normalIndices) {
-      const deleteIndices = getUniqueSortedIndices(sortedIndices, { descending: true });
-      if (linkIndices.length > 0) {
-        return Bridge.deleteBidirectionalLinks(noteId, deleteIndices);
-      } else if (normalIndices.length > 0) {
-        return Bridge.deleteComments(noteId, deleteIndices);
-      }
-      return false;
-    }
-
-    function showDeleteProgressToast(totalCount, linkIndices, normalIndices) {
-      if (linkIndices.length > 0 && normalIndices.length > 0) {
-        showToast(`正在删除 ${totalCount} 条评论（${linkIndices.length} 条双向删除，${normalIndices.length} 条普通删除）...`);
-      } else if (linkIndices.length > 0) {
-        showToast(`正在双向删除 ${linkIndices.length} 条链接评论...`);
-      } else {
-        showToast(`正在删除 ${normalIndices.length} 条评论...`);
-      }
-    }
-
-    function confirmDelete(indices) {
-      const sorted = getUniqueSortedIndices(indices);
-      if (sorted.length === 0) {
-        showToast('请先选择评论');
-        return;
-      }
-
-      debugLog(`[HTML] deleteConfirmed -> indices=${sorted}`);
+    function submitCommentDeletion(indices, { removeBacklinks = false } = {}) {
+      const sorted = requireSelectedIndices(indices, { descending: true });
+      if (!sorted) return false;
       const noteId = requireNoteId();
-      if (!noteId) return;
+      if (!noteId) return false;
 
-      const { linkIndices, normalIndices } = classifyDeleteIndices(sorted);
-      logDeleteClassification(linkIndices, normalIndices);
-      const submitted = performDeleteByClassification(noteId, sorted, linkIndices, normalIndices);
-      if (!submitted) return false;
-      showDeleteProgressToast(sorted.length, linkIndices, normalIndices);
-      clearSelection();
-      return true;
+      const submitted = removeBacklinks
+        ? Bridge.deleteBidirectionalLinks(noteId, sorted)
+        : Bridge.deleteComments(noteId, sorted);
+      if (submitted) clearSelection();
+      return submitted;
     }
-
-    // ========================================
-	    // 普通删除（不删除反向链接）
-	    // ========================================
-    function handleNormalDelete() {
-      const sorted = requireSelectedIndices(state.selectedIndices, { descending: true });
-      if (!sorted) return;
-
-      debugLog(`[HTML] handleNormalDelete -> indices=${sorted}`);
-
-      // 执行删除操作（调用 Native Bridge）
-      const noteId = requireNoteId();
-      if (!noteId) return;
-
-	      // 单击：不区分类型，全部用普通删除
-		      const submitted = Bridge.deleteComments(noteId, sorted);
-		      if (!submitted) return false;
-
-	      // 显示操作提示
-	      showToast(`正在删除 ${sorted.length} 条评论（普通删除，不删除反向链接）...`);
-
-      // 清空选择
-	      clearSelection();
-	      return true;
-
-	      // 注意：Native 端会在操作完成后自动调用 Bridge.loadCommentData() 刷新数据
-	    }
-
-	    // ========================================
-	    // 双向删除（删除反向链接）
-	    // ========================================
-	    function handleBidirectionalDelete() {
-	      const indices = requireSelectedIndices(state.selectedIndices);
-	      if (!indices) return;
-
-	      // 复用原有 delete 逻辑：链接评论走双向删除，其它评论走普通删除
-	      confirmDelete(indices);
-	    }
 
     // ========================================
     // 更新链接
@@ -228,7 +141,6 @@
       if (!submitted) return false;
 
       // 显示操作提示
-      showToast('正在更新链接...');
 
       // 清空选择
       clearSelection();
@@ -252,7 +164,6 @@
       const submitted = Bridge.updateCommentLink(noteId, [normalizedCommentIndex], normalizedLinkIndex);
       if (!submitted) return false;
 
-      showToast('正在更新链接...');
       return true;
     }
 
@@ -273,7 +184,6 @@
       const submitted = Bridge.replacePlaceholderLink(noteId, [normalizedCommentIndex], normalizedLinkIndex);
       if (!submitted) return false;
 
-      showToast('正在核对占位卡片...');
       return true;
     }
 
@@ -396,7 +306,7 @@
           dom.batchDeleteSummary.textContent = '请选择要删除的评论类型';
         } else {
           const labels = selectedKeys.map((key) => batchDeleteFilters[key].label).join('、');
-          dom.batchDeleteSummary.textContent = `将删除 ${matchedIndices.length} 条评论：${labels}`;
+          dom.batchDeleteSummary.textContent = `将从当前卡片移除 ${matchedIndices.length} 条评论：${labels}`;
         }
       }
     }
@@ -433,7 +343,7 @@
       }
 
       debugLog(`[HTML] batchDelete -> keys=${selectedKeys.join(',')}, indices=${indices}`);
-      const submitted = confirmDelete(indices);
+      const submitted = submitCommentDeletion(indices);
       if (submitted) closeBatchDeleteModal();
     }
 

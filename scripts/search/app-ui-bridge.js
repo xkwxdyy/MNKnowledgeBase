@@ -20,9 +20,11 @@ function handleBridgeSetSearchResults(results, options = {}) {
           if (dom.searchInput) {
             dom.searchInput.value = text;
           }
+          if (typeof syncClearSearchInputButton === 'function') {
+            syncClearSearchInputButton();
+          }
           scheduleSearch({ triggerNative: false });
           if (options.focus) {
-            expandFiltersForSearchInput();
             focusSearchInput({ bypassSuppression: true, ensure: true });
           }
           return true;
@@ -102,6 +104,7 @@ function handleBridgeSetSearchResults(results, options = {}) {
             setSearchResults: handleBridgeSetSearchResults,
             appendSearchResults: handleBridgeAppendSearchResults,
             setSearchQuery: handleBridgeSetSearchQuery,
+            completeSearchCardLookup,
             locateCardById(noteId, options = {}) {
               return locateCardById(noteId, options);
             },

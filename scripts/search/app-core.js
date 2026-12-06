@@ -308,20 +308,128 @@ const COLOR_INDEX_PALETTE = {
 
 // 假数据：本地预览用，真实环境通过原生注入
 const FAKE_CARDS = [
-  { id: 'card-1001', title: '机器学习概述', type: '定义', color: '#7bb8ff', searchText: '机器学习 基本概念 监督学习 无监督学习' },
-  { id: 'card-1002', title: '深度学习与神经网络', type: '命题', color: '#5569ff', searchText: '深度学习 神经网络 卷积神经网络 CNN RNN 表征 学习' },
-  { id: 'card-1003', title: '支持向量机（SVM）', type: '定义', color: '#ff7b7b', searchText: '支持向量机 SVM 分类 算法' },
-  { id: 'card-1004', title: '自然语言处理简介', type: '思想方法', color: '#5bd0a9', searchText: '自然语言处理 NLP 词向量 BERT' },
-  { id: 'card-1005', title: '卷积 神经 网络 详解', type: '归类', classificationSubtype: '命题', color: '#ffd07b', searchText: '卷积 神经 网络 卷积 池化' },
-  { id: 'card-1006', title: '优化算法对比', type: '思想方法', color: '#5bd0a9', searchText: '梯度下降 Adam RMSprop 优化 学习率 调度' },
+  {
+    id: 'card-1001',
+    title: '机器学习概述',
+    type: '定义',
+    color: '#7bb8ff',
+    prefix: '统计学习理论 › 基礎体系',
+    titleLinkWords: ['监督学习', '无监督学习', '经验风险最小化'],
+    keywords: ['假设空间', '泛化误差', '归纳偏置'],
+    excerptArea: '机器学习研究如何从有限观测样本中学习映射规律，核心目标是在未知测试分布上实现低泛化误差，而非仅仅拟合训练样本。',
+    indexSource: 'main',
+    searchText: '机器学习 基本概念 监督学习 无监督学习',
+  },
+  {
+    id: 'card-1002',
+    title: '深度学习与神经网络',
+    type: '命题',
+    parentId: 'card-1001',
+    color: '#5569ff',
+    prefix: '机器学习概述 › 表征学习',
+    titleLinkWords: ['多层感知机', '卷积神经网络 CNN', '循环神经网络 RNN'],
+    keywords: ['层次化特征', '反向传播', '万有逼近定理'],
+    excerptArea: '深层神经网络通过多层非线性复合变换，将高维原始输入逐步映射为具有语义不变性的分布式表征，并在参数共享下显著提升样本效率。',
+    indexSource: 'main',
+    searchText: '深度学习 神经网络 卷积神经网络 CNN RNN 表征 学习',
+  },
+  {
+    id: 'card-1003',
+    title: '支持向量机（SVM）',
+    type: '定义',
+    parentId: 'card-1001',
+    color: '#ff7b7b',
+    prefix: '机器学习概述 › 最大间隔分类器',
+    titleLinkWords: ['间隔最大化', '核技巧 Kernel Trick', '支持向量'],
+    keywords: ['凸二次规划', 'Lagrange 对偶', '再生核 Hilbert 空间'],
+    excerptArea: '支持向量机通过最大化分类超平面到最近样本点的几何间隔来求解最优分割超平面；结合正定核函数后可隐式映射至高维特征空间。',
+    indexSource: 'main',
+    searchText: '支持向量机 SVM 分类 算法',
+  },
+  {
+    id: 'card-1004',
+    title: '自然语言处理简介',
+    type: '思想方法',
+    parentId: 'card-1002',
+    color: '#5bd0a9',
+    prefix: '深度学习与神经网络 › 序列建模',
+    titleLinkWords: ['分布式词向量', '语言模型', '预训练 BERT'],
+    keywords: ['上下文表征', '自监督预训练', '序列到序列'],
+    excerptArea: '从离散符号匹配转向连续稠密向量空间中的上下文动态表征，利用大规模无标注语料的自监督预训练捕获句法与语义结构。',
+    indexSource: 'main',
+    searchText: '自然语言处理 NLP 词向量 BERT',
+  },
+  {
+    id: 'card-1005',
+    title: '卷积 神经 网络 详解',
+    type: '归类',
+    classificationSubtype: '命题',
+    parentId: 'card-1002',
+    color: '#ffd07b',
+    prefix: '深度学习与神经网络 › 空间归纳偏置',
+    titleLinkWords: ['局部感受野', '权值共享', '平移等变性'],
+    keywords: ['卷积算子', '汇聚池化', '多尺度特征图'],
+    excerptArea: '汇总卷积神经网络（CNN）中关于平移等变性、感受野扩张速率以及通道注意力耦合的核心命题与结构推演。',
+    indexSource: 'main',
+    searchText: '卷积 神经 网络 卷积 池化',
+  },
+  {
+    id: 'card-1006',
+    title: '优化算法对比',
+    type: '思想方法',
+    parentId: 'card-1002',
+    color: '#5bd0a9',
+    prefix: '深度学习与神经网络 › 非凸优化',
+    titleLinkWords: ['随机梯度下降 SGD', '动量法 Momentum', '自适应矩估计 Adam'],
+    keywords: ['一阶矩', '二阶矩预条件', '学习率热身'],
+    excerptArea: '对比 SGD、Momentum、RMSprop 与 Adam 在鞍点逃逸、病态曲率适应及泛化平坦度上的优劣，明确不同架构下的首选优化策略。',
+    indexSource: 'main',
+    searchText: '梯度下降 Adam RMSprop 优化 学习率 调度',
+  },
   { id: 'card-1007', title: '检索系统概念', type: '定义', color: '#7bb8ff', searchText: '信息检索 搜索 排序 倒排索引 查询 扩展' },
-  { id: 'card-1008', title: '注意力机制（Attention）', type: '命题', color: '#5569ff', searchText: '注意力 机制 Transformer 自注意力' },
-  { id: 'card-1009', title: '半监督学习实例', type: '例子', color: '#8f7bff', searchText: '半监督 学习 实例 应用' },
-  { id: 'card-1010', title: 'Evaluation Metrics', type: '定义', color: '#7bb8ff', searchText: 'precision recall F1 score 混淆矩阵' },
-  { id: 'card-1011', title: 'Neural Network Architectures', type: '归类', classificationSubtype: '例子', color: '#ffd07b', searchText: 'MLP CNN RNN Transformer architectures' },
-  { id: 'card-1012', title: 'Embedding Techniques', type: '例子', color: '#8f7bff', searchText: '词向量 embedding word2vec GloVe BERT' },
-  { id: 'card-2001', title: '复 Hilbert 空间 中的性质', type: '命题', color: '#5569ff', searchText: 'Hilbert 空间 复 数 线性 代数 内积 空间' },
-  { id: 'card-2002', title: '实 Hilbert 空间 示例', type: '命题', color: '#5569ff', searchText: 'Hilbert 空间 实 数 例子 正交 基' },
+  {
+    id: 'card-1008',
+    title: '注意力机制（Attention）',
+    type: '命题',
+    parentId: 'card-1004',
+    color: '#5569ff',
+    prefix: '自然语言处理简介 › 动态路由',
+    titleLinkWords: ['缩放点积注意力', '多头注意力 MHA', 'Transformer'],
+    keywords: ['Query-Key-Value', '长程依赖', '位置编码'],
+    excerptArea: '通过计算查询向量与键向量的相似度分布对值向量进行动态加权聚合，将任意位置间的交互路径长度缩短为 O(1)。',
+    indexSource: 'main',
+    searchText: '注意力 机制 Transformer 自注意力',
+  },
+  { id: 'card-1009', title: '半监督学习实例', type: '例子', parentId: 'card-1001', color: '#8f7bff', searchText: '半监督 学习 实例 应用' },
+  { id: 'card-1010', title: 'Evaluation Metrics', type: '定义', parentId: 'card-1001', color: '#7bb8ff', searchText: 'precision recall F1 score 混淆矩阵' },
+  { id: 'card-1011', title: 'Neural Network Architectures', type: '归类', classificationSubtype: '例子', parentId: 'card-1002', color: '#ffd07b', searchText: 'MLP CNN RNN Transformer architectures' },
+  { id: 'card-1012', title: 'Embedding Techniques', type: '例子', parentId: 'card-1004', color: '#8f7bff', searchText: '词向量 embedding word2vec GloVe BERT' },
+  {
+    id: 'card-2001',
+    title: '复 Hilbert 空间 中的性质',
+    type: '命题',
+    parentId: 'card-2109',
+    color: '#5569ff',
+    prefix: '泛函分析入门提纲 › 内积空间',
+    titleLinkWords: ['极化恒等式', '平行四边形法则', 'Riesz 表示定理'],
+    keywords: ['共轭对称', '正交投影', '自伴算子'],
+    excerptArea: '在复 Hilbert 空间中，半双线性形式可由其二次型通过极化恒等式唯一确定；且有界线性算子为自伴算子当且仅当其二次型恒为实数。',
+    indexSource: 'main',
+    searchText: 'Hilbert 空间 复 数 线性 代数 内积 空间',
+  },
+  {
+    id: 'card-2002',
+    title: '实 Hilbert 空间 示例',
+    type: '命题',
+    parentId: 'card-2109',
+    color: '#5569ff',
+    prefix: '泛函分析入门提纲 › 内积空间',
+    titleLinkWords: ['完备正交系', 'Parseval 等式', 'Fourier 展开'],
+    keywords: ['可分空间', 'Gram-Schmidt 正交化'],
+    excerptArea: '实可分 Hilbert 空间均等距同构于 l^2(R)，任意元素关于完备正交规范基的 Fourier 级数在范数意义下无条件收敛。',
+    indexSource: 'main',
+    searchText: 'Hilbert 空间 实 数 例子 正交 基',
+  },
   { id: 'card-2003', title: '多项式 回归 的鲁棒性', type: '思想方法', color: '#5bd0a9', searchText: '回归 多项式 回归 过拟合 正则化' },
   { id: 'card-2004', title: '噪声 分析 方法', type: '思想方法', color: '#5bd0a9', searchText: '噪声 信号 过滤 去噪 谱 分析' },
   { id: 'card-2005', title: '异常 值 检测 技术', type: '思想方法', color: '#5bd0a9', searchText: '异常 值 检测 异常 数据 离群 点' },
@@ -421,9 +529,11 @@ window.state = {
   filteredCardLookup: new Map(),
   // 局部搜索（以选中卡片为临时根目录搜索子孙卡片）
   localSearchRootId: null,
+  localSearchScopeRootIds: [],
   localSearchRootTitle: '',
   localSearchDescendantIds: new Set(),
   localSearchLoading: false,
+  localSearchError: '',
   localSearchRequestId: '',
   aiRecommendationLookup: new Map(),
   activePresets: new Set(),
@@ -516,6 +626,8 @@ window.state = {
             template: null,
           },
           sidebarActiveOperation: 'merge',
+          workbenchTab: 'all',
+          workbenchDetent: 'half',
           sidebarWidth: null,
           sidebarResizeSession: null,
         };
@@ -529,12 +641,15 @@ window.dom = {
   classificationSection: document.querySelector('[data-section="classification"]'),
   filtersPanel: document.getElementById('filtersPanel'),
   filtersBackdrop: document.getElementById('filtersBackdrop'),
+  filtersLiveCount: document.getElementById('filtersLiveCount'),
+  filtersDoneBtn: document.getElementById('filtersDoneBtn'),
   presetBar: document.getElementById('presetBar'),
   typeBar: document.getElementById('typeBar'),
   classificationBar: document.getElementById('classificationBar'),
   negativeBar: document.getElementById('negativeBar'),
   results: document.getElementById('results'),
   searchInput: document.getElementById('searchInput'),
+  clearSearchInputBtn: document.getElementById('clearSearchInputBtn'),
   searchHistoryDropdown: document.getElementById('searchHistoryDropdown'),
   aiCardSearchBtn: document.getElementById('aiCardSearchBtn'),
   aiCardSearchPanel: document.getElementById('aiCardSearchPanel'),
@@ -564,6 +679,16 @@ window.dom = {
   aiRecommendList: document.getElementById('aiRecommendList'),
   aiRecommendClearBtn: document.getElementById('aiRecommendClearBtn'),
   sidebar: document.getElementById('sidebar'),
+  workbenchTallBtn: document.getElementById('workbenchTallBtn'),
+  bottomDock: document.getElementById('bottomDock'),
+  dockCardType: document.getElementById('dockCardType'),
+  dockCardTitle: document.getElementById('dockCardTitle'),
+  dockPosition: document.getElementById('dockPosition'),
+  dockPrevBtn: document.getElementById('dockPrevBtn'),
+  dockNextBtn: document.getElementById('dockNextBtn'),
+  dockDeselectBtn: document.getElementById('dockDeselectBtn'),
+  dockInspectBtn: document.getElementById('dockInspectBtn'),
+  dockOrganizeBtn: document.getElementById('dockOrganizeBtn'),
   sidebarResizeHandle: document.getElementById('sidebarResizeHandle'),
   sidebarToggle: document.getElementById('sidebarToggle'),
   sidebarOverlay: document.getElementById('sidebarOverlay'),
@@ -621,6 +746,7 @@ let typeBarStructureKey = '';
 let classificationBarStructureKey = '';
 let activeFilterTaskToken = 0;
 let pendingFilterTaskHandle = null;
+let pendingSearchCardLookup = null;
 let pendingResultRenderHandle = null;
 let activeResultRenderToken = 0;
 let pendingSearchDispatchHandle = null;
@@ -786,6 +912,7 @@ function buildCardRenderSignature(card) {
     return '';
   }
 
+  const sourceCard = getCardRenderSource(card) || card;
   return [
     normalizeCardId(card.id),
     card.title || '',
@@ -793,6 +920,9 @@ function buildCardRenderSignature(card) {
     card.__mnkbHighlightKey || '',
     card.type || '',
     card.classificationSubtype || '',
+    sourceCard.prefix || '',
+    sourceCard.parentId || '',
+    sourceCard.excerptArea || '',
     card.__mnkbAISearch?.roleLabel || '',
     card.__mnkbAISearch?.reason || '',
     card.__mnkbAISearch?.score || '',
@@ -1190,6 +1320,10 @@ function shouldUseChunkedResultRender(totalItems) {
 
 function cancelPendingFilterTask() {
   state.isFilteringResults = false;
+  if (pendingSearchCardLookup) {
+    clearTimeout(pendingSearchCardLookup.timeout);
+    pendingSearchCardLookup = null;
+  }
   if (pendingFilterTaskHandle === null) return;
   if (typeof window.cancelAnimationFrame === 'function') {
     window.cancelAnimationFrame(pendingFilterTaskHandle);
@@ -1328,12 +1462,29 @@ function updateAutoCloseModeButton() {
   const btn = document.getElementById('autoCloseModeBtn');
   if (!btn) return;
 
+  const query = typeof btn.querySelector === 'function' ? btn.querySelector.bind(btn) : null;
+  const labelNode = query ? query('.auto-close-btn__label') : null;
+  const closeIcon = query ? query('[data-mode-icon="close"]') : null;
+  const keepIcon = query ? query('[data-mode-icon="keep"]') : null;
+
   if (state.autoCloseMode) {
-    btn.textContent = '↘ 操作后关闭';
+    if (labelNode) {
+      labelNode.textContent = '操作后关闭';
+      if (closeIcon) closeIcon.hidden = false;
+      if (keepIcon) keepIcon.hidden = true;
+    } else {
+      btn.textContent = '操作后关闭';
+    }
     btn.title = '当前：操作后关闭窗口\n点击切换为：保持窗口打开';
     btn.setAttribute('aria-pressed', 'true');
   } else {
-    btn.textContent = '📌 保持窗口';
+    if (labelNode) {
+      labelNode.textContent = '保持窗口';
+      if (closeIcon) closeIcon.hidden = true;
+      if (keepIcon) keepIcon.hidden = false;
+    } else {
+      btn.textContent = '保持窗口';
+    }
     btn.title = '当前：保持窗口打开\n点击切换为：操作后关闭窗口';
     btn.setAttribute('aria-pressed', 'false');
   }
@@ -1748,11 +1899,7 @@ function applySidebarWidth(width, { save = true } = {}) {
   state.sidebarWidth = normalizedWidth;
 
   if (dom.sidebar) {
-    if (normalizedWidth && !isCompactLayout()) {
-      dom.sidebar.style.width = `${normalizedWidth}px`;
-    } else {
-      dom.sidebar.style.removeProperty('width');
-    }
+    dom.sidebar.style.removeProperty('width');
   }
 
   if (save) {
@@ -1768,8 +1915,7 @@ function applySidebarWidth(width, { save = true } = {}) {
   }
 
   if (dom.sidebarResizeHandle) {
-    const disabled = isCompactLayout() || isSidebarHidden();
-    dom.sidebarResizeHandle.style.display = disabled ? 'none' : '';
+    dom.sidebarResizeHandle.style.display = 'none';
   }
 }
 
@@ -1789,6 +1935,7 @@ function saveLocalSearchRoot() {
       localStorage.setItem(LOCAL_SEARCH_ROOT_KEY, JSON.stringify({
         rootId: state.localSearchRootId,
         rootTitle: state.localSearchRootTitle,
+        scopeRootIds: state.localSearchScopeRootIds,
       }));
     } else {
       localStorage.removeItem(LOCAL_SEARCH_ROOT_KEY);
@@ -1806,11 +1953,25 @@ function loadLocalSearchRoot() {
       if (parsed && parsed.rootId) {
         state.localSearchRootId = parsed.rootId;
         state.localSearchRootTitle = parsed.rootTitle || '';
+        state.localSearchScopeRootIds = Array.isArray(parsed.scopeRootIds) ? parsed.scopeRootIds : [];
       }
     }
   } catch (error) {
     console.warn('加载局部搜索根卡片失败', error);
   }
+}
+
+function failLocalSearch(message) {
+  // Keep the failed root active: an empty membership must never become a global search.
+  bumpSearchExecutionRevision('localSearchFailed');
+  state.localSearchLoading = false;
+  state.localSearchError = String(message || '局部搜索失败，请重试');
+  state.localSearchRequestId = `failed-local-search-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  state.localSearchDescendantIds = new Set();
+  saveLocalSearchRoot();
+  scheduleSearch({ triggerNative: false });
+  renderLocalSearchBanner();
+  return false;
 }
 
 function handleSetDescendantCardIds(payload) {
@@ -1820,12 +1981,8 @@ function handleSetDescendantCardIds(payload) {
     console.warn('忽略局部搜索响应：当前没有活动根卡片');
     return false;
   }
-  if (!rootId) {
-    state.localSearchLoading = false;
-    showToast('局部搜索失败：未收到根卡片信息');
-    deactivateLocalSearch();
-    return false;
-  }
+  if (responseRequestId && state.localSearchRequestId && responseRequestId !== state.localSearchRequestId) return false;
+  if (!rootId) return failLocalSearch('局部搜索失败：未收到根卡片信息');
   if (rootId !== String(state.localSearchRootId)) {
     console.warn('忽略过期局部搜索响应：根卡片不匹配');
     return false;
@@ -1835,18 +1992,11 @@ function handleSetDescendantCardIds(payload) {
     return false;
   }
   state.localSearchLoading = false;
-  if (payload && payload.error) {
-    showToast(`局部搜索失败：${payload.error}`);
-    deactivateLocalSearch();
-    return false;
-  }
+  if (payload && payload.error) return failLocalSearch(`局部搜索失败：${payload.error}`);
+  state.localSearchError = '';
   const ids = Array.isArray(payload && payload.descendantIds) ? payload.descendantIds : [];
+  bumpSearchExecutionRevision('localSearchScope');
   state.localSearchDescendantIds = new Set(ids.filter(Boolean).map(String));
-  if (state.localSearchDescendantIds.size === 0) {
-    showToast('该卡片下没有子孙卡片');
-  } else {
-    showMinorSuccessToast(`已限定到 ${state.localSearchDescendantIds.size} 张子孙卡片`, 1000);
-  }
   saveLocalSearchRoot();
   scheduleSearch({ triggerNative: false });
   renderLocalSearchBanner();
@@ -1859,35 +2009,35 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
   bumpSearchExecutionRevision('activateLocalSearch');
   const requestId = `local-search-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   state.localSearchRootId = id;
+  state.localSearchScopeRootIds = Array.isArray(options.scopeRootIds) ? Array.from(new Set(options.scopeRootIds.filter(Boolean).map(String))) : [];
   state.localSearchRootTitle = String(rootTitle || '').trim() || '未命名卡片';
   state.localSearchLoading = true;
+  state.localSearchError = '';
   state.localSearchDescendantIds = new Set();
   state.localSearchRequestId = requestId;
-  showToast('正在收集子孙卡片...');
+  scheduleSearch({ triggerNative: false });
   if (window.Bridge && typeof window.Bridge.requestDescendantCardIds === 'function') {
     const dispatched = window.Bridge.requestDescendantCardIds(id, {
       requestId,
+      scopeRootIds: state.localSearchScopeRootIds,
       ...buildSearchUsageParams(id, options.usageTier),
     });
     if (dispatched === false) {
-      state.localSearchLoading = false;
-      showToast('局部搜索请求派发失败');
-      deactivateLocalSearch();
-      return;
+      return failLocalSearch('局部搜索请求派发失败，请重试');
     }
   } else {
-    state.localSearchLoading = false;
-    showToast('局部搜索功能不可用');
-    deactivateLocalSearch();
-    return;
+    return failLocalSearch('局部搜索功能不可用，请重新打开搜索面板');
   }
   renderLocalSearchBanner();
+  return true;
 }
 
 function deactivateLocalSearch() {
   bumpSearchExecutionRevision('deactivateLocalSearch');
   state.localSearchRootId = null;
+  state.localSearchScopeRootIds = [];
   state.localSearchRootTitle = '';
+  state.localSearchError = '';
   state.localSearchDescendantIds = new Set();
   state.localSearchLoading = false;
   state.localSearchRequestId = '';
@@ -1902,9 +2052,15 @@ function renderLocalSearchBanner() {
   if (!banner) return;
   if (state.localSearchRootId) {
     const title = escapeHtml(state.localSearchRootTitle);
-    const loadingDot = state.localSearchLoading ? ' <span class="local-search-loading">⏳</span>' : '';
-    banner.innerHTML = `🔍 局部搜索：<strong>${title}</strong> 的子孙卡片${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索">✕ 退出局部搜索</button>`;
+    const scopeIcon = '<svg class="ui-icon local-search-banner__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg>';
+    const loadingDot = state.localSearchLoading
+      ? ' <span class="local-search-loading" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg></span>'
+      : '';
+    const failure = state.localSearchError ? `<span role="alert">${escapeHtml(state.localSearchError)}</span><button id="retryLocalSearchBtn" class="btn" type="button">重试</button>` : '';
+    banner.innerHTML = `${failure}${scopeIcon}<span class="local-search-banner__text">局部搜索：<strong>${title}</strong> 的子孙卡片</span>${loadingDot} <button id="exitLocalSearchBtn" class="btn local-search-exit-btn" type="button" title="退出局部搜索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg><span>退出局部搜索</span></button>`;
     banner.hidden = false;
+    const retryBtn = document.getElementById('retryLocalSearchBtn');
+    if (retryBtn) retryBtn.addEventListener('click', () => activateLocalSearch(state.localSearchRootId, state.localSearchRootTitle, { scopeRootIds: state.localSearchScopeRootIds }));
     const exitBtn = document.getElementById('exitLocalSearchBtn');
     if (exitBtn) {
       exitBtn.addEventListener('click', deactivateLocalSearch);
@@ -1913,6 +2069,7 @@ function renderLocalSearchBanner() {
     banner.innerHTML = '';
     banner.hidden = true;
   }
+  if (typeof updateLocalSearchSidebarState === 'function') updateLocalSearchSidebarState();
 }
 
 function finishSidebarResize(save = true) {

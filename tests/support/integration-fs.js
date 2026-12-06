@@ -11,7 +11,7 @@ function resolveSource(filename) {
   const relative = path.relative(parent, absolute);
   if (relative === '..' || relative.startsWith('..' + path.sep)) throw new Error('Integration source escapes the configured workspace');
   const [name, ...rest] = relative.split(path.sep);
-  const key = name === 'batch_build_addons.sh' || name === 'batch_fetch_latest_addons.sh' ? 'internal' : name;
+  const key = name === 'build.zsh' || name === 'fetch.zsh' ? 'internal' : name;
   const roots = JSON.parse(process.env.MNKB_PROJECT_ROOTS || '{}');
   const root = roots[key];
   if (!root || !path.isAbsolute(root)) throw new Error(`MNKB_PROJECT_ROOTS must provide an absolute ${key} project root`);

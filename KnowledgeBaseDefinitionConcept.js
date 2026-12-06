@@ -163,7 +163,9 @@ var KnowledgeBaseDefinitionConcept = (function () {
         presentedNote = current
         applied = true
       })
-      if (applied && job.research && deps.present) await deps.present(presentedNote, job.context, job.window)
+      if (applied && (job.research || !job.deferredInput) && deps.present) {
+        await deps.present(presentedNote, job.context, job.window, job.research)
+      }
       return applied
     }
     async function run(job) {
@@ -259,7 +261,9 @@ var KnowledgeBaseDefinitionConcept = (function () {
       finish(job)
       return !!job
     }
-    return { begin: begin, retarget: retarget, finish: finish, enqueue: enqueue, deferMakeCard: deferMakeCard, stop: function () { stopped = true; queue.forEach(release); queue = [] }, pending: function () { return Object.keys(jobs).length } }
+    return { begin: begin, retarget: retarget, finish: finish, enqueue: enqueue, deferMakeCard: deferMakeCard,
+      isPending: function (note) { var job = note && jobs[text(note.noteId)]; return !!(job && !job.applying && !stopped) },
+      stop: function () { stopped = true; queue.forEach(release); queue = [] }, pending: function () { return Object.keys(jobs).length } }
   }
   var runtime
   function sendSilently(request) {
@@ -318,10 +322,9 @@ var KnowledgeBaseDefinitionConcept = (function () {
       setTitle: function (note, title) {
         note.title = title
         try { note.noteTitle = title } catch (_) {}
-        KnowledgeBaseTemplate.refreshNoteLocally(note, false, { stage: 'definitionConcept' })
         IntermediateKnowledgeIndexer.addToIncrementalIndex(note, { showErrorHUD: false })
       },
-      present: function (note, context, window, focus) { return KnowledgeBaseTemplate.presentOCRResult(note, { notebookId: context, window: window, focus: focus !== false, stage: focus === false ? 'definitionConcept.manual' : 'research.definition' }) },
+      present: function (note, context, window, focus) { return KnowledgeBaseTemplate.presentOCRResult(note, { notebookId: context, window: window, focus: focus !== false, stage: focus === false ? 'definitionConcept' : 'research.definition' }) },
       save: function (result) {
         var key = 'MNKB_definitionConceptResults'
         var entries = MNUtil.getLocalDataByKey(key) || []

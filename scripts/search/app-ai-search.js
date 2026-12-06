@@ -518,6 +518,53 @@ function isCurrentAICardSearchRequest(requestId) {
   return true;
 }
 
+function recallAICardSearchCards(engine, query) {
+  const effectiveQuery = typeof window.MNKBMathTermSearch.augmentQueryWithSynonyms === 'function'
+    ? window.MNKBMathTermSearch.augmentQueryWithSynonyms(query, state.config?.synonymGroups || [])
+    : query;
+  const analysis = window.MNKBMathTermSearch.queryRuntime(engine, effectiveQuery);
+  const filterOptions = currentAICardSearchFilterOptions();
+  const scopedCards = state.localSearchRootId
+    ? state.cards.filter((card) => state.localSearchDescendantIds.has(String(card.id)))
+    : state.cards;
+  const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(
+    applyCurrentNegativeFilters(scopedCards, filterOptions.payload), analysis, effectiveQuery,
+    { maxCards: 80, allowedTypes: filterOptions.allowedTypes, classificationSubtype: filterOptions.classificationSubtype },
+  );
+  return { analysis, ranked };
+}
+
+function expandAICardSearchRerankPayload(requestId, searchTerms) {
+  if (!pendingAICardSearchResolvers.has(requestId) || !isCurrentAICardSearchRequest(requestId)) return null;
+  const payload = state.aiCardSearch.lastRerankPayload;
+  if (!mathTermSearchEngine || payload?.requestId !== requestId
+    || !Array.isArray(searchTerms) || !searchTerms.length || searchTerms.length > 6
+    || searchTerms.some((term) => typeof term !== 'string' || !term.trim()
+      || term.length > 40 || /[\u0000-\u001f\u007f]/.test(term))) return null;
+  const terms = Array.from(new Set(searchTerms.map((term) => term.trim())));
+  const { analysis, ranked } = recallAICardSearchCards(mathTermSearchEngine, [payload.query, ...terms].join(' '));
+  // Preserve the original local matches while adding newly recalled cards.
+  const combined = new Map(ranked.cards.map((card) => [card.id, card]));
+  state.aiCardSearch.localCards.forEach((card) => { if (!combined.has(card.id)) combined.set(card.id, card); });
+  ranked.cards = Array.from(combined.values()).slice(0, 80);
+  analysis.query = payload.query;
+  const queryPlan = window.MNKBMathTermSearch.buildAnswerQueryPlan(payload.query, analysis);
+  const expanded = {
+    ...payload, queryPlan,
+    candidates: window.MNKBMathTermSearch.buildAIRerankCandidates(ranked.cards, { limit: 40, queryPlan }),
+  };
+  state.aiCardSearch.analysis = analysis;
+  state.aiCardSearch.localCards = ranked.cards.slice();
+  state.aiCardSearch.resultCount = ranked.cards.length;
+  state.aiCardSearch.lastRerankPayload = expanded;
+  showAICardSearchCards(ranked.cards);
+  renderAICardSearchResult(analysis, ranked, mathTermSearchEngine, {
+    reranking: true, modelLabel: selectedAICardSearchModelLabel(),
+  });
+  return expanded;
+}
+window.expandAICardSearchRerankPayload = expandAICardSearchRerankPayload;
+
 async function runAICardSearchRerank(requestId, ranked, analysis, engine, payload) {
   const modelLabel = selectedAICardSearchModelLabel();
   if (!isNativeAICardSearchRuntime()) return false;
@@ -531,6 +578,9 @@ async function runAICardSearchRerank(requestId, ranked, analysis, engine, payloa
   renderAICardSearchResult(analysis, ranked, engine, { reranking: true, modelLabel });
   const modelResult = await requestAICardSearchRerank(requestId, payload);
   if (!isCurrentAICardSearchRequest(requestId)) return false;
+  payload = state.aiCardSearch.lastRerankPayload || payload;
+  ranked.cards = state.aiCardSearch.localCards.slice();
+  analysis = state.aiCardSearch.analysis || analysis;
   if (modelResult?.cancelled) {
     renderAICardSearchResult(analysis, ranked, engine, { fallbackError: 'AI 精排已取消' });
     showAICardSearchRetryBtn();
@@ -612,25 +662,7 @@ async function handleAICardSearchClick() {
   try {
     const engine = await loadMathTermSearchEngine();
     if (!isCurrentAICardSearchRequest(requestId)) return;
-    const effectiveQuery = typeof window.MNKBMathTermSearch.augmentQueryWithSynonyms === 'function'
-      ? window.MNKBMathTermSearch.augmentQueryWithSynonyms(query, state.config?.synonymGroups || [])
-      : query;
-    const analysis = window.MNKBMathTermSearch.queryRuntime(engine, effectiveQuery);
-    const filterOptions = currentAICardSearchFilterOptions();
-    const candidateCards = state.localSearchRootId
-      ? state.cards.filter((card) => state.localSearchDescendantIds.has(String(card.id)))
-      : state.cards;
-    const eligibleCards = applyCurrentNegativeFilters(candidateCards, filterOptions.payload);
-    const ranked = window.MNKBMathTermSearch.rankKnowledgeCards(
-      eligibleCards,
-      analysis,
-      effectiveQuery,
-      {
-        maxCards: 80,
-        allowedTypes: filterOptions.allowedTypes,
-        classificationSubtype: filterOptions.classificationSubtype,
-      },
-    );
+    const { analysis, ranked } = recallAICardSearchCards(engine, query);
     if (!isCurrentAICardSearchRequest(requestId)) return;
 
     state.aiCardSearch.analysis = analysis;
@@ -645,7 +677,7 @@ async function handleAICardSearchClick() {
       limit: 40,
       queryPlan,
     });
-    if (aiCandidates.length > 1 && isNativeAICardSearchRuntime()) {
+    if (isNativeAICardSearchRuntime()) {
       const rerankPayload = {
         requestId,
         query,

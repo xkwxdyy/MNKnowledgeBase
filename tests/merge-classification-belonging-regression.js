@@ -10,10 +10,10 @@ const mergeCallIndex = controllerSource.indexOf(mergeCall);
 assert.notStrictEqual(mergeCallIndex, -1, 'duplicate knowledge merge must pass one options object');
 
 const optionsStart = controllerSource.lastIndexOf('const mergeOptions = {', mergeCallIndex);
-const optionsEnd = mergeCallIndex + mergeCall.length;
+const optionsEnd = controllerSource.indexOf('          if (oldClassificationParent) {', optionsStart);
 assert.notStrictEqual(optionsStart, -1, 'duplicate knowledge merge options block is missing');
-const optionsSource = controllerSource.slice(optionsStart, optionsEnd)
-  .replace(mergeCall, 'this.result = mergeOptions');
+assert(optionsEnd > optionsStart, 'merge option construction must finish before native execution');
+const optionsSource = controllerSource.slice(optionsStart, optionsEnd) + '\nthis.result = mergeOptions;';
 
 function buildMergeOptions(sourceType) {
   const sandbox = {

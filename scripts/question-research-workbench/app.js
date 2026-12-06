@@ -168,7 +168,7 @@
         const wrapper = document.createElement('div');
         const label = document.createElement('span');
         label.className = 'comment-label';
-        label.textContent = `评论 ${Number(comment.index) + 1} · ${comment.type || comment.rawType || '未知类型'}${comment.markdown ? ' · Markdown' : ''}`;
+        label.textContent = `评论 ${Number(comment.index) + 1}${comment.markdown ? ' · Markdown' : ''}${comment.editable === true ? '' : ' · 只读'}`;
         wrapper.appendChild(label);
         if (comment.editable === true) {
           const textarea = document.createElement('textarea');

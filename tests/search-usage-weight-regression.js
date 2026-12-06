@@ -291,12 +291,12 @@ function assertPersistedScoreInheritance() {
   assert.match(utilsSource, /usageScore: usageScoreMap\.get\(String\(noteId\)\) \|\| 0/);
   assert.ok(
     utilsSource.indexOf('const usageScoreMap = this.getPersistedUsageScoreMap(mode)')
-      < utilsSource.indexOf('this.clearIncrementalIndex();'),
+      < utilsSource.indexOf('() => this.clearIncrementalIndex()'),
     'main rebuild must read usage scores before clearing incremental overrides',
   );
   assert.ok(
     utilsSource.indexOf('const usageScoreMap = this.getPersistedUsageScoreMap(indexPrefix)')
-      < utilsSource.indexOf('this.clearIncrementalIndex(indexPrefix);'),
+      < utilsSource.indexOf('() => this.clearIncrementalIndex(indexPrefix)'),
     'secondary rebuild must read usage scores before clearing incremental overrides',
   );
 }

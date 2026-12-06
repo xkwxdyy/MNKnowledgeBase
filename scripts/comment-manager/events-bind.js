@@ -5,140 +5,67 @@
       node.addEventListener('click', handler);
     }
 
-    const DELETE_BUTTON_LONG_PRESS_DURATION = 500;
-    const DELETE_BUTTON_LONG_PRESS_MOVE_TOLERANCE = 10;
+    let deletePopoverSelection = null;
 
-    function extractDeleteButtonPointerPoint(event) {
-      if (!event) return null;
-      const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]);
-      if (touch) {
-        return { x: touch.clientX, y: touch.clientY };
-      }
-      if (typeof event.clientX === 'number' && typeof event.clientY === 'number') {
-        return { x: event.clientX, y: event.clientY };
-      }
-      return null;
+    function closeDeleteConfirmPopover({ restoreFocus = false } = {}) {
+      if (!dom.deleteConfirmPopover || dom.deleteConfirmPopover.hidden) return false;
+      deletePopoverSelection = null;
+      dom.deleteConfirmPopover.hidden = true;
+      dom.deleteBtn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) dom.deleteBtn.focus({ preventScroll: true });
+      return true;
     }
 
-    function createDeleteButtonGestureState() {
-      return {
-        pressTimer: null,
-        pointerId: null,
-        startPoint: null,
-      };
+    function isDeletePopoverSelectionCurrent() {
+      const selection = deletePopoverSelection;
+      return selection && selection.noteId === state.noteId && selection.revision === state.revision
+        && selection.indices.length === state.selectedIndices.size
+        && selection.indices.every(index => state.selectedIndices.has(index));
     }
 
-    function suppressDeleteButtonPressDefaults(node, event) {
-      if (!event) return;
-      if (event.cancelable !== false) {
-        event.preventDefault();
+    function syncDeleteButtonState(busy) {
+      if (!dom.deleteBtn) return;
+      const hasChoices = selectionCanRemoveBacklinks(state.selectedIndices);
+      if (busy || !hasChoices || !isDeletePopoverSelectionCurrent()) closeDeleteConfirmPopover();
+      if (hasChoices) {
+        dom.deleteBtn.setAttribute('aria-haspopup', 'dialog');
+        dom.deleteBtn.setAttribute('aria-expanded', String(!!deletePopoverSelection));
+      } else {
+        dom.deleteBtn.removeAttribute('aria-haspopup');
+        dom.deleteBtn.removeAttribute('aria-expanded');
       }
+    }
+
+    function toggleDeleteConfirmPopover(event) {
+      event.preventDefault();
       event.stopPropagation();
-      if (node && node.setPointerCapture && typeof event.pointerId === 'number') {
-        try {
-          node.setPointerCapture(event.pointerId);
-        } catch (_) {
-          // Some WebViews throw if capture is already released.
-        }
+      if (closeDeleteConfirmPopover({ restoreFocus: true })) return;
+
+      const indices = requireSelectedIndices(state.selectedIndices);
+      if (!indices) return;
+      if (!dom.deleteConfirmPopover || !selectionCanRemoveBacklinks(indices)) {
+        submitCommentDeletion(indices);
+        return;
       }
-      if (window.getSelection) {
-        const selection = window.getSelection();
-        if (selection && selection.removeAllRanges) selection.removeAllRanges();
-      }
+
+      deletePopoverSelection = { indices, noteId: state.noteId, revision: state.revision };
+      dom.deletePopoverTitle.textContent = `移除已选 ${indices.length} 条评论`;
+      dom.deleteConfirmPopover.hidden = false;
+      dom.deleteBtn.setAttribute('aria-expanded', 'true');
+      dom.deleteNormalOptionBtn.focus({ preventScroll: true });
     }
 
-    function releaseDeleteButtonPressCapture(node, event) {
-      if (!event) return;
-      if (event.cancelable !== false) {
-        event.preventDefault();
-      }
+    function chooseDeleteOption(event, removeBacklinks) {
       event.stopPropagation();
-      if (node && node.releasePointerCapture && typeof event.pointerId === 'number') {
-        try {
-          node.releasePointerCapture(event.pointerId);
-        } catch (_) {
-          // Pointer capture may already be released after cancel/leave.
-        }
-      }
-      if (window.getSelection) {
-        const selection = window.getSelection();
-        if (selection && selection.removeAllRanges) selection.removeAllRanges();
-      }
-    }
-
-    function resetDeleteButtonPressState(gestureState) {
-      if (gestureState.pressTimer !== null) {
-        clearTimeout(gestureState.pressTimer);
-        gestureState.pressTimer = null;
-      }
-      gestureState.pointerId = null;
-      gestureState.startPoint = null;
-    }
-
-    function startDeleteButtonPress(gestureState, node, event) {
-      suppressDeleteButtonPressDefaults(node, event);
-      resetDeleteButtonPressState(gestureState);
-      gestureState.startPoint = extractDeleteButtonPointerPoint(event);
-      gestureState.pointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
-      gestureState.pressTimer = setTimeout(() => {
-        handleNormalDelete();
-        resetDeleteButtonPressState(gestureState);
-      }, DELETE_BUTTON_LONG_PRESS_DURATION);
-    }
-
-    function endDeleteButtonPress(gestureState, node, event) {
-      releaseDeleteButtonPressCapture(node, event);
-      if (gestureState.pressTimer !== null) {
-        clearTimeout(gestureState.pressTimer);
-        gestureState.pressTimer = null;
-        handleBidirectionalDelete();
-      }
-      gestureState.pointerId = null;
-      gestureState.startPoint = null;
-    }
-
-    function moveDeleteButtonPress(gestureState, event) {
-      if (gestureState.pressTimer === null || !gestureState.startPoint) return;
-      suppressDeleteButtonPressDefaults(null, event);
-      if (typeof event.pointerId === 'number' && gestureState.pointerId !== null && event.pointerId !== gestureState.pointerId) return;
-      const point = extractDeleteButtonPointerPoint(event);
-      if (!point) return;
-      if (Math.hypot(point.x - gestureState.startPoint.x, point.y - gestureState.startPoint.y) > DELETE_BUTTON_LONG_PRESS_MOVE_TOLERANCE) {
-        resetDeleteButtonPressState(gestureState);
-      }
-    }
-
-    function bindDeleteButtonPointerGestures(node, gestureState) {
-      node.addEventListener('pointerdown', (event) => startDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('pointerup', (event) => endDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('pointercancel', () => resetDeleteButtonPressState(gestureState));
-      node.addEventListener('pointermove', (event) => moveDeleteButtonPress(gestureState, event));
-      node.addEventListener('contextmenu', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('selectstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('dragstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-    }
-
-    function bindDeleteButtonFallbackGestures(node, gestureState) {
-      node.addEventListener('mousedown', (event) => startDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('mouseup', (event) => endDeleteButtonPress(gestureState, node, event));
-      node.addEventListener('mouseleave', () => resetDeleteButtonPressState(gestureState));
-      node.addEventListener('touchstart', (event) => startDeleteButtonPress(gestureState, node, event), { passive: false });
-      node.addEventListener('touchend', (event) => endDeleteButtonPress(gestureState, node, event), { passive: false });
-      node.addEventListener('touchcancel', () => resetDeleteButtonPressState(gestureState), { passive: true });
-      node.addEventListener('touchmove', (event) => moveDeleteButtonPress(gestureState, event), { passive: false });
-      node.addEventListener('contextmenu', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('selectstart', (event) => suppressDeleteButtonPressDefaults(node, event));
-      node.addEventListener('dragstart', (event) => suppressDeleteButtonPressDefaults(node, event));
+      const selection = isDeletePopoverSelectionCurrent() ? deletePopoverSelection : null;
+      closeDeleteConfirmPopover({ restoreFocus: true });
+      if (selection) submitCommentDeletion(selection.indices, { removeBacklinks });
     }
 
     function attachDeleteButtonGestureHandlers() {
-      if (!dom.deleteBtn) return;
-      const gestureState = createDeleteButtonGestureState();
-      if (window.PointerEvent) {
-        bindDeleteButtonPointerGestures(dom.deleteBtn, gestureState);
-        return;
-      }
-      bindDeleteButtonFallbackGestures(dom.deleteBtn, gestureState);
+      addClickHandler(dom.deleteBtn, toggleDeleteConfirmPopover);
+      addClickHandler(dom.deleteNormalOptionBtn, event => chooseDeleteOption(event, false));
+      addClickHandler(dom.deleteBidirectionalOptionBtn, event => chooseDeleteOption(event, true));
     }
 
     function getCommentManagerClickBindings() {
@@ -193,15 +120,41 @@
         [dom.batchDeleteConfirmBtn, confirmBatchDelete],
         [dom.confirmModalCancelBtn, () => closeConfirmModal({ invokeCancel: true })],
         [dom.confirmModalConfirmBtn, handleConfirmModalConfirm],
+        [dom.currentFieldChip, () => {
+          state.fieldMoveMode = false;
+          if (typeof refreshFieldMoveList === 'function') refreshFieldMoveList();
+          openCompactToolsPanel('fields');
+        }],
+        [dom.ctxMergeTextBtn, openTextMergeModal],
+        [dom.ctxMergeInlineBtn, openInlineMergeModal],
+        [dom.ctxConvertInlineBtn, convertSelectedLinksToInline],
+        [dom.ctxUpdateLinkBtn, handleUpdateLink],
+        [dom.mergeAutoPairBtn, autoPairInlineMergeMaterials],
+        [dom.mediaPreviewCloseBtn, () => { if (typeof closeMediaPreviewModal === 'function') closeMediaPreviewModal(); }],
+        [dom.mediaPreviewPrevBtn, () => { if (typeof stepMediaPreview === 'function') stepMediaPreview(-1); }],
+        [dom.mediaPreviewNextBtn, () => { if (typeof stepMediaPreview === 'function') stepMediaPreview(1); }],
+        [dom.mediaPreviewZoomBtn, () => { if (typeof toggleMediaPreviewZoom === 'function') toggleMediaPreviewZoom(); }],
+        [dom.mediaPreviewSelectBtn, () => { if (typeof toggleMediaPreviewCommentSelection === 'function') toggleMediaPreviewCommentSelection(); }],
+        [dom.mediaPreviewLocateBtn, () => { if (typeof locateMediaPreviewComment === 'function') locateMediaPreviewComment(); }],
+        [dom.mediaPreviewProofBtn, () => { if (typeof openMediaPreviewProofWorkbench === 'function') openMediaPreviewProofWorkbench(); }],
       ];
     }
 
+    const MODAL_TRIGGER_BUTTON_IDS = new Set([
+      'mergeInlineLinksBtn',
+      'mergeTextCommentsBtn',
+      'batchDeleteBtn',
+    ]);
+
     function bindCommentManagerClickActions() {
       getCommentManagerClickBindings().forEach(([node, handler]) => addClickHandler(node, handler));
+      addClickHandler(dom.mediaPreviewStage, (event) => {
+        if (!event || (event.target !== dom.mediaPreviewImg && event.target !== dom.mediaPreviewStage)) return;
+        if (typeof toggleMediaPreviewZoom === 'function') toggleMediaPreviewZoom();
+      });
       addClickHandler(dom.cancelMoveBtn, () => {
         if (state.moveMode) {
           exitMoveMode();
-          showToast('已取消移动');
         }
       });
       dom.compactToolTabs.forEach((button) => {
@@ -217,12 +170,20 @@
         panel.addEventListener('click', (event) => {
           const actionButton = event.target && event.target.closest ? event.target.closest('.tool-btn') : null;
           if (!actionButton || actionButton.disabled) return;
-          setTimeout(() => closeCompactToolsPanel({ restoreFocus: false }), 0);
+          if (MODAL_TRIGGER_BUTTON_IDS.has(actionButton.id)) return;
+          if (getVisibleManagedModals().length === 0) closeCompactToolsPanel({ restoreFocus: false });
         });
       });
     }
 
     function bindCommentManagerModalClosers() {
+      if (dom.mediaPreviewModal) {
+        dom.mediaPreviewModal.addEventListener('click', (event) => {
+          if (event.target === dom.mediaPreviewModal && typeof closeMediaPreviewModal === 'function') {
+            closeMediaPreviewModal();
+          }
+        });
+      }
       if (dom.editLinkModal) {
         dom.editLinkModal.addEventListener('click', (event) => {
           if (event.target === dom.editLinkModal) closeEditLinkModal();
@@ -293,6 +254,16 @@
       if (dom.batchDeleteTypeList) {
         dom.batchDeleteTypeList.addEventListener('change', updateBatchDeleteModalState);
       }
+      if (dom.mergeInlinePreviewDetails) {
+        dom.mergeInlinePreviewDetails.addEventListener('toggle', () => {
+          if (dom.mergeInlinePreviewDetails.open) updateMergeConfirmState();
+        });
+      }
+      if (dom.mergeTextPreviewDetails) {
+        dom.mergeTextPreviewDetails.addEventListener('toggle', () => {
+          if (dom.mergeTextPreviewDetails.open) updateTextMergeConfirmState();
+        });
+      }
     }
 
     function bindCommentManagerListListeners() {
@@ -302,6 +273,11 @@
       if (dom.commentsList) {
         dom.commentsList.addEventListener('click', handleCommentsListClick);
         dom.commentsList.addEventListener('dblclick', handleCommentsListDoubleClick);
+        dom.commentsList.addEventListener('keydown', handleCommentsListKeydown);
+        dom.commentsList.addEventListener('mouseover', syncCardInlineLinkHighlight);
+        dom.commentsList.addEventListener('focusin', syncCardInlineLinkHighlight);
+        dom.commentsList.addEventListener('mouseout', clearCardInlineLinkHighlights);
+        dom.commentsList.addEventListener('focusout', clearCardInlineLinkHighlights);
         dom.commentsList.addEventListener('change', handleCommentsListChange);
         dom.commentsList.addEventListener('load', handleCommentMediaLoad, true);
         dom.commentsList.addEventListener('error', handleCommentMediaError, true);
@@ -375,6 +351,9 @@
       }
       if (dom.fieldNavList) {
         dom.fieldNavList.addEventListener('click', handleFieldNavClick);
+      }
+      if (dom.outlineRailList && typeof handleOutlineRailClick === 'function') {
+        dom.outlineRailList.addEventListener('click', handleOutlineRailClick);
       }
       if (dom.mergeMaterialList) {
         dom.mergeMaterialList.addEventListener('click', handleMergeMaterialClick);

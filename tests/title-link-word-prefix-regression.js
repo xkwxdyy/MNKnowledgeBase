@@ -99,6 +99,26 @@ assert.strictEqual(
   '[紧空间的连续像是紧的](marginnote4app://note/PARENT)',
   'menu_card uses the prefix-free first title-link word',
 );
+{
+  let tap, completion;
+  const hud = [], originalDialog = context.UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock;
+  context.UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock = (...args) => { tap = args.at(-1); };
+  context.MNUtil.showHUD = message => hud.push(message);
+  copied = '';
+  KBT.copyMarkdownLinkWithQuickPhrases(parent, null, { showSuccessHUD: false, onComplete: value => { completion = value; } });
+  assert.strictEqual(completion, undefined, 'opening a menu must not report completion');
+  tap(null, 0);
+  assert.strictEqual(completion, false); assert.strictEqual(copied, '');
+  KBT.copyMarkdownLinkWithQuickPhrases(parent, null, { showSuccessHUD: false, onComplete: value => { completion = value; } });
+  tap({ textFieldAtIndex: () => ({ text: 'Term' }) }, 1);
+  assert.strictEqual(completion, true);
+  assert.strictEqual(copied, '[Term](marginnote4app://note/PARENT)');
+  assert.deepStrictEqual(hud, [], 'search copying must remain silent on success');
+  copied = '';
+  tap({ textFieldAtIndex: () => ({ text: 'Duplicate' }) }, 1);
+  assert.strictEqual(copied, '', 'duplicate native callbacks cannot copy again');
+  context.UIAlertView.showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock = originalDialog;
+}
 assert.strictEqual(
   KBT.getDefaultClassificationTitleContent(child),
   '紧性｜紧空间的连续像是紧的｜子卡',

@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(path.join(root,'KnowledgeBaseResearchCore'));
+const text=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8');
+const context=vm.createContext({api,Map,Promise,JSON});vm.runInContext(text.slice(text.indexOf('function harness('),text.indexOf('\nasync function tests()')),context);
+(async()=>{
+ const h=context.harness();h.add('a');h.add('b');h.add('c');for(const id of ['a','b','c'])await h.command('registerProject',{anchorNoteId:id,title:id});
+ await h.command('startProject',{projectId:'b'});await h.command('startProject',{projectId:'a'});
+ let state=await h.command('getState');assert.equal(state.projects[0].id,'a');assert.equal(state.lastProject.id,'a');assert.equal(state.activeProject.id,'a');
+ const stamp=state.projects[0].lastUsedAt;await h.command('registerProject',{anchorNoteId:'a',title:'renamed',expectedTitle:'a'});state=await h.command('getState');assert.equal(state.projects[0].lastUsedAt,stamp);
+ const reboot=context.harness(JSON.parse(JSON.stringify(h.saved())));for(const id of ['a','b','c'])reboot.add(id);
+ state=await reboot.command('getState');assert.equal(state.activeProject,null);assert.equal(state.lastProject.id,'a');assert.equal(state.lastProject.title,'renamed');assert.equal(state.projects[0].id,'a');
+ await reboot.command('startProject',{projectId:state.lastProject.id});assert.equal((await reboot.command('getState')).activeProject.id,'a');
+ await reboot.command('stopProject');state=await reboot.command('getState');assert.equal(state.activeProject,null);assert.equal(state.lastProject.id,'a');
+ await reboot.command('startProject',{projectId:'a'},reboot.other);await reboot.command('startProject',{projectId:'a'});
+ await assert.rejects(reboot.command('deleteProject',{projectId:'a',expectedTitle:'outdated'}),/project-changed/);
+ await reboot.command('deleteProject',{projectId:'a',expectedTitle:'renamed'});
+ state=await reboot.command('getState');assert.equal(state.activeProject,null);assert.equal(state.lastProject,null);assert(!state.projects.some(p=>p.id==='a'));assert(reboot.notes.has('a'),'delete registration must preserve original card');
+ assert.equal((await reboot.command('getState',{},reboot.other)).activeProject,null,'all windows invalidate deleted active projects');
+ await assert.rejects(reboot.command('startProject',{projectId:'a'}),/project-unavailable/);
+ await reboot.command('deleteProject',{projectId:'b'});assert(reboot.notes.has('b'));
+ reboot.notes.delete('c');await reboot.command('deleteProject',{projectId:'c'});assert.equal((await reboot.command('getState')).projects.length,0,'stale registrations remain deletable');
+ console.log('Project management: recent ordering, rename preservation, reboot paused selection, continue, delete conflict/card safety and cross-window invalidation passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

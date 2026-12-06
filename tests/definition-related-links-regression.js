@@ -43,6 +43,8 @@ vm.createContext(context);
 vm.runInContext(`${source.slice(start, end)}\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate;`, context);
 
 const KBT = context.KnowledgeBaseTemplate;
+const originalGetNoteType = KBT.getNoteType;
+const originalParseNoteTitle = KBT.parseNoteTitle;
 const notesById = new Map();
 let nextId = 1;
 
@@ -97,6 +99,7 @@ class FakeNote {
 
 context.MNNote = {
   new(noteIdOrUrl) {
+    if (noteIdOrUrl instanceof FakeNote) return noteIdOrUrl;
     const noteId = KBT.extractNoteIdFromLinkUrl(String(noteIdOrUrl || '')) || String(noteIdOrUrl || '');
     return notesById.get(noteId.toUpperCase()) || null;
   },
@@ -149,7 +152,7 @@ KBT.removeLinkToNote = function(note, targetNoteId) {
 function assertFieldTexts(note, fieldName, expected) {
   const field = KBT.findFieldObjectByNormalizedName(note, fieldName);
   assert(field, `missing field ${fieldName}`);
-  const actual = field.excludingFieldBlockIndexArr.map(index => note.comments[index].text);
+  const actual = field.excludingFieldBlockIndexArr.map(index => KBT.stripClassificationBelongingMarker(note.comments[index].text));
   assert.deepStrictEqual(actual, expected);
 }
 
@@ -304,7 +307,11 @@ function run() {
   classification.parentNote = upwardParent;
 
   KBT.cleanupOldParentLinks(classification, upwardParent);
-  assertFieldTexts(classification, '所属', []);
+  assertFieldTexts(classification, '所属', [
+    oldDefinitionParent.noteURL,
+    `- [旧归类父卡](${oldClassificationParent.noteURL})`,
+    'marginnote4app://note/MISSING-OLD-PARENT',
+  ]);
   assertFieldTexts(classification, '相关链接', [
     `- [保留的普通关联](${oldDefinitionParent.noteURL})`,
   ]);
@@ -596,5 +603,180 @@ function run() {
   ]);
 }
 
-run();
-console.log('definition related links regression ok');
+function runExistingDefinitionAttachment() {
+  KBT.getNoteType = originalGetNoteType;
+  KBT.parseNoteTitle = originalParseNoteTitle;
+  context.KnowledgeBaseConfig = { config: {} };
+  context.KnowledgeBaseIndexer = { cleanHighlightMarkers: text => text };
+  let undoGroups = 0;
+  context.MNUtil.undoGrouping = execute => { undoGroups++; return execute(); };
+  const indexed = [];
+  KBT.syncFinalMakeCardIndex = note => {
+    indexed.push([note.noteId, note.title]);
+    return { success: true };
+  };
+  KBT.renewNote = () => { throw new Error('Attachment must preserve the original card'); };
+  const make = (note, options = {}) => KBT.makeNote(note, false, false, false, { silent: true, ...options });
+
+  const group = new FakeNote('“单调类”相关命题');
+  const proposition = new FakeNote('【命题 >> 单调类】单调类定理');
+  proposition.parentNote = group;
+  addField(proposition, '证明');
+  proposition.appendMarkdownComment('原证明');
+  addField(proposition, '相关链接');
+  addField(proposition, '应用');
+
+  const definition = new FakeNote('【定义 >> 原归类】; 单调类; 别名');
+  const child = new FakeNote('已有子卡片');
+  const manualRelation = new FakeNote('原有相关卡片');
+  definition.childNotes.push(child);
+  child.parentNote = definition;
+  definition.parentNote = proposition;
+  proposition.childNotes.push(definition);
+  definition.excerptType = 'image';
+  const body = { type: 'imageComment', text: '原摘录' };
+  const relatedThought = { type: 'markdownComment', text: '原思考' };
+  definition.comments.push(body);
+  addField(definition, '相关思考');
+  definition.comments.push(relatedThought);
+  addField(definition, '相关链接');
+  linkNative(definition, manualRelation);
+  linkMarkdown(definition, '旧式命题链接', proposition);
+  linkNative(definition, proposition);
+  linkNative(proposition, definition);
+  linkMarkdown(proposition, '旧式定义链接', definition);
+
+  const originalId = definition.noteId;
+  assert.strictEqual(make(definition), definition);
+  assert.strictEqual(definition.noteId, originalId);
+  assert.strictEqual(definition.title, '【定义 >> 单调类｜单调类定理】; 单调类; 别名');
+  assert.strictEqual(KBT.getNoteType(definition), '定义');
+  assert.strictEqual(definition.colorIndex, KBT.types.定义.colorIndex);
+  assert.strictEqual(definition.parentNote, proposition);
+  assert.deepStrictEqual(definition.childNotes, [child]);
+  assert.strictEqual(definition.comments[0], body);
+  assert.strictEqual(definition.comments[2], relatedThought);
+  assertFieldTexts(proposition, '证明', ['原证明']);
+  assertRelatedTexts(definition, [proposition.noteURL, manualRelation.noteURL]);
+  assertRelatedTexts(proposition, [`- [【定义】 单调类](${definition.noteURL})`]);
+  assert.deepStrictEqual(indexed, [[originalId, definition.title]]);
+  assert.strictEqual(undoGroups, 1);
+
+  const afterFirst = JSON.stringify([definition.title, definition.comments, proposition.comments]);
+  assert.strictEqual(make(definition, { undoGrouping: false, deferFinalIndexSync: true }), definition);
+  assert.strictEqual(KBT.makeCard(definition, false, false, { silent: true }), definition);
+  assert.strictEqual(JSON.stringify([definition.title, definition.comments, proposition.comments]), afterFirst);
+  assert.strictEqual(indexed.length, 2, 'a deferred Toolbar call leaves final indexing to the caller');
+  assert.strictEqual(undoGroups, 2, 'only calls without a caller undo group create one');
+
+  const nextProposition = new FakeNote('【命题 >> 测度】唯一性');
+  nextProposition.parentNote = group;
+  addField(nextProposition, '相关链接');
+  definition.parentNote = nextProposition;
+  nextProposition.childNotes.push(definition);
+  proposition.childNotes = [];
+  context.KnowledgeBaseConfig.config.preProcessMode = true;
+  assert.strictEqual(make(definition), definition);
+  assert.strictEqual(definition.title, '【定义 >> 测度｜唯一性】; 单调类; 别名');
+  assertRelatedTexts(nextProposition, [`- [【定义】 单调类](${definition.noteURL})`]);
+
+  const template = new FakeNote('定义模板');
+  addField(template, '相关思考');
+  addField(template, '相关链接');
+  template.clone = () => {
+    const copy = new FakeNote(template.title);
+    copy.note = copy;
+    copy.comments = template.comments.map(comment => ({ ...comment }));
+    return copy;
+  };
+  KBT.requireMakeCardTemplate = (_, type) => {
+    assert.strictEqual(type, '定义');
+    return template;
+  };
+  const legacyDefinition = new FakeNote('【定义 >> 旧前缀【补充】】; 旧定义【术语】');
+  legacyDefinition.parentNote = nextProposition;
+  legacyDefinition.merge = copy => legacyDefinition.comments.push(...copy.comments);
+  legacyDefinition.comments.push(body);
+  addField(legacyDefinition, '相关思考');
+  legacyDefinition.comments.push(relatedThought);
+  assert.strictEqual(make(legacyDefinition), legacyDefinition);
+  assert.strictEqual(legacyDefinition.title, '【定义 >> 测度｜唯一性】; 旧定义【术语】');
+  assert.strictEqual(legacyDefinition.comments[0], body);
+  assert.strictEqual(legacyDefinition.comments[2], relatedThought);
+  assertRelatedTexts(legacyDefinition, [nextProposition.noteURL]);
+  assertRelatedTexts(nextProposition, [
+    `- [【定义】 单调类](${definition.noteURL})`,
+    `- [【定义】 旧定义【术语】](${legacyDefinition.noteURL})`,
+  ]);
+
+  const incompleteParent = new FakeNote('【命题 >> 测度】存在性');
+  definition.parentNote = incompleteParent;
+  const beforeFailure = JSON.stringify([definition.title, definition.comments]);
+  assert.throws(() => make(definition), /命题.*相关链接/);
+  assert.strictEqual(JSON.stringify([definition.title, definition.comments]), beforeFailure);
+
+  // Legacy parent missing "相关链接": interactive classification make still throws,
+  // while chapterPrep's deferLegacyParentReverseLink writes forward "所属" and preserves legacy parent intact.
+  const oldParentDef = new FakeNote('【定义：方体】; 方体; 开方体', '定义');
+  addField(oldParentDef, '证明');
+  addField(oldParentDef, '所属');
+  addField(oldParentDef, '归纳总结');
+  assert.strictEqual(KBT.isOldTemplateCard(oldParentDef), true);
+  const childCls = new FakeNote('“ℝⁿ 中的方体”相关定义', '归类');
+  addField(childCls, '所属');
+  addField(childCls, '相关思考');
+  addField(childCls, '包含');
+  childCls.parentNote = oldParentDef;
+  oldParentDef.childNotes.push(childCls);
+  assert.throws(() => KBT.linkParentNote(childCls, true, false, '归类'), /归属卡片缺少“相关链接”字段/);
+  const oldParentBefore = JSON.stringify(oldParentDef.comments);
+  const deferredRes = KBT.linkParentNote(childCls, true, false, '归类', { deferLegacyParentReverseLink: true });
+  assert.strictEqual(deferredRes.synchronized, 0);
+  assertFieldTexts(childCls, '所属', [oldParentDef.noteURL]);
+  assert.strictEqual(JSON.stringify(oldParentDef.comments), oldParentBefore);
+}
+
+function runProofApplicationLinks() {
+  for (const processCard of [
+    note => KBT.mergeTemplateAndAutoMoveNoteContent(note, false, { noteType: '命题' }),
+    note => KBT.autoMoveNewContent(note, '命题'),
+  ]) {
+    const a = new FakeNote('A', '命题');
+    const b = new FakeNote('B', '命题');
+    const c = new FakeNote('C', '命题');
+    const alreadyLinked = new FakeNote('已有回链', '命题');
+    const noField = new FakeNote('没有应用字段', '定义');
+    addField(a, '证明');
+    addField(b, '证明');
+    linkNative(b, c);
+    addField(b, '应用');
+    addField(b, '相关链接');
+    addField(c, '应用');
+    addField(alreadyLinked, '应用');
+    linkMarkdown(alreadyLinked, '另一显示名', a);
+    const existingMarkdown = alreadyLinked.comments[1].text;
+    addField(noField, '相关链接');
+    a.appendMarkdownComment(`由 [B](${b.noteURL})、[已有回链](${alreadyLinked.noteURL}) 和 [定义](${noField.noteURL}) 可得。`);
+    linkNative(a, b);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      processCard(a);
+      KBT.ensureProofLinkedNotesApplicationLinks(a);
+      assertFieldTexts(b, '应用', [a.noteURL]);
+      assertFieldTexts(b, '相关链接', []);
+      assertFieldTexts(alreadyLinked, '应用', [existingMarkdown]);
+      assertFieldTexts(noField, '相关链接', []);
+      assertFieldTexts(c, '应用', []);
+    }
+    KBT.ensureProofLinkedNotesApplicationLinks(b);
+    assertFieldTexts(c, '应用', [b.noteURL]);
+  }
+}
+
+if (require.main === module) {
+  runProofApplicationLinks();
+  run();
+  runExistingDefinitionAttachment();
+  console.log('definition related links regression ok');
+}
+module.exports = { KBT, FakeNote, addField, linkNative, linkMarkdown, assertFieldTexts, notesById };

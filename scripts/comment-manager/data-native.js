@@ -24,6 +24,7 @@
         type: resolvedType || 'unknownComment',
         detailedType: resolvedType || 'unknownComment',
         text: sourceComment.text || null,
+        canRemoveBacklink: sourceComment.canRemoveBacklink === true,
       };
 
       if (sourceComment.htmlText) {
@@ -54,6 +55,9 @@
         converted.drawingPreviewError = String(sourceComment.drawingPreviewError);
       }
       converted.drawingPreviewPending = sourceComment.drawingPreviewPending === true;
+      converted.drawingPreviewApproximate = sourceComment.drawingPreviewApproximate === true;
+      converted.drawingPreviewOnly = sourceComment.drawingPreviewOnly === true;
+      converted.drawingPreviewDiagnostics = Array.isArray(sourceComment.drawingPreviewDiagnostics) ? sourceComment.drawingPreviewDiagnostics : [];
 
       if (sourceComment.linkedNoteTitle) {
         converted.linkedNoteTitle = sourceComment.linkedNoteTitle;
@@ -114,6 +118,8 @@
         comment.linkedNoteTitle || '',
         mediaIdentity,
         drawingIdentity,
+        comment.drawingPreviewOnly === true,
+        comment.drawingPreviewApproximate === true,
         links,
       ].join('\u001d');
 
@@ -231,6 +237,12 @@
       if (pendingPreferredCommentIndex >= 0) {
         const preferredIndex = pendingPreferredCommentIndex;
         pendingPreferredCommentIndex = -1;
+        const targetField = (state.fields || []).find((f) => (
+          f && (f.index === preferredIndex || (Array.isArray(f.comments) && f.comments.some((c) => c && c.index === preferredIndex)))
+        ));
+        if (targetField && typeof revealNavigationTargetContext === 'function') {
+          revealNavigationTargetContext(getFieldUID(targetField), preferredIndex);
+        }
         const preferredCard = commentCardNodeMap.get(preferredIndex);
         if (preferredCard && dom.commentsSection) {
           const containerRect = dom.commentsSection.getBoundingClientRect();
@@ -284,6 +296,7 @@
         'mergeInlineModal',
         'mergeTextModal',
         'batchDeleteModal',
+        'mediaPreviewModal',
       ];
       const modalOpen = modalIds.some((key) => (
         dom[key] && dom[key].classList && dom[key].classList.contains('show')
@@ -297,7 +310,6 @@
       state.hasDeferredUpdate = visible === true;
       if (!dom.refreshCurrentNoteBtn) return;
       dom.refreshCurrentNoteBtn.classList.toggle('has-update', state.hasDeferredUpdate);
-      dom.refreshCurrentNoteBtn.textContent = state.hasDeferredUpdate ? '● 有更新' : '🔁 更新';
       dom.refreshCurrentNoteBtn.title = state.hasDeferredUpdate
         ? '卡片已有更新；完成或取消当前操作后将自动同步'
         : '同步当前选中卡片';
@@ -366,14 +378,34 @@
       state.hasNativeData = snapshot.hasNativeData === true;
       state.loadStatus = 'ready';
       state.loadError = '';
-      state.handwritingPendingCount = Number(snapshot.handwritingPendingCount || 0);
+      const inferredHandwritingPending = nextComments.filter((c) => c && c.drawingPreviewPending === true).length;
+      state.handwritingPendingCount = snapshot.handwritingPendingCount != null
+        ? Number(snapshot.handwritingPendingCount || 0)
+        : inferredHandwritingPending;
       state.comments = nextComments;
       state.revision = snapshot.revision != null ? String(snapshot.revision) : '';
       state.lastRequestId = Math.max(state.lastRequestId || 0, Number(snapshot.requestId || 0));
 
       if (!sameNote) {
+        if (state.moveMode && typeof exitMoveMode === 'function') {
+          exitMoveMode();
+        }
+        if (state.selectionMode === 'range' && typeof cancelRangeSelect === 'function') {
+          cancelRangeSelect();
+        }
+        if (dom.mediaPreviewModal && dom.mediaPreviewModal.classList && dom.mediaPreviewModal.classList.contains('show') && typeof closeMediaPreviewModal === 'function') {
+          closeMediaPreviewModal();
+        }
+        if (typeof clearCardInlineLinkHighlights === 'function') {
+          clearCardInlineLinkHighlights();
+        }
         replaceSelection([]);
         htmlMDGroupCollapsedIds.clear();
+        if (state.collapsedFields) state.collapsedFields.clear();
+        state.selectionAnchor = null;
+        state.lastPreviewTextSelection = null;
+        state.deferredSnapshot = null;
+        if (typeof pendingCommentMoveReceipt !== 'undefined') pendingCommentMoveReceipt = null;
         if (dom.commentsSection) dom.commentsSection.scrollTop = 0;
       }
 
@@ -392,6 +424,8 @@
           renderComments();
         }
         updateUI();
+        if (typeof applyCommentFilters === 'function') applyCommentFilters();
+        if (typeof applyCommentMoveReceipt === 'function') applyCommentMoveReceipt();
       }
 
       if (showLoadedHUD) {
@@ -442,6 +476,7 @@
       }
 
       const incomingRevision = data.revision != null ? String(data.revision) : '';
+      if (typeof commentDrag !== 'undefined' && commentDrag && (!sameNote || incomingRevision !== state.revision)) cancelCommentDrag();
       const preferredCommentIndex = Number(data.uiContext && data.uiContext.preferredCommentIndex);
       if (Number.isInteger(preferredCommentIndex) && preferredCommentIndex >= 0) {
         pendingPreferredCommentIndex = preferredCommentIndex;
@@ -462,9 +497,7 @@
           state.deferredSnapshot = data;
         }
         state.lastRequestId = Math.max(state.lastRequestId || 0, incomingRequestId);
-        if (!state.hasDeferredUpdate) {
-          showToast('卡片有更新，将在当前操作结束后同步');
-        }
+
         setDeferredCommentUpdateIndicator(true);
         return {
           accepted: true,
@@ -475,11 +508,15 @@
       }
 
       const convertedComments = data.comments.map(convertNativeCommentData);
+      const pendingDrawingCount = data.handwritingPendingCount != null
+        ? Number(data.handwritingPendingCount || 0)
+        : convertedComments.filter((c) => c && c.drawingPreviewPending === true).length;
       const renderResult = applyLoadedCommentSnapshot({
         noteId: data.noteId,
         noteTitle: data.noteTitle,
         revision: incomingRevision,
         requestId: incomingRequestId,
+        handwritingPendingCount: pendingDrawingCount,
         comments: convertedComments,
         hasNativeData: true,
       }, {
@@ -604,7 +641,6 @@
         if (dom.refreshCurrentNoteBtn) {
           dom.refreshCurrentNoteBtn.classList.add('is-refreshing');
           dom.refreshCurrentNoteBtn.disabled = true;
-          dom.refreshCurrentNoteBtn.textContent = '同步中…';
           setTimeout(() => {
             if (!dom.refreshCurrentNoteBtn || !dom.refreshCurrentNoteBtn.classList.contains('is-refreshing')) return;
             dom.refreshCurrentNoteBtn.classList.remove('is-refreshing');

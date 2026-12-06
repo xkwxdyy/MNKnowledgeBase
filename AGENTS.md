@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Workspace guidance
+
+Before working in this repository, search upward from its Git root for a directory containing both `AGENTS.md` and `MarginNote Addon/Tooling/internal/config/workspace-catalog.json`. That directory is the MarginNote Develop workspace. Read its `AGENTS.md` once per task before proceeding. If no such directory exists in a standalone checkout, follow this repository's guidance.
+
 ## Source layout
 
 - Preserve `mnaddon.json` identity and version unless the requested change requires a release.
@@ -7,9 +11,27 @@
 - This repository owns MN KnowledgeBase. The independent card-box addon and sibling plugin implementations belong to separate repositories.
 - Do not add credentials, local notebook identifiers, private review reports, build outputs, or machine-specific configuration to the public source.
 
+## 开发约定（oil-dev）
+
+- 快测：`node tests/{target}`、`npm run check:docs-hygiene`
+- 重测：`npm test`、`npm run test:integration`
+- 门禁：`npm test`、`npm run check:docs-hygiene`、`npm run pack`
+- 高风险：`build/payload.json`、`KnowledgeBaseUnifiedIndex.js`、`KnowledgeBaseOrganization*.js`、`KnowledgeBaseMerge*.js`、`KnowledgeBaseHandwritingOCR.js`
+- 禁改：`docs/archive/`
+- 文件上限：`800`
+
+## 文档生命周期与路由表
+
+- **根目录白名单**：仅保留 `AGENTS.md`、`CLAUDE.md`、`README.md`、`DESIGN.md`、`CHANGELOG.md`、`TESTING.md`。禁止向根目录散落审查/开发草稿，或新建 `dev-notes/`、`reviews/`、`plans/`、`docs/reviews/`、`docs/plans/`。
+- **过程文档去向**：进行中的草稿/排障日志放 `.tmp/`（不入 Git，结案即清）；需保留追溯的历史过程稿统一迁入 `docs/archive/`（已由 `.ignore` 屏蔽日常检索），不作为现行规范依据。
+- **现行权威入口**：
+  - 测试与验收矩阵：[TESTING.md](TESTING.md)
+  - 界面设计边界：[DESIGN.md](DESIGN.md)
+  - 现行专题规范：`docs/unified-knowledge-index.md`、`docs/organization-plan.md`、`docs/organization-plan-design.md`、`docs/proof-tree-round-trip.md`、`docs/template-field-repair.md`、`docs/import-card-width.md`
+
 ## Build and verification
 
-- Use Node.js 24 and `npm test` for the explicit offline regression suite.
+- Use Node.js 24. See [TESTING.md](TESTING.md) for focused, offline, integration and browser checks.
 - Use `npm run pack` for local packaging; `build/payload.json` is the runtime payload contract.
 - Packaging verifies ZIP integrity and exact source parity. It never uploads, deploys, installs, or changes the addon version.
 - Cross-repository tests require explicit `MNKB_PROJECT_ROOTS` values and are separate from public CI.

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "topic": "proof-merge-required-knowledge-boundary",
+  "changes": [
+    {
+      "id": "proof-merge-required-knowledge-boundary-20261115",
+      "type": "fixed",
+      "zh": "修复“所需命题”归类下的命题无法合并内部证明步骤的问题，继续保护下级知识与归类分支。",
+      "changelog": true,
+      "announce": false
+    }
+  ]
+}

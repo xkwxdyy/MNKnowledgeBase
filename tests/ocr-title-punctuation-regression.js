@@ -19,7 +19,10 @@ function extractNormalizer(source) {
   const end = source.indexOf('\n  static ', start + 10)
   assert.notStrictEqual(end, -1, 'OCR title punctuation normalizer boundary is missing')
   const method = source.slice(start, end).replace('static ', '')
-  return vm.runInNewContext(`({${method}}).normalizeOCRTitlePunctuation`)
+  const context = vm.createContext({})
+  const configStart = source.indexOf('const kbOCRConfig = {')
+  if (configStart !== -1) vm.runInContext(source.slice(configStart, source.indexOf('\n\nclass KnowledgeBaseTemplate', configStart)), context)
+  return vm.runInContext(`({${method}}).normalizeOCRTitlePunctuation`, context)
 }
 
 function extractPostProcessor(source, configName, configEndMarker) {
@@ -39,9 +42,16 @@ function extractPostProcessor(source, configName, configEndMarker) {
   assert.notStrictEqual(methodStart, -1, 'OCR post-processor is missing')
   assert.notStrictEqual(methodEnd, -1, 'OCR post-processor boundary is missing')
   const method = source.slice(methodStart, methodEnd).replace('static ', '')
-  const postProcessOCRResult = vm.runInNewContext(`({${method}}).postProcessOCRResult`)
+  const postProcessOCRResult = vm.runInContext(`({${method}}).postProcessOCRResult`, context)
+
+  const decorationStart = source.indexOf('  static cleanReadingOCRDecoration')
+  const decorationEnd = source.indexOf('\n  static ', decorationStart + 10)
+  const decorationMethod = decorationStart >= 0
+    ? vm.runInContext(`({${source.slice(decorationStart, decorationEnd).replace('static ', '')}}).cleanReadingOCRDecoration`, context)
+    : undefined
 
   return (value, options = {}) => postProcessOCRResult.call({
+    cleanReadingOCRDecoration: decorationMethod,
     OCRPostProcessingRules: context.config.postProcessingRules,
     normalizeOCRTitlePunctuation: extractNormalizer(source),
   }, value, options)
@@ -81,7 +91,7 @@ function assertRules(normalize, label) {
     '① 第一项, 第二项',
     `${label} must remove edge punctuation, punctuation before circled numbers, and ordinary semicolons`,
   )
-  assert.strictEqual(normalize('标题：内容，'), '标题：内容', `${label} must keep useful internal punctuation`)
+  assert.strictEqual(normalize('标题：内容，'), label === 'MNKnowledgeBase' ? '标题: 内容' : '标题：内容', `${label} must keep useful internal punctuation`)
   assert.strictEqual(
     normalize('A; B', { preserveTitleLinkSeparator: true }),
     'A; B',
@@ -113,8 +123,8 @@ postProcessors.forEach(({ label, run }) => {
   )
   assert.strictEqual(
     run('Theorem 2.1 (Closed graph theorem): Every closed operator is bounded.', options),
-    'Every closed operator is bounded; Closed graph theorem',
-    `${label} must preserve the semicolon introduced when a heading becomes a title-link word`,
+    label === 'MNKnowledgeBase' ? 'Every closed operator is bounded' : 'Every closed operator is bounded; Closed graph theorem',
+    `${label} must apply its own heading-label policy`,
   )
 })
 

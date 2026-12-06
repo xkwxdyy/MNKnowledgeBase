@@ -19,7 +19,7 @@ const mnaiNotificationSource = fs.readFileSync(
 );
 const mnaiPatchSource = fs.readFileSync(path.join(root, '..', 'mnai', 'update-mnchatglm.py'), 'utf8');
 const fetchLatestAddonsSource = fs.readFileSync(
-  path.join(root, '..', 'batch_fetch_latest_addons.sh'),
+  path.join(root, '..', 'fetch.zsh'),
   'utf8',
 );
 
@@ -196,6 +196,13 @@ async function assertNativeModelContract() {
     'the benchmark winner should be selected when no explicit valid choice exists',
   );
   assert.strictEqual(context.KnowledgeBaseConfig.saved, true);
+
+  const originalModelNames = chatAIConfig.modelNames;
+  chatAIConfig.modelNames = (source) => source === 'Subscription'
+    ? ['deepseek-flash-nothinking', 'claude-haiku-4-5'] : originalModelNames(source);
+  const updatedCatalog = await Network.getMNAIModelCatalog();
+  assert.strictEqual(updatedCatalog.selected.model, 'deepseek-flash-nothinking', 'current DeepSeek models precede the legacy fallback when the old model is unavailable');
+  chatAIConfig.modelNames = originalModelNames;
 
   context.KnowledgeBaseConfig.config.aiSearchModelSource = 'Subscription';
   context.KnowledgeBaseConfig.config.aiSearchModel = 'gpt-5.6-luna';

@@ -69,8 +69,8 @@ const definition = makeNote('定义', [
 
 assert.deepStrictEqual(
   Array.from(KBT.autoGetNewContentToMoveIndexArr(definition)),
-  [2, 3, 4, 5, 6],
-  'default new-content detection must preserve the complete batch used by initial make-card',
+  [2, 4, 5, 6],
+  'initial make-card must keep body/native links but exclude pure bullet links',
 );
 
 assert.deepStrictEqual(
@@ -117,9 +117,23 @@ const proposition = makeNote('命题', [
 
 assert.deepStrictEqual(
   Array.from(KBT.autoGetNewContentToMoveIndexArr(proposition)),
-  [1, 2],
-  'non-definition/classification cards must preserve the existing complete Markdown comment batch policy',
+  [1],
+  'proposition new-content detection must exclude pure bullet links',
 );
+
+for (const type of ['命题', '定义', '归类']) {
+  for (const withFields of [false, true]) {
+    const comments = withFields ? [{ type: 'HtmlComment', text: type === '归类' ? '包含' : '应用' }] : [];
+    comments.push(
+      { type: 'markdownComment', text: '- []()' },
+      { type: 'markdownComment', text: '- [A](marginnote4app://note/A)\n- [B](marginnote4app://note/B)' },
+      { type: 'markdownComment', text: inlineLinkBody },
+      { type: 'markdownComment', text: '- []()' },
+    );
+    const note = makeNote(type, comments);
+    assert.deepStrictEqual(Array.from(KBT.autoGetNewContentToMoveIndexArr(note)), [withFields ? 3 : 2], type + ': link lists before/after body must stay out of new content');
+  }
+}
 
 const originalLink = {
   type: 'linkComment',

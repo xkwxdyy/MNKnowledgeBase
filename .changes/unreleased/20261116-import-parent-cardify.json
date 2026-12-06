@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "topic": "chapter-prep-parent-cardify",
+  "changes": [
+    {
+      "id": "chapter-prep-parent-cardify-20261116",
+      "type": "fixed",
+      "zh": "章节预备包导入时自动为缺少关联字段的旧父卡补齐模板，按父子类型匹配选择普通或原地制卡，保留已有复习状态且不自动加入复习。",
+      "changelog": true,
+      "announce": false
+    }
+  ]
+}

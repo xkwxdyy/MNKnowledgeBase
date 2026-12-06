@@ -1,0 +1,64 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--color-paper); color: var(--color-ink); font: var(--text-md)/1.5 var(--font-body); }
+main { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+header, .book-head, .dialog-actions { display: flex; align-items: center; gap: var(--space-2); }
+header { padding: 10px var(--space-4); border-bottom: 1px solid var(--color-rule); }
+h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+h1 { flex: 1; font-size: var(--text-xl); }
+h2 { font-size: var(--text-lg); }
+button, input { font: inherit; color: inherit; }
+button, input[type=search], #edit-name { border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper); min-height: var(--control-height); }
+input { width: 100%; min-width: 0; padding: 6px 10px; }
+button { padding: 4px 10px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+@media (hover: hover) {
+  button:enabled:hover { background: var(--color-paper-3); }
+}
+#removed[aria-pressed="true"], #books [aria-current="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); font-weight: 600; }
+#refresh, .more { min-width: var(--control-height); font-size: var(--text-lg); padding: 0 6px; }
+.layout { display: grid; grid-template-columns: minmax(155px, 30%) minmax(0, 1fr); flex: 1; min-height: 0; }
+nav { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; padding: var(--space-3); background: var(--color-canvas); border-right: 1px solid var(--color-rule); }
+#books, .sections { overflow: auto; }
+#books button { display: block; width: 100%; margin-bottom: 2px; text-align: left; overflow-wrap: anywhere; border-color: transparent; background: transparent; }
+.sections { padding: var(--space-4); }
+.book-head { justify-content: space-between; padding-bottom: var(--space-2); }
+.book-head:has(h2:empty) { display: none; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--color-rule-faint); }
+.detail { overflow-wrap: anywhere; }
+.row-title { font-weight: 600; }
+.meta { color: var(--color-muted); font-size: var(--text-sm); margin-top: 2px; }
+.meta.error:empty { display: none; }
+.row-actions { display: flex; align-items: center; gap: 4px; }
+.send, #edit-save { color: var(--color-accent-strong); border-color: var(--color-accent-ring); }
+.more { border-color: transparent; background: transparent; }
+#empty { color: var(--color-muted); }
+#empty:not(:empty) { padding-block: var(--space-4); }
+#notice:not(:empty) { max-height: min(20vh, 7rem); overflow: auto; padding: 6px var(--space-4); background: var(--color-paper-2); overflow-wrap: anywhere; }
+.error, #edit-error, #remove, #edit-save[data-kind="remove"] { color: var(--color-red); }
+dialog { width: min(360px, calc(100% - 24px)); max-height: calc(100% - 16px); overflow: auto; padding: var(--space-4); color: inherit; background: var(--color-paper); border: 1px solid var(--color-rule); border-radius: var(--radius-panel); box-shadow: var(--shadow-float); }
+dialog::backdrop { background: var(--color-backdrop-soft); }
+#edit-text { margin: var(--space-2) 0 var(--space-3); max-height: min(30vh, 9rem); overflow: auto; }
+#edit-error:not(:empty) { margin-top: var(--space-2); max-height: min(20vh, 7rem); overflow: auto; overflow-wrap: anywhere; }
+dialog:has(#edit-error:not(:empty)) #edit-text { max-height: min(14vh, 5rem); }
+.dialog-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: var(--space-4); }
+@media (pointer: coarse) {
+  button, input[type=search], #edit-name { min-height: var(--control-touch); }
+  #refresh, .more { min-width: var(--control-touch); }
+}
+@media (max-width: 520px) {
+  .layout { display: flex; flex-direction: column; }
+  nav { border: 0; border-bottom: 1px solid var(--color-rule); padding: var(--space-2) var(--space-3); flex: none; }
+  #books { display: flex; gap: 4px; }
+  #books:empty { display: none; }
+  #books button { width: auto; flex: none; max-width: 80%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sections { flex: 1; min-height: 0; padding: var(--space-3); }
+  .row { grid-template-columns: 1fr; gap: var(--space-1); }
+  .row-actions { justify-content: flex-end; }
+}
+@media (max-height: 300px) {
+  main { overflow: auto; }
+  .layout { min-height: 160px; }
+  header { padding-block: 4px; }
+}

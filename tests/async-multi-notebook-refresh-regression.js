@@ -23,5 +23,9 @@ function setup(fail='',app=true){
  t=setup('',false);await t.run(op=>op.requestRefresh('C'),{finalRefreshAfterDBChanged:true});assert.deepEqual(t.events,['A','C']);
  await assert.rejects(t.run(()=>1,{refreshNotebookIds:['']}),/ID/);
  await assert.rejects(t.run(op=>op.requestRefresh(null)),/ID/);
+ for (const failure of [Error('Native swallowed callback'), null]) {
+  t=setup();t.util.undoGroupingNotRefreshAsync=async fn=>{try{return fn()}catch(_){}}
+  let caught=false;try{await t.run(()=>{throw failure})}catch(error){caught=true;assert.equal(error,failure)}assert(caught);
+ }
  console.log('PASS async refresh: concurrent reverse completion, dedupe, captured IDs, opt-out, late requests, falsy failure and fallback');
 })().catch(e=>{console.error(e);process.exitCode=1;});

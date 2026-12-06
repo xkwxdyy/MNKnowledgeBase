@@ -9,3 +9,7 @@ Resources/scene-workflow-design/
 .env*
 *.local.json
 .DS_Store
+
+# Python CLI regression bytecode
+**/__pycache__/
+*.py[cod]

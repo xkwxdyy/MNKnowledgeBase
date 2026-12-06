@@ -3,15 +3,30 @@
 
     function getCurrentSelectionSnapshot() {
       try {
-        if (!window.MNUtil) return null;
-        if (typeof MNUtil.getCurrentSelection === 'function') {
-          return MNUtil.getCurrentSelection() || null;
-        }
-        if (MNUtil.currentSelection) {
-          return MNUtil.currentSelection;
+        if (window.MNUtil) {
+          if (typeof MNUtil.getCurrentSelection === 'function') {
+            const nativeSel = MNUtil.getCurrentSelection();
+            if (nativeSel && typeof nativeSel.text === 'string' && nativeSel.text.trim()) {
+              return nativeSel;
+            }
+          }
+          if (MNUtil.currentSelection && typeof MNUtil.currentSelection.text === 'string' && MNUtil.currentSelection.text.trim()) {
+            return MNUtil.currentSelection;
+          }
         }
       } catch (error) {
         console.error('读取当前选区失败:', error);
+      }
+      try {
+        const browserText = window.getSelection ? String(window.getSelection().toString() || '').trim() : '';
+        if (browserText) {
+          return { text: browserText, source: 'textview' };
+        }
+      } catch (_) {
+        // ignore browser selection errors
+      }
+      if (typeof state !== 'undefined' && state.lastPreviewTextSelection && state.lastPreviewTextSelection.text) {
+        return { text: state.lastPreviewTextSelection.text, source: 'textview' };
       }
       return null;
     }
@@ -42,7 +57,7 @@
         const cursorPos = selectedText.length;
         dom.editDisplayText.setSelectionRange(cursorPos, cursorPos);
       }
-      showToast('已填入当前选区文本');
+
     }
 
     function getEditLinkFieldMeta(targetField) {
@@ -108,7 +123,7 @@
       }
 
       replaceEditLinkFieldValue(fieldMeta.key, clipboardText);
-      showToast(`已用剪贴板替换${fieldMeta.label}`);
+
       return true;
     }
 
@@ -123,10 +138,11 @@
         return;
       }
 
+      const copiedToast = `已复制${fieldMeta.label}`;
       try {
         if (window.Bridge && typeof Bridge.copyText === 'function') {
           Bridge.copyText(text);
-          showToast(`已复制${fieldMeta.label}`);
+          showToast(copiedToast, 1400);
           return;
         }
       } catch (error) {
@@ -136,12 +152,12 @@
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text)
           .then(() => {
-            showToast(`已复制${fieldMeta.label}`);
+            showToast(copiedToast, 1400);
           })
           .catch((error) => {
             console.error(`复制${fieldMeta.label}失败:`, error);
             if (typeof copyToClipboardFallback === 'function') {
-              copyToClipboardFallback(text);
+              copyToClipboardFallback(text, copiedToast);
               return;
             }
             showToast(`复制失败: ${error.message}`);
@@ -150,7 +166,7 @@
       }
 
       if (typeof copyToClipboardFallback === 'function') {
-        copyToClipboardFallback(text);
+        copyToClipboardFallback(text, copiedToast);
         return;
       }
 
@@ -382,7 +398,7 @@
       );
       if (!submitted) return false;
       closeEditLinkModal();
-      showToast('正在更新链接...');
+
       return true;
     }
 

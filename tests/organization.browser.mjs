@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const allowed = new Set(JSON.parse(await fs.readFile(path.join(root, 'build/payload.json'), 'utf8')));
-const out = path.join(root, '.tmp/organization-verification'); await fs.mkdir(out, { recursive:true });
+const out = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/organization-verification'); await fs.mkdir(out, { recursive:true });
 const server = http.createServer(async (request, response) => {
   const file = new URL(request.url,'http://localhost').pathname.slice(1);
   if (!allowed.has(file)) return response.writeHead(404).end();
@@ -15,7 +15,7 @@ const server = http.createServer(async (request, response) => {
   catch { response.writeHead(404).end(); }
 });
 await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
-const browser = await chromium.launch({ executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless:true });
+const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless:true });
 const checks=[], errors=[];
 try {
   const page = await browser.newPage({ viewport:{width:1360,height:950} });
@@ -41,11 +41,14 @@ try {
           ? [{id:'A1',relation:'equivalent',reason:'<img src=x onerror=alert(1)>同一主题'}]
           : payload.stage==='container' ? [{id:'A',relation:'container',reason:'范围覆盖范数估计'}] : [];
         if (action==='organizationPreview') { result.plan=KnowledgeBaseOrganization.buildPlan(window.orgModel,payload.intent,payload.choices); result.previewToken='preview'; }
-        if (action==='organizationExecute') { window.orgWrites++; result.targetId='A'; }
+        if (action==='organizationExecute') {
+          window.orgWrites++; result.targetId='A';
+          if (window.orgRequiresUndo) result={...result,success:false,requiresUndo:true,error:'模拟部分执行，需要原生撤销'};
+        }
       } catch(error) { result={...result,success:false,error:error.message}; }
       queueMicrotask(()=>window.MNKBOrganizationUI.complete(result)); return true;
     };
-    state.selectedCardId='A'; updateSelectionInfo();updateActionButtonsState();
+    state.selectedCardId='A'; updateSelectionInfo();updateActionButtonsState();openSidebar();
   });
   await page.locator('#organizationReadSource').click();
   await page.waitForFunction(()=>document.querySelector('#organizationSource').textContent.includes('B'));
@@ -94,6 +97,16 @@ try {
   assert.equal(await page.locator('#organizationCustom').evaluate(n=>n.open),false);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth + 2),true);
   checks.push('mobile semantic controls and collapsed custom options fit the viewport');
+  await page.locator('#organizationReadSource').click();
+  await page.waitForFunction(()=>document.querySelector('#organizationSource').textContent.includes('紧算子的范数估计'));
+  await page.evaluate(()=>{state.selectedCardId='A';updateSelectionInfo();updateActionButtonsState();window.orgRequiresUndo=true;});
+  await page.locator('#organizationMove').click();
+  await page.getByRole('button',{name:'确认执行',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#organizationDialogBody').textContent.includes('模拟部分执行'));
+  assert.equal(await page.evaluate(()=>window.__MNKBOrganizationMutationPending),true,'partial native writes must retain the shared mutation gate');
+  assert.equal(await page.evaluate(()=>postTrackedSidebarAction('merge','mergeDuplicateKnowledgeNoteToTargetNote',{id:'A'},'Blocked retry')),false);
+  assert.equal(await page.evaluate(async()=>{try{await window.MNKBOrganizationUI.readSource();return true}catch(_){return false}}),false,'unknown results must not silently replace the source context');
+  checks.push('partial native failure keeps semantic/custom mutations blocked until the result is checked');
   assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(out,'browser-result.json'),JSON.stringify({checks,errors},null,2));
   console.log(checks.join('\n'));

@@ -14,18 +14,20 @@ assert.match(html, /id="selectionToolsPanel"/);
 assert.match(html, /id="organizeToolsPanel"/);
 assert.match(html, /id="compactPanelBackdrop"/);
 
-assert.match(css, /@media \(max-width: 999px\)/);
-assert.match(css, /@media \(max-width: 639px\)/);
-assert.match(css, /\.sidebar\.compact-open/);
-assert.match(css, /transform:\s*translateY\(105%\)/);
-assert.doesNotMatch(css, /@media \(max-width: 640px\)[\s\S]*\.sidebar, \.right-sidebar \{ display: none; \}/);
-
 assert.match(core, /function openCompactToolsPanel/);
 assert.match(core, /function closeCompactToolsPanel/);
 assert.match(core, /function setCompactPanelTitle/);
 assert.match(core, /setCompactPanelTitle\(\);/);
 assert.match(core, /replaceChildren\(index, document\.createTextNode\(label\)\)/);
-assert.match(core, /window\.innerWidth >= 1000/);
+assert.doesNotMatch(core, /window\.innerWidth >= 1000/);
+const workspaceCss = fs.readFileSync(path.join(root, 'styles/comment-interactions.css'), 'utf8');
+assert.match(workspaceCss, /\.comment-workspace \.sidebar, \.comment-workspace \.right-sidebar \{ display: none/);
+assert.match(workspaceCss, /@media \(max-height: 479px\)/);
+assert.match(workspaceCss, /min-height: 44px/);
+assert.match(workspaceCss, /\.sidebar\.compact-open/);
+assert.match(workspaceCss, /--comment-viewport-height/);
+assert.match(html, /id="selectionActionBar" hidden/);
+assert.match(html, /id="commentSearch"/);
 assert.match(core, /aria-expanded/);
 assert.match(core, /function trapFocusInTopModal/);
 

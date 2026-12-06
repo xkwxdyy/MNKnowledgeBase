@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>书目顺读库</title>
+  <link rel="stylesheet" href="styles/workbench-tokens.css">
+  <link rel="stylesheet" href="styles/book-reading-library.css">
+  <script defer src="scripts/book-reading-library.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>书目顺读库</h1>
+    <button id="removed" type="button" aria-pressed="false">已移除</button>
+    <button id="refresh" type="button" title="刷新书目与导入状态" aria-label="刷新书目与导入状态">↻</button>
+  </header>
+  <p id="notice" role="status"></p>
+  <div class="layout">
+    <nav aria-label="书目">
+      <input id="filter" type="search" placeholder="搜索书目或章节" aria-label="搜索书目或章节">
+      <div id="books"></div>
+    </nav>
+    <section class="sections" aria-label="章节">
+      <div class="book-head"><h2 id="title" tabindex="-1"></h2><div id="book-actions"></div></div>
+      <div id="rows"></div>
+      <p id="empty" role="status">正在读取书目…</p>
+    </section>
+  </div>
+</main>
+<dialog id="editor" aria-labelledby="edit-title" aria-describedby="edit-text">
+  <form id="edit-form">
+    <h2 id="edit-title"></h2>
+    <p id="edit-text"></p>
+    <input id="edit-name" aria-label="名称" maxlength="200" hidden>
+    <div id="edit-error" role="status"></div>
+    <div class="dialog-actions">
+      <button id="edit-cancel" type="button">取消</button>
+      <button id="edit-refresh" type="button" hidden>刷新核对</button>
+      <button id="rename" type="button">重命名</button>
+      <button id="remove" type="button">移除</button>
+      <button id="edit-save" type="submit" hidden>保存</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -5,7 +5,8 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(root, '..');
 const html = fs.readFileSync(path.join(root, 'comment-manager.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'styles', 'comment-manager.css'), 'utf8');
+const css = fs.readFileSync(path.join(root, 'styles', 'comment-manager.css'), 'utf8')
+  + fs.readFileSync(path.join(root, 'styles', 'comment-interactions.css'), 'utf8');
 const tokens = fs.readFileSync(path.join(root, 'styles', 'workbench-tokens.css'), 'utf8');
 const builder = fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8');
 
@@ -29,12 +30,11 @@ assert.match(builder, /styles\/workbench-tokens\.css/);
 
 [
   /Production Workbench V2 visual layer/,
-  /\.sidebar \{ width: 220px; \}/,
-  /\.right-sidebar \{ width: 250px; \}/,
+  /\.comment-workspace \.main-content \{ width: 100%;/,
   /\.field-header \{[\s\S]*position: sticky/,
   /\.htmlmd-group \{[\s\S]*--htmlmd-group-depth/,
-  /@media \(max-width: 999px\)[\s\S]*translateX\(-105%\)/,
-  /@media \(max-width: 639px\)[\s\S]*width: min\(310px, 88vw\)/,
+  /\.comment-workspace \.sidebar, \.comment-workspace \.right-sidebar \{ display: none;/,
+  /\.comment-workspace \.sidebar\.compact-open/,
   /html,[\s\S]*body[\s\S]*overflow-x: clip/,
 ].forEach((contract) => assert.match(css, contract));
 

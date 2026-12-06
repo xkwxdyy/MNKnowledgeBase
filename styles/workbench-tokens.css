@@ -29,7 +29,7 @@
   --color-toast-ink: oklch(99% 0.004 95);
   --color-focus: oklch(45% 0.14 230);
 
-  --font-display: "Avenir Next", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-display: var(--font-body);
   --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
   --font-mono: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 
@@ -47,6 +47,21 @@
   --text-md: 14px;
   --text-lg: 18px;
   --text-xl: 22px;
+
+  --text-control: 14px;
+  --control-height: 36px;
+  --control-touch: 44px;
+  --radius-panel: 12px;
+  --color-focus-ring: oklch(45% 0.14 230 / 0.2);
+  --color-accent-wash: oklch(50% 0.11 170 / 0.08);
+  --color-accent-ring: oklch(50% 0.11 170 / 0.3);
+  --color-rule-faint: oklch(86% 0.022 160 / 0.5);
+  --color-paper-veil: oklch(99% 0.004 95 / 0.96);
+  --color-white: #fff;
+  --color-print-ink: #25231f;
+  --color-transparent: transparent;
+  --shadow-panel: 0 2px 8px var(--color-shadow);
+  --shadow-float: 0 12px 32px var(--color-shadow);
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -85,6 +100,16 @@
     --color-shadow: oklch(5% 0.01 165 / 0.36);
     --color-backdrop: oklch(5% 0.01 165 / 0.62);
     --color-backdrop-soft: oklch(5% 0.01 165 / 0.48);
+    --color-toast: oklch(31% 0.028 165);
+    --color-toast-ink: oklch(96% 0.008 150);
     --color-focus: oklch(78% 0.1 230);
+    --color-focus-ring: oklch(78% 0.1 230 / 0.24);
+    --color-accent-wash: oklch(67% 0.11 170 / 0.08);
+    --color-accent-ring: oklch(67% 0.11 170 / 0.35);
+    --color-rule-faint: oklch(34% 0.025 160 / 0.5);
+    --color-paper-veil: oklch(21% 0.016 165 / 0.96);
   }
 }
+
+/* Shared icon geometry; each page retains its own action and hit area. */
+.ui-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; vertical-align: middle; }
