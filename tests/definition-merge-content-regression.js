@@ -14,6 +14,7 @@ function harness(options = {}) {
   const registry = new Map();
   const calls = { undoGroups: 0, hud: [], errors: [], preprocess: [], extractOptions: [], deletions: [], nativeMerges: [] };
   const context = {
+    KnowledgeBaseProofMergeRecord: require('../KnowledgeBaseProofMergeRecord'),
     console, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Date, Math, Promise,
     MNNote: { new(id) { return registry.get(String(id)); } },
     MNUtil: {

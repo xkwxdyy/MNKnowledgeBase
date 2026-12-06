@@ -22,6 +22,7 @@ function fixture(rows) {
   const context = vm.createContext({ MNUtil: native, MNNote: { new: id => notes.get(id) },
     UIAlertView: { showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(...args) { dialogs.push(args.at(-1)) } },
     global: { MNKnowledgeBaseInstance: host }, knowledgebaseWebController: function () {} })
+  vm.runInContext(read('KnowledgeBaseProofMergeRecord.js'), context)
   vm.runInContext(read('KnowledgeBasePlanCore.js'), context)
   vm.runInContext(utils + '\nObject.assign(this,{T:KnowledgeBaseTemplate,U:KnowledgeBaseUtils})', context)
   const { T, U } = context
@@ -51,8 +52,13 @@ function fixture(rows) {
       metrics.clones++
       if (metrics.clones === options.failAt) throw Error('injected copy failure')
       const copy = new Note('COPY-' + metrics.clones, this.comments)
+      if (this.options) copy.options = data(this.options)
       if (options.transform) options.transform(copy)
       return copy
+    }
+    setAddonValueForKey(value,key) {
+      if (!options.ignoreMetadataRemoval) delete this.options['addon.marginnote.extension.mnknowledgebase'][key]
+      return true
     }
     delete() {
       if (this.parentNote) this.parentNote.childNotes = this.parentNote.childNotes.filter(n => n !== this)
@@ -231,6 +237,77 @@ function inputAndReceipts() {
   assert.deepEqual(h.note.childNotes.map(n=>n.comments),[[text('b')],[text('c')]], 'preserve verified copies after a partial native write')
 }
 
-async function run() { inputAndReceipts(); copying(); backlinks(); splitting(); await confirmations() }
+function bridgeExtraction() {
+  const summaryId = 'CCCCCCCC-0000-0000-0000-000000000000'
+  const selected = [link(targetId), {type:'PaintNote',drawing:'ink'}, link(summaryId)]
+  const h = fixture([text('keep'), ...selected])
+  h.Note.prototype.notebookId = 'BOOK'
+  const external = new h.Note(targetId, [link(sourceId), text('external')])
+  const summary = new h.Note(summaryId, [link(sourceId), text('summary')])
+  summary.notebookId = 'OTHER'
+  summary.summary = true
+  const before = data([external, summary])
+  const externalWrites = []
+  for (const card of [external, summary]) {
+    for (const method of ['removeCommentsByIndexArr', 'refresh']) {
+      const original = card[method]
+      card[method] = (...args) => {
+        externalWrites.push([card.noteId, method])
+        return original.apply(card, args)
+      }
+    }
+  }
+  const rpc = require('../KnowledgeBaseBridgeExtractComments')
+  const deps = {getNote:id=>h.notes.get(id),saveDatabase:()=>true,
+    undoManager:()=>({canUndo:()=>false,undo:()=>assert.fail('success must not undo')})}
+  const result = rpc.run(h.note,{action:'extractComments',indices:[4,2,3],expectedCount:4,removeOriginal:true,
+    allowSummary:false,allowPaint:true,title:'Child',colorIndex:2},deps,{studySetId:'BOOK'},h.T)
+  assert.deepEqual(h.note.comments,[text('keep')])
+  assert.deepEqual(h.notes.get(result.createdNoteId).comments,selected)
+  assert.deepEqual(h.note.childNotes.map(n => n.noteId), [result.createdNoteId])
+  assert.deepEqual(externalWrites, [])
+  assert.deepEqual(data([external, summary]), before)
+  assert.deepEqual(h.dialogs,[]); assert.deepEqual(h.notices,[])
+}
+async function proofMetadataExtraction() {
+  const {harness,comment} = require('./proof-merge-check-fold-regression')
+  const mergeHost = harness({proofRecord:true,nativeProvenance:true})
+  const merged = new mergeHost.Note(sourceId,[comment('plain','普通正文')])
+  const first = merged.addChild(new mergeHost.Note('ORIGINAL',[comment('proof','推导')]))
+  const mergeChild = (parent,child) => mergeHost.api.runProofMergeWithCheckFolding(parent,[child],()=>child.mergeInto(parent))
+  mergeChild(merged,first)
+  const ns = 'addon.marginnote.extension.mnknowledgebase'
+  for (const entry of ['UI','Bridge','readback failure']) {
+    const h = fixture(merged.comments)
+    h.Note.prototype.notebookId = 'BOOK'
+    h.note.options = data(merged.note.options)
+    Object.assign(h.note.options[ns],{proofTreeRecordChunka0:'old-A',proofTreeRecordChunkb3:'old-B',
+      proofRestoreMarker:'restore',bridgeRpcResultChunk0:'keep'})
+    if (entry === 'UI') delete h.note.options[ns].proofRestoreMarker
+    const before = data(h.note.options)
+    if (entry === 'readback failure') {
+      h.options.ignoreMetadataRemoval = true
+      assert.throws(()=>h.T.extractComments(h.note,[0]),/回读失败/)
+      assert.equal(h.note.childNotes.length,0)
+    } else {
+      if (entry === 'UI') await h.T.performExtract(h.note,[0])
+      else require('../KnowledgeBaseBridgeExtractComments').run(h.note,{indices:[1],expectedCount:merged.comments.length},
+        {getNote:id=>h.notes.get(id),saveDatabase:()=>true,undoManager:()=>({undo(){},canUndo:()=>false})},{studySetId:'BOOK'},h.T)
+      const child = h.note.childNotes[0]
+      assert.deepEqual(child.comments,[data(merged.comments[0])])
+      assert.deepEqual(child.options[ns],{bridgeRpcResultChunk0:'keep'})
+      // Reopen the extracted card from the resulting native comments and options.
+      const parent = new mergeHost.Note('NEXT-'+entry,h.note.comments)
+      parent.note.options = data(h.note.options)
+      if (entry === 'Bridge') mergeHost.record.setRestoreMarker(parent,null)
+      const reopened = parent.addChild(new mergeHost.Note('REOPEN-'+entry,child.comments))
+      reopened.note.options = data(child.options)
+      mergeChild(parent,reopened)
+      assert.deepEqual(Array.from(mergeHost.record.records(parent),g=>g.entries.length),[1,1])
+    }
+    assert.deepEqual(h.note.options,before)
+  }
+}
+async function run() { await proofMetadataExtraction(); bridgeExtraction(); inputAndReceipts(); copying(); backlinks(); splitting(); await confirmations() }
 run().then(()=>console.log('comment extraction, copy integrity, split rollback, backlinks and delayed confirmations passed'))
   .catch(e=>{console.error(e);process.exitCode=1})

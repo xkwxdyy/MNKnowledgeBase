@@ -14155,9 +14155,13 @@ class KnowledgeBaseTemplate {
       const selectedSignatures = rawExtractCommentIndexArr.slice().sort((a, b) => a - b)
         .map(i => this.getCommentExtractionSignature(rawSourceComments[i]));
 
+      const verifyParent = options.createChildUndoGrouping === false && options.cloneChildren === false;
+      const priorChildren = new Set(Array.from(note.childNotes || [], child => String(child.noteId)));
       clonedNote = note.clone(false);
       if (!clonedNote?.noteId || clonedNote.noteId === note.noteId) throw new Error("未能创建独立的评论副本");
+      if (priorChildren.has(String(clonedNote.noteId))) throw new Error("BRIDGE_CHILD_UNVERIFIED");
       temporaryNote = clonedNote;
+      KnowledgeBaseProofMergeRecord.clearCloneMetadata(clonedNote);
       const clonedHadExcerpt = this.noteHasExtractableExcerpt(clonedNote);
 
       // 删除克隆卡片的所有子卡片
@@ -14171,12 +14175,16 @@ class KnowledgeBaseTemplate {
       // 将克隆的笔记添加为原笔记的子卡片，再用空白卡 + mergeInto 转为非摘要形态。
       // 直接清空摘录字段会留下顶部空白，也会绕过 mergeInto 的链接迁移。
       note.addChild(clonedNote);
+      if (verifyParent && clonedNote.parentNote?.noteId !== note.noteId) throw new Error("BRIDGE_CHILD_UNVERIFIED");
       clonedNote = this.toNoExcerptVersion(clonedNote, note, {
         allowTextExcerpt: true,
         createChildUndoGrouping: options.createChildUndoGrouping !== false,
       });
       if (!clonedNote?.noteId || clonedNote.noteId === note.noteId) throw new Error("未能确认评论副本");
+      if (priorChildren.has(String(clonedNote.noteId))) throw new Error("BRIDGE_CHILD_UNVERIFIED");
       temporaryNote = clonedNote;
+      if (verifyParent && clonedNote.parentNote?.noteId !== note.noteId) throw new Error("BRIDGE_CHILD_UNVERIFIED");
+      KnowledgeBaseProofMergeRecord.clearCloneMetadata(clonedNote);
       this.removeConvertedSourceExcerptComment(clonedNote, clonedHadExcerpt);
       this.clearTitleForCommentExtraction(clonedNote);
 
@@ -14215,12 +14223,16 @@ class KnowledgeBaseTemplate {
     return KnowledgeBasePlanCore.canonical(JSON.parse(JSON.stringify(rows)));
   }
 
-  static removeCopiedCommentRows(note, before, indices, inheritLinks) {
+  static removeVerifiedSourceCommentRows(note, before, indices) {
     const removed = new Set(indices);
     const expected = before.filter((_, i) => !removed.has(i));
     if (this.extractionRowsSnapshot(this.getSafeComments(note, false)) !== this.extractionRowsSnapshot(before)) throw new Error("来源评论已变化，已取消删除");
     note.removeCommentsByIndexArr(Array.from(removed).sort((a, b) => b - a));
     if (this.extractionRowsSnapshot(this.getSafeComments(note, false)) !== this.extractionRowsSnapshot(expected)) throw new Error("原评论删除未能核验，请检查卡片");
+  }
+
+  static removeCopiedCommentRows(note, before, indices, inheritLinks) {
+    this.removeVerifiedSourceCommentRows(note, before, indices);
     if (inheritLinks) inheritLinks();
     this.cleanupExtractedContentLinks(note, indices, before, true);
   }
@@ -34302,6 +34314,11 @@ class ProofMergeCheckFoldSession {
       }
     }
     this.commit(record, tokens, keys, after, afterKeys, afterIds);
+    if (sourceRecord?.nestedProofHeader) {
+      const index = record.tokens.indexOf(sourceRecord.nestedProofHeader);
+      if (index < 0) throw new Error("嵌套证明字段头的位置已变化");
+      record.note.removeCommentByIndex(index);
+    }
     const heading = this.nativeHeading;
     if (heading && !heading.appended && name === "appendMarkdownComment" && after.length === before.length + 1 &&
         heading.target === this.noteId(receiver) && String(args[0]) === heading.text) {

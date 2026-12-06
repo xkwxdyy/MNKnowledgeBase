@@ -26,7 +26,11 @@ Object.assign(Note.prototype, {
     child.documentContainer = true;
     return this.addChild(child);
   },
-  clone() { return new Note('COPY-' + ++serial, this.comments, { title:this.title }); },
+  clone() {
+    const clone = new Note('COPY-' + ++serial, this.comments, {title:this.title});
+    clone.note.options = structuredClone(this.note.options);
+    return clone;
+  },
   removeCommentsByIndexArr(indices) { for (const i of [...indices].sort((a,b)=>b-a)) this.removeCommentByIndex(i); },
   insertChildBefore(child, anchor) {
     this.addChild(child);
@@ -89,6 +93,7 @@ branch.childNotes.forEach((n,i)=>{n.colorIndex=[3,0,3][i];});
 const before=childData(branch);
 merge();
 const merged=fields();
+assert.equal(root.comments.length,merged.length);
 const data=payload();
 const map=core.parsePayload(data).tree.children.find(n=>n.title==='取逆法');
 assert.ok(map);
@@ -101,7 +106,10 @@ const plan=runtime.prepare(root,data);
 assert.equal(plan.nodes.length,4);
 assert.equal(runtime.apply(root,plan,payload).createdCount,4);
 assert.equal(root.childNotes.length,1);
+assert.deepEqual(Object.keys(root.note.options['addon.marginnote.extension.mnknowledgebase']),[]);
 assert.deepEqual(childData(root.childNotes[0]),before);
+for (const child of root.descendantNodes.descendant)
+  assert.deepEqual(Object.keys(child.note.options?.['addon.marginnote.extension.mnknowledgebase'] || {}),[]);
 assert.ok(root.childNotes[0].noteId!=='METHOD');
 assert.equal(root.childNotes[0].colorIndex,3);
 assert.equal(root.colorIndex,10);
@@ -185,16 +193,12 @@ const kept = inner.addChild(new Note('KEPT',[comment('keep','保留')],{title:'K
 mergeOne(outer,inner);
 mergeOne(grand,outer);
 assert.deepEqual(grand.childNotes.map(n=>n.noteId),[kept.noteId]);
-const marker = grand.comments.find(row=>host.record.isMarker(row.text));
-const prefix = '<!--mnkb-proof-tree:';
-const stored = JSON.parse(decodeURIComponent(marker.text.slice(prefix.length,-3)));
-delete stored.checksum;
+const stored = JSON.parse(JSON.stringify(host.record.records(grand)[0]));
 assert.deepEqual(stored.nodes.find(n=>n.sourceNoteId===outer.noteId).retainedChildren || [],[]);
 const innerOwner = stored.nodes.find(n=>n.sourceNoteId===inner.noteId);
 assert.deepEqual(innerOwner.retainedChildren.map(c=>c.id),[kept.noteId]);
 function loadStoredRecord(record) {
-  const checksum = require('node:crypto').createHash('sha256').update(JSON.stringify(record)).digest('hex');
-  marker.text = prefix + encodeURIComponent(JSON.stringify({...record,checksum})).replace(/-/g,'%2D') + '-->';
+  host.record.publish(grand,[record]);
 }
 const oldRecord = structuredClone(stored);
 oldRecord.nodes.find(n=>n.sourceNoteId===outer.noteId).retainedChildren = [{id:kept.noteId,order:0}];
@@ -208,3 +212,136 @@ assert.ok(conflict.warnings.some(w=>w.includes('多个上级')));
 loadStoredRecord(oldRecord);
 restoreAcrossBatches(grand,[['A',[['P',[]]]]],[['A',[['P',[['K',[]]]]]]]);
 assert.equal(grand.childNotes[0].childNotes[0].childNotes[0].noteId,kept.noteId);
+
+// Reconstruct the v1 wire format used by shipped builds, including its
+// relative physical marker and SHA-256 checksum.
+function convertToLegacy(n) {
+  const binding=app.prepareProofStructureWorkbenchData(n,'证明').proofGroups[0];
+  const [group]=host.record.records(n);
+  const entries=group.entries.map(({delta,...entry},i)=>({...entry,offset:binding.consumeIndices[i]-n.comments.length}));
+  const legacy={version:1,key:group.key,nodes:group.nodes,entries};
+  const checksum=require('node:crypto').createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+  host.record.publish(n,[]);
+  n.appendMarkdownComment('<!--mnkb-proof-tree:'+encodeURIComponent(JSON.stringify({...legacy,checksum})).replace(/-/g,'%2D')+'-->');
+}
+for (const migrate of [true,false]) {
+  const n=new Note('LEGACY-'+migrate,[comment('field-l','证明',{type:'HtmlNote'})]);
+  mergeOne(n,n.addChild(new Note('L-'+migrate,[comment('legacy','旧卡正文')],{title:'旧步骤'})));
+  convertToLegacy(n);
+  const get=()=>app.prepareProofStructureWorkbenchData(n,'证明');
+  assert.ok(get().proofGroups[0].markerIndex>=0);
+  assert.ok(n.comments.some(c=>host.record.isMarker(c.text)));
+  if (migrate) {
+    mergeOne(n,n.addChild(new Note('NEW-L',[comment('new-l','新正文')],{title:'新步骤'})));
+    assert.equal(host.record.records(n).length,2);
+    assert.ok(!n.comments.some(c=>host.record.isMarker(c.text)));
+  }
+  runtime.apply(n,runtime.prepare(n,get()),get);
+  assert.deepEqual(n.comments.map(c=>c.text),['证明']);
+  assert.deepEqual(n.childNotes.map(c=>c.comments[0].text),migrate ? ['旧卡正文','新正文'] : ['旧卡正文']);
+  assert.deepEqual(Object.keys(n.note.options['addon.marginnote.extension.mnknowledgebase']),[]);
+}
+
+// Restore one field and migrate a verified legacy batch retained in another.
+const mixed=new Note('MIXED',[comment('fm','证明',{type:'HtmlNote'})]);
+const donor=new Note('DONOR',[comment('fd','证明',{type:'HtmlNote'})]);
+for (const n of [mixed,donor]) {
+  mergeOne(n,n.addChild(new Note(n.noteId+'-STEP',[comment('body-'+n.noteId,n.noteId)],{title:n.noteId+' 方法'})));
+  convertToLegacy(n);
+}
+mixed.comments.push(comment('other','反例',{type:'HtmlNote'}),...donor.comments.slice(1));
+template.parseNoteComments=n=>{
+  const fields=[];
+  n.comments.forEach((c,index)=>{
+    if (c.type==='HtmlNote') fields.push({text:c.text,index,excludingFieldBlockIndexArr:[]});
+    else fields.at(-1).excludingFieldBlockIndexArr.push(index);
+  });
+  return {htmlCommentsObjArr:fields};
+};
+for (const field of ['证明','反例']) {
+  const get=()=>app.prepareProofStructureWorkbenchData(mixed,field);
+  runtime.apply(mixed,runtime.prepare(mixed,get()),get);
+  assert.ok(!mixed.comments.some(c=>host.record.isMarker(c.text)));
+  assert.equal(host.record.records(mixed).length,field==='证明' ? 1 : 0);
+}
+assert.deepEqual(mixed.childNotes.map(n=>n.comments[0].text),['MIXED','DONOR']);
+
+// Run both merges and the field-count check through the production field parser.
+{
+  const production = vm.runInNewContext(utils + '\nKnowledgeBaseTemplate', {
+    MNNote: Note, MNUtil: {typeOf: value => typeof value}, console,
+  });
+  Object.setPrototypeOf(host.template, production);
+  template.parseNoteComments = n => production.parseNoteComments(n);
+  template.getSafeComments = (n, wrappers) => production.getSafeComments(n, wrappers);
+  let interrupt = true;
+  Note.prototype.appendHtmlComment = function(html, text, size, tag) {
+    const htmlSize = {'NS.sizeval':'{' + size.width + ', ' + size.height + '}', 'NS.special':2};
+    this.comments.push(comment('restored-field', text, {type:'HtmlNote', html, htmlSize, tag}));
+    this.revision++;
+    if (interrupt) { interrupt = false; throw Error('injected-after-header-append'); }
+  };
+  const style = {type:'HtmlNote', html:'<b style="color:#036">证明：</b>',
+    htmlSize:{'NS.sizeval':'{112.5, 26}', 'NS.special':2}, tag:'proof', collapsed:true};
+  const g = new Note('HEADER-G', [comment('g-header','证明',{type:'HtmlNote'})]);
+  const a = g.addChild(new Note('HEADER-A', [
+    comment('intro','字段前的说明'), comment('a-header','证明：',style), comment('proof','字段内的正文'),
+  ], {title:'A'}));
+  const b = a.addChild(new Note('HEADER-B', [comment('b-body','子卡正文')], {title:'B'}));
+  const fields = n => production.parseNoteComments(n).htmlCommentsObjArr.filter(f=>f.text==='证明');
+  const original = a.comments.map(c=>({...c}));
+  assert.equal(fields(a).length,1);
+  assert.equal(host.api.mergeChildIntoProof(a,b),true);
+  assert.equal(host.api.mergeChildIntoProof(g,a),true);
+  assert.equal(fields(g).length,1);
+  assert.ok(!g.comments.some(c=>c.html===style.html));
+  const merged = host.record.records(g)[0];
+  assert.deepEqual(structuredClone(merged.nodes.find(n=>n.sourceNoteId===a.noteId).proofHeader.comment),original[1]);
+  assert.equal(merged.nodes.find(n=>n.sourceNoteId===b.noteId).proofHeader,undefined);
+  const get = () => app.prepareProofStructureWorkbenchData(g,'证明');
+  const plan = runtime.prepare(g,get());
+  assert.throws(()=>runtime.apply(g,plan,get),/injected-after-header-append/);
+  assert.equal(runtime.apply(g,plan,get).createdCount,2);
+  const [restoredA] = g.childNotes, [restoredB] = restoredA.childNotes;
+  assert.deepEqual(Array.from(fields(restoredA),f=>f.index),[1]);
+  assert.deepEqual(restoredA.comments.map(({noteid,...row})=>row),original);
+  assert.deepEqual(restoredB.comments.map(c=>c.text),['子卡正文']);
+  assert.equal(fields(restoredB).length,0);
+  assert.equal(host.api.mergeChildIntoProof(restoredA,restoredB),true);
+  assert.equal(fields(restoredA).length,1);
+  assert.ok(restoredA.comments.some(c=>c.text==='子卡正文'));
+
+  // An identical surviving template header can be copied natively,
+  // preserving opaque RTF and media properties across the round trip.
+  const rich = {...style,rtf:'native-rtf',medialst:['native-resource']};
+  for (const [sourceFold,targetFold,failReadback] of [[true,true],[false,true],[true,false],[true,false,true]]) {
+    const suffix = sourceFold + '-' + targetFold + (failReadback ? '-retry' : '');
+    const common = new Note('RICH-G-' + suffix,[comment('gh','证明：',{...rich,collapsed:sourceFold})]);
+    const richA = common.addChild(new Note('RICH-A-' + suffix,[
+      comment('ah','证明：',{...rich,collapsed:targetFold}),comment('body','正文'),
+    ],{title:'A'}));
+    const richB = richA.addChild(new Note('RICH-B-' + suffix,[comment('b','子卡正文')],{title:'B'}));
+    assert.equal(host.api.mergeChildIntoProof(richA,richB),true);
+    assert.equal(host.api.mergeChildIntoProof(common,richA),true);
+    const richPayload = () => app.prepareProofStructureWorkbenchData(common,'证明');
+    if (failReadback) {
+      Note.prototype.nativeFailure = 'readback';
+      try {
+        assert.throws(()=>runtime.apply(common,runtime.prepare(common,richPayload()),richPayload),/折叠状态未写入/);
+        assert.ok(host.record.restoreMarker(common));
+      } finally {
+        delete Note.prototype.nativeFailure;
+      }
+    }
+    assert.equal(runtime.apply(common,runtime.prepare(common,richPayload()),richPayload).createdCount,2);
+    assert.ok(host.record.restoreMarker(common) == null);
+    assert.equal(common.comments.length,1);
+    assert.equal(common.comments[0].collapsed,sourceFold);
+    const [copy] = common.childNotes;
+    assert.deepEqual(Array.from(fields(copy),f=>f.index),[0]);
+    assert.deepEqual(copy.comments[0],{...common.comments[0],collapsed:targetFold});
+    assert.equal(host.api.mergeChildIntoProof(copy,copy.childNotes[0]),true);
+    assert.equal(fields(copy).length,1);
+    assert.ok(copy.comments.some(c=>c.text==='子卡正文'));
+  }
+}

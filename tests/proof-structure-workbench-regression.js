@@ -136,3 +136,13 @@ assert.strictEqual(dL7.htmlMDType, 'level7');
 assert.strictEqual(dL7.icon, '7');
 
 console.log('proof-structure-workbench regression passed');
+
+// Native metadata has no manager index. Index zero can be real root content.
+const hiddenPayload = {
+  noteId:'hidden', field:{name:'证明',commentIndices:[0,1]},
+  comments:[{index:0,text:'母卡原文'},{index:1,text:'子卡原文'}], proofMarkerIndices:[],
+  proofGroups:[{key:'hidden-group',markerIndex:-1,consumeIndices:[1],
+    nodes:[{id:'step',parentId:null,title:'独立步骤',order:0,headingIndex:null,contents:[{index:1}]}]}],
+};
+assert.deepEqual(Core.restorePlan(hiddenPayload).consumeIndices,[1]);
+assert.equal(Core.parsePayload(hiddenPayload).tree.children[0].title,'独立步骤');

@@ -16,6 +16,12 @@ function fixture() {
       this.notebookId = 'study'; this.noteTitle = title; this.comments = comments;
       this.childNotes = []; registry.set(this.noteId, this);
     }
+    setAddonValueForKey(v,k) {
+          this.options ||= {};
+          const dict = this.options['addon.marginnote.extension.mnknowledgebase'] ||= {};
+          if (v === null) delete dict[k]; else dict[k] = v;
+          return true;
+        }
     addChild(child) {
       if (child.parentNote) child.parentNote.childNotes.splice(child.parentNote.childNotes.indexOf(child), 1);
       this.childNotes.push(child); child.parentNote = this; return child;
@@ -79,6 +85,7 @@ function fixture() {
       KnowledgeBasePlanCore:planCore, KnowledgeBasePlanDigest:digest,
       KnowledgeBasePlanRuntime:{paths:()=>({directory:'/synthetic'}),writeJSON:(p,r)=>receipts.set(p,structuredClone(r)),readJSON:p=>structuredClone(receipts.get(p)||null)},
       MNNote:{new:id=>registry.get(id)}, MNUtil:{dbFolder:'/db',undoGrouping(fn){ controls.undoGroups++; return fn(); }}, console});
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../KnowledgeBaseProofMergeRecord.js'),'utf8'),ctx);
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../KnowledgeBaseProofRestore.js'),'utf8'),ctx);
     return ctx.KnowledgeBaseProofRestore;
   }
@@ -117,6 +124,9 @@ function fixture() {
   const f=fixture(),r=f.runtime(),p=r.prepare(f.root,f.payload());
   f.controls.failDelete=true;
   assert.throws(()=>r.apply(f.root,p,f.payload),/模拟中断/);
+  const metadata=f.root.options['addon.marginnote.extension.mnknowledgebase'];
+  assert.equal(metadata.proofRestoreMarker,p.key);
+  assert.ok(!f.root.comments.some(c=>String(c.text).startsWith('<!--mnkb-proof-restore:')));
   const count=f.root.childNotes.length;
   const fresh=f.runtime(), resumed=fresh.prepare(f.root,f.payload());
   assert.ok(resumed.resuming);
@@ -203,3 +213,15 @@ function fixture() {
   assert.equal(created.colorIndex,3);
 }
 console.log('proof restore runtime regression passed');
+
+{
+  const f=fixture(), r=f.runtime(), plan=r.prepare(f.root,f.payload());
+  f.controls.failDelete=true;
+  assert.throws(()=>r.apply(f.root,plan,f.payload),/模拟中断/);
+  // Resume the persisted pre-v2 receipt with its real tail marker.
+  f.root.setAddonValueForKey(null,'proofRestoreMarker');
+  f.root.appendMarkdownComment('<!--mnkb-proof-restore:'+plan.key+'-->');
+  const resumed=f.runtime();
+  resumed.apply(f.root,resumed.prepare(f.root,f.payload()),f.payload);
+  assert.deepEqual(f.root.comments.map(c=>c.text),['证明','原有根卡正文']);
+}

@@ -118,6 +118,7 @@ const context = vm.createContext({
   KnowledgeBasePlanEntry: {},
 });
 
+vm.runInContext(fs.readFileSync(path.join(kbRoot, 'KnowledgeBaseBridgeActionMessage.js'), 'utf8'), context);
 vm.runInContext(fs.readFileSync(path.join(kbRoot, 'KnowledgeBaseBridgeCardCommands.js'), 'utf8'), context);
 vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
 

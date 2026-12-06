@@ -192,6 +192,11 @@ var KnowledgeBaseSummaryCard = (() => {
     if (params.action === 'makeCard' && params.focus) note.focusInMindMap(0.3);
     return result;
   }
-  return { run, snapshot };
+  function checkExtractSelection(note, indices) {
+    const rows = comments(note), boundary = rows.map(protectedRow).lastIndexOf(true) + 1;
+    if (indices.some(i => protectedRow(rows[i]))) throw new Error('BRIDGE_SUMMARY_LINK_PROTECTED');
+    if (indices.some(i => i < boundary)) throw new Error('BRIDGE_SUMMARY_LINK_POSITION');
+  }
+  return { run, snapshot, checkExtractSelection };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseSummaryCard;

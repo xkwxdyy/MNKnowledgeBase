@@ -49,6 +49,12 @@ function harness(options = {}) {
       const owner = this;
       this.note = {
         noteId: id,
+        setAddonValueForKey(v,k) {
+          this.options ||= {};
+          const dict = this.options['addon.marginnote.extension.mnknowledgebase'] ||= {};
+          if (v === null) delete dict[k]; else dict[k] = v;
+          return true;
+        },
         comments: comments.map(cloneComment),
         excerptText: this.excerptText,
         excerptPic: this.excerptPic,

@@ -51,6 +51,11 @@ var KnowledgeBaseProofRestore = (function () {
   function readMarker(note) {
     const matches = raw(note).map((c,index) => ({index, match: markerPattern.exec(String(c.text || '').trim())}))
       .filter(entry => entry.match);
+    const native = KnowledgeBaseProofMergeRecord.restoreMarker(note);
+    if (native != null) {
+      need(!matches.length && typeof native === 'string' && /^[a-f0-9]{64}$/.test(native), '拆回凭据冲突或损坏');
+      return {index:-1,key:native};
+    }
     need(matches.length <= 1, '发现多份未完成的拆回凭据，请先检查或撤销上次操作');
     return matches.length ? {index:matches[0].index, key:matches[0].match[1]} : null;
   }
@@ -87,7 +92,7 @@ var KnowledgeBaseProofRestore = (function () {
   }
   function planKey(p) {
     return hash([p.noteId,p.notebookId,p.fieldName,p.revision,p.nodes,p.consumeIndices,p.rawIndices,
-      p.before,p.originalIds,p.rootChildren,p.expected,p.keepField]);
+      p.before,p.originalIds,p.rootChildren,p.expected,p.keepField].concat(p.proofState ? [p.proofState] : []));
   }
   function active(note) {
     const m = readMarker(note);
@@ -139,6 +144,13 @@ var KnowledgeBaseProofRestore = (function () {
     need(new Set(rawIndices).size === rawIndices.length,'原生评论位置重复');
     const allowed = new Set(fieldIndices.concat((payload.proofGroups || []).map(g=>g.markerIndex)));
     need(consumeIndices.every(i=>allowed.has(i)), '拆回范围已超出证明字段');
+    const groups = KnowledgeBaseProofMergeRecord.records(note);
+    const remove = (payload.proofGroups || []).filter(g=>g.markerIndex < 0 && g.consumeIndices.length &&
+      g.consumeIndices.every(i=>consumeIndices.includes(i))).map(g=>g.key);
+    const beforeGroups = hash(groups);
+    const retainedGroups = groups.filter(g=>!remove.includes(g.key));
+    const migration = nodes.length && KnowledgeBaseProofMergeRecord.migrateRemaining(note,comments,rawIndices,retainedGroups);
+    if (migration) migration.markers.forEach(i=>rawIndices.push(i));
     const consumedRaw = new Set(rawIndices);
     const keepField = fieldRaw.filter(i=>!consumedRaw.has(i)).map(i=>before[i]);
     const owned = new Set(consumeIndices), consumed = new Map(consumeIndices.map((i,j)=>[i,rawIndices[j]]));
@@ -148,6 +160,14 @@ var KnowledgeBaseProofRestore = (function () {
         (n.parentId == null || nodeIds.has(n.parentId)) && typeof n.title === 'string' &&
         Number.isSafeInteger(n.order) && n.order >= 0 && Array.isArray(n.contents),'分支编号、顺序或上级无效');
       need(n.colorIndex === undefined || (Number.isSafeInteger(n.colorIndex) && n.colorIndex >= 0),'记录中的证明卡片颜色无效');
+      if (n.proofHeader) {
+        const {field,comment,position,order} = n.proofHeader;
+        need(typeof field === 'string' && field && Number.isSafeInteger(order) && order >= 0 &&
+          Number.isSafeInteger(position) && position >= 0 && position <= n.contents.length &&
+          ['HtmlNote','HtmlComment'].includes(comment?.type) && typeof comment.text === 'string',
+          '记录中的原生证明字段头无效');
+        KnowledgeBaseProofMergeRecord.headerSize(comment);
+      }
       nodeIds.add(n.id);
       for (const item of n.contents) {
         need(owned.has(item.index),'直属内容不在已核实的字段范围内');
@@ -167,11 +187,30 @@ var KnowledgeBaseProofRestore = (function () {
       for (const anchor of [left,right].filter(Boolean)) need(positions.includes(anchor),'原同级定位卡已移动');
       if (left && right) need(positions.indexOf(left) < positions.indexOf(right),'原同级定位卡顺序已改变');
     }
-    const expected = nodes.map(n=>n.contents.map(c=>own(c,'text') ?
-      keyFor({type:'TextNote',text:c.text,markdown:!!c.markdown}) : before[consumed.get(c.index)]));
+    const expected = nodes.map(n=>{
+      const rows = n.contents.map(c=>own(c,'text') ?
+        keyFor({type:'TextNote',text:c.text,markdown:!!c.markdown}) : before[consumed.get(c.index)]);
+      const h = n.proofHeader;
+      if (h && Number.isInteger(payload.field.index)) {
+        // A common template header may carry native RTF or media. Clone
+        // the surviving field header only when its full content matches.
+        const i = lookup(payload.field.index), c = comments[i];
+        if (['HtmlNote','HtmlComment'].includes(c.type) && !consumedRaw.has(i) &&
+            headerKey(KnowledgeBaseProofMergeRecord.snapshotHeader(c)) === headerKey(h.comment)) {
+          n.copyProofHeader = true;
+          n.contents.splice(h.position,0,{index:payload.field.index});
+          rows.splice(h.position,0,before[i]);
+        }
+      }
+      return rows;
+    });
     const plan = {noteId:id(note), notebookId:String(note.notebookId || ''), fieldName:payload.field.name,
       revision:String(payload.revision || ''),nodes,consumeIndices,rawIndices,before,originalIds:identities(note,comments),
       rootChildren,expected,keepField,warnings:tree.warnings || []};
+    if (groups.length || migration) {
+      plan.proofState = {before:beforeGroups,after:hash(migration ? migration.groups : retainedGroups),remove};
+      if (migration) plan.proofState.migrated = migration.groups;
+    }
     plan.key = planKey(plan);
     return plan;
   }
@@ -186,6 +225,72 @@ var KnowledgeBaseProofRestore = (function () {
   function appendSplit(note,c,at) {
     if (c.markdown) note.appendMarkdownComment(c.text,at);
     else note.appendTextComment(c.text,at);
+  }
+  function headerHtml(c) {
+    return c.html || c.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function headerKey(c) {
+    // Native HTML append may materialize defaults that were implicit in
+    // older comments. Keep any other native style and media properties.
+    const row = {...c, html:headerHtml(c), tag:c.tag ?? '', htmlSize:KnowledgeBaseProofMergeRecord.headerSize(c)};
+    delete row.size;
+    if (Array.isArray(row.medialst) && !row.medialst.length) delete row.medialst;
+    return keyFor(row);
+  }
+  function verifyHeader(note,header) {
+    const all = raw(note), at = header.position;
+    need(all[at] && headerKey(KnowledgeBaseProofMergeRecord.snapshotHeader(all[at])) === headerKey(header.comment),
+      '新卡的证明字段头内容或样式不符');
+    const fields = KnowledgeBaseTemplate.parseNoteComments(note).htmlCommentsObjArr.filter(f=>f.text===header.field);
+    const wrappers = KnowledgeBaseTemplate.getSafeComments(note,true);
+    need(fields.length === 1 && (wrappers[fields[0].index]?.index ??
+      KnowledgeBaseTemplate.getRawCommentIndexForManagerIndex(note,fields[0].index)) === at,
+      '新卡的原生证明字段或位置未能核实');
+    all.splice(at,1);
+    return all;
+  }
+  function restoreHeaderFold(note,header) {
+    if (header.comment.collapsed == null) return;
+    const target = !!header.comment.collapsed;
+    const host = note.note || note, index = header.position + 1;
+    function readState() {
+      const state = host.commentState?.();
+      const row = state?.comments?.[index-1];
+      need(state?.ok && String(state.noteid) === id(note) && row?.index === index &&
+        typeof row.collapsed === 'boolean', '原生证明字段头折叠位置或状态无法核实');
+      return state;
+    }
+    const before = readState();
+    if (before.comments[index-1].collapsed === target) return;
+    const receipt = host.setCommentsCollapsed?.([{index}],target,before.revision);
+    need(receipt?.ok && receipt.persisted && readState().comments[index-1].collapsed === target,
+      '原生证明字段头折叠状态未写入');
+  }
+  function fillWithHeader(n,expected,made) {
+    const header = n.proofHeader;
+    if (!header) return fill(n,expected,made);
+    if (n.copyProofHeader) {
+      fill(n,expected,made);
+      verifyHeader(made,header);
+      restoreHeaderFold(made,header);
+      return;
+    }
+    // HTML insertion and positioning are separate native calls. A resumed
+    // build may already have the verified header at the tail or in position.
+    if (raw(made).length <= expected.length) {
+      fill(n,expected,made);
+      const c = header.comment;
+      made.appendHtmlComment(headerHtml(c), c.text, KnowledgeBaseProofMergeRecord.headerSize(c), c.tag ?? '');
+    }
+    const rows = raw(made);
+    need(rows.length === expected.length + 1,'新卡证明字段头数量不符');
+    const at = rows.findIndex(c=>['HtmlNote','HtmlComment'].includes(c.type));
+    need((at === header.position || at === rows.length-1) && at >= 0 &&
+      headerKey(KnowledgeBaseProofMergeRecord.snapshotHeader(rows[at])) === headerKey(header.comment) &&
+      equal(rows.filter((_,i)=>i!==at).map(keyFor),expected),'新卡的证明字段头或正文发生变化');
+    if (at !== header.position) made.moveComment(at,header.position);
+    need(equal(verifyHeader(made,header).map(keyFor),expected),'回填字段头后正文顺序不符');
+    restoreHeaderFold(made,header);
   }
   function fill(n,expected,made) {
     const rows = () => raw(made).map(keyFor);
@@ -309,7 +414,9 @@ var KnowledgeBaseProofRestore = (function () {
     for (let i=0;i<r.plan.nodes.length;i++) {
       const n=r.plan.nodes[i], child=currentById(note,r.created[i]);
       need(n.colorIndex === undefined || Number(child.colorIndex) === n.colorIndex,'已建证明卡片的颜色发生变化');
-      need(title(child) === n.title && equal(raw(child).map(keyFor),r.plan.expected[i]),'已建证明卡片的标题或内容发生变化');
+      const withoutHeader = n.proofHeader && verifyHeader(child,n.proofHeader);
+      const body = withoutHeader && !n.copyProofHeader ? withoutHeader : raw(child);
+      need(title(child) === n.title && equal(body.map(keyFor),r.plan.expected[i]),'已建证明卡片的标题或内容发生变化');
       const expectedParent = n.parentId == null ? id(note) : createdByNode.get(n.parentId);
       const row = arr.lists[i];
       need(Array.isArray(row) && row[0] === id(child) && Array.isArray(row[1]),'拆回结果的子卡记录不完整');
@@ -338,6 +445,13 @@ var KnowledgeBaseProofRestore = (function () {
         }
         write(r);
       }
+      // A native clone can inherit the parent's addonValues.
+      const inherited = KnowledgeBaseProofMergeRecord.records(made);
+      const inheritedMarker = KnowledgeBaseProofMergeRecord.restoreMarker(made);
+      need(!inherited.length || hash(inherited)===r.plan.proofState?.before,'新卡的证明记录发生变化');
+      need(inheritedMarker == null || inheritedMarker===r.plan.key,'新卡存在其他拆回凭据');
+      if (inherited.length) KnowledgeBaseProofMergeRecord.publish(made,[]);
+      if (inheritedMarker != null) KnowledgeBaseProofMergeRecord.setRestoreMarker(made,null);
       if (n.colorIndex !== undefined && Number(made.colorIndex) !== n.colorIndex) {
         const current = Number(made.colorIndex);
         need(r.pendingColor?.index===i && r.pendingColor.previous===(Number.isFinite(current) ? current : null),
@@ -350,7 +464,7 @@ var KnowledgeBaseProofRestore = (function () {
         write(r);
       }
       need(title(made)==='' || title(made)===n.title,'已建证明卡片标题发生变化');
-      fill(n,r.plan.expected[i],made);
+      fillWithHeader(n,r.plan.expected[i],made);
       if (title(made)!==n.title) made.setTitle(n.title);
     }
     const arr=arrangement(note,r);
@@ -364,31 +478,32 @@ var KnowledgeBaseProofRestore = (function () {
     verifyOutputs(note,r,r.layout);
     const indices = r.plan.rawIndices.slice().sort((a,b)=>b-a);
     const expected=r.plan.before.slice(), expectedIds=r.plan.originalIds.slice();
-    const rows=raw(note), observed=rows.slice(0,-1).map(keyFor);
+    const legacy = readMarker(note).index >= 0 ? 1 : 0;
+    const rows=raw(note), observed=rows.slice(0,rows.length-legacy).map(keyFor);
     const done=expected.length-observed.length;
     need(done>=0 && done<=indices.length,'证明字段在拆回过程中发生变化');
     for (const rawIndex of indices.slice(0,done)) {
       expected.splice(rawIndex,1); expectedIds.splice(rawIndex,1);
     }
     need(equal(observed,expected),'原生评论变化或删除位置不符，已停止清理');
-    checkIds(expectedIds,identities(note,rows).slice(0,-1));
+    checkIds(expectedIds,identities(note,rows).slice(0,observed.length));
     const tail=marker(r.plan.key);
     // Native deletion is synchronous. Verify its position, immediate neighbours
     // and row count per step, then compare the entire retained field once.
     for (const rawIndex of indices.slice(done)) {
       const current = note.comments;
-      need(current.length === expected.length + 1 && current[current.length-1].text===tail &&
+      need(current.length === expected.length + legacy && (!legacy || current[current.length-1].text===tail) &&
         keyFor(current[rawIndex])===expected[rawIndex],'源评论或拆回凭据已移位');
       note.removeCommentByIndex(rawIndex);
       expected.splice(rawIndex,1); expectedIds.splice(rawIndex,1);
       const after=note.comments;
-      need(after.length===expected.length+1 && after[after.length-1].text===tail &&
+      need(after.length===expected.length+legacy && (!legacy || after[after.length-1].text===tail) &&
         (!rawIndex || keyFor(after[rawIndex-1])===expected[rawIndex-1]) &&
         (rawIndex===expected.length || keyFor(after[rawIndex])===expected[rawIndex]), '原生移除回读不符，已停止后续处理');
     }
     need(equal(originalKeys(note,r.plan.key),expected),'源字段清理后回读不一致');
     const finalRows=raw(note);
-    checkIds(expectedIds,identities(note,finalRows).slice(0,-1));
+    checkIds(expectedIds,identities(note,finalRows).slice(0,expected.length));
     r.phase='complete'; r.after=expected; write(r);
   }
   function result(r,alreadyApplied) {
@@ -414,21 +529,32 @@ var KnowledgeBaseProofRestore = (function () {
         if (!readMarker(note)) {
           write(r,true);
           KnowledgeBasePlanRuntime.writeJSON(latestPath(note,r.plan.fieldName),{key:r.plan.key});
-          note.appendMarkdownComment(marker(r.plan.key));
+          KnowledgeBaseProofMergeRecord.setRestoreMarker(note,r.plan.key);
         }
         const m=readMarker(note);
-        need(m && m.key===r.plan.key && m.index===raw(note).length-1,'无法核验拆回凭据');
+        need(m && m.key===r.plan.key && (m.index===-1 || m.index===raw(note).length-1),'无法核验拆回凭据');
+        const state = r.plan.proofState;
+        if (state) {
+          const current = hash(KnowledgeBaseProofMergeRecord.records(note));
+          need(current===state.before || (r.phase==='complete' && current===state.after),'证明结构记录在拆回期间发生变化');
+        }
         if (r.phase==='building') {
           need(equal(originalKeys(note,r.plan.key),r.plan.before),'原字段内容已变化，请撤销或重新预览');
           const original = raw(note);
-          checkIds(r.plan.originalIds,identities(note,original).slice(0,-1));
+          checkIds(r.plan.originalIds,identities(note,original).slice(0,r.plan.before.length));
           build(note,r);
         }
         if (r.phase==='removing') consume(note,r);
         need(r.phase==='complete' && equal(originalKeys(note,r.plan.key),r.after),'无法核验拆回完成状态');
         verifyOutputs(note,r,r.layout);
         KnowledgeBasePlanRuntime.writeJSON(latestPath(note,r.plan.fieldName),{key:r.plan.key});
-        note.removeCommentByIndex(readMarker(note).index);
+        if (state) {
+          const retained = state.migrated || KnowledgeBaseProofMergeRecord.records(note).filter(g=>!state.remove.includes(g.key));
+          need(hash(retained)===state.after,'无法核验拆回后的保留证明组');
+          KnowledgeBaseProofMergeRecord.publish(note,retained);
+        }
+        if (m.index >= 0) note.removeCommentByIndex(readMarker(note).index);
+        else KnowledgeBaseProofMergeRecord.setRestoreMarker(note,null);
         need(!readMarker(note) && equal(raw(note).map(keyFor),r.after),'完成凭据未能清除');
         outcome=result(r,false);
       },note.notebookId);
