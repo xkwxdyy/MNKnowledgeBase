@@ -5,7 +5,7 @@ description: 开发 MNKnowledgeBase 插件运行时、扩展 Bridge 卡片命令
 
 # MNKnowledgeBase 运行时开发
 
-从[项目约定](../../../AGENTS.md)确认源码与包体边界，按[测试矩阵](../../../TESTING.md)选择验证层。数学卡片内容、命名和 iPad 主学习集操作由夏诺特与 MathResearchOS 的现行流程负责。
+从[项目约定](../../../AGENTS.md)确认源码与包体边界，按[测试矩阵](../../../TESTING.md)选择验证层。
 
 ## Bridge 写入与回执
 
@@ -24,6 +24,11 @@ description: 开发 MNKnowledgeBase 插件运行时、扩展 Bridge 卡片命令
 | 合证 | `node tests/proof-merge-check-fold-regression.js` 检查主摘录、字段移动、后续评论与原生折叠，宿主展开与撤销单列。 |
 | 章节预备 | 对照[章节预备实现](../../../KnowledgeBaseChapterPrep.js)，核对学习集、显式引用、壳卡槽位与真实 ID 的对应，再向 Pinner 交付。`node tests/chapter-prep-plan-regression.js` 检查计划，涉及证明树时再跑 `node tests/chapter-prep-proof-trees-regression.js`。 |
 
-完整离线检查用 `npm test` 和 `npm run check:docs-hygiene`。验包先运行 `node tests/standalone-package-regression.js`，对照[运行文件清单](../../../build/payload.json)。需要生成候选包时执行 `npm run pack`；对已有包可用 `node build/build.js --verify "$PACKAGE"`，选用与构建一致的公开或个人配置。记录候选包版本、SHA-256、ZIP 条目与源码一致性。
+完整离线检查用 `npm test` 和 `npm run check:docs-hygiene`。验包先运行 `node tests/standalone-package-regression.js`，对照[运行文件清单](../../../build/payload.json)。
+
+- 个人候选包使用 `npm run pack:personal`。在独立 worktree 中先提供 `reference-note-ids.local.json`，缺少配置时构建会立即失败。交付前核验 ZIP 完整性、运行文件清单、个人配置注入和 Apple 原生 JavaScriptCore 语法。
+- 公开候选包使用 `node build/build.js --public` 构建。复验已有公开包时使用 `node build/build.js --public --verify "$PACKAGE"`。复验已有个人包时使用 `node build/build.js --verify "$PACKAGE"`，并提供与构建时相同的配置。
+
+记录候选包版本、SHA-256、ZIP 条目和各文件与所选配置的一致性。
 
 分别记录离线回归、包体验证与 Mac、iPad 宿主验收。设备证据应含平台、宿主版本、确切包和实际入口；未覆盖的平台与宿主行为逐项注明。

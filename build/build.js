@@ -50,6 +50,12 @@ function loadReferences(profile) {
   }
   return references;
 }
+function requirePersonalReferences(references) {
+  if (!references?.templates?.['定义'] || !references?.roots?.defaultKnowledgeBase ||
+      !Object.values(references?.mathTermSourceNoteIds || {}).some(ids => ids.length > 0)) {
+    throw new Error('Personal package requires a definition template, default knowledge root and terminology bindings');
+  }
+}
 function runtimeContent(file, references) {
   const content = fs.readFileSync(path.join(root, file));
   if (!references) return content;
@@ -82,6 +88,7 @@ function verify(artifact, references = null) {
   const files = loadPayload();
   run('unzip', ['-tq', artifact]);
   const entries = run('unzip', ['-Z1', artifact]).trim().split(/\r?\n/);
+  if (entries.some(file => /(?:^|\/)(?:\.agents|\.codex|skills|SKILL\.md)(?:\/|$)/i.test(file))) throw new Error('Archive includes development skills');
   if (JSON.stringify(entries.slice().sort()) !== JSON.stringify(files.slice().sort())) throw new Error('Archive entries differ from the runtime payload');
   for (const file of files) {
     const packed = run('unzip', ['-p', artifact, file], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
@@ -119,23 +126,35 @@ function pack(references = null) {
 if (require.main === module) {
   try {
     const args = process.argv.slice(2);
+    const personalIndex = args.indexOf('--personal');
+    if (personalIndex !== -1) args.splice(personalIndex, 1);
     const profileIndex = args.indexOf('--references');
     let profile = path.join(root, 'reference-note-ids.local.json');
     if (profileIndex !== -1) {
       if (!args[profileIndex + 1]) throw new Error('Missing reference profile path');
       profile = path.resolve(args[profileIndex + 1]);
       args.splice(profileIndex, 2);
-      if (!fs.existsSync(profile)) throw new Error('Reference profile does not exist');
     }
     const publicIndex = args.indexOf('--public');
     if (publicIndex !== -1) {
-      if (profileIndex !== -1) throw new Error('Cannot combine --public and --references');
+      if (profileIndex !== -1 || personalIndex !== -1) throw new Error('Cannot combine public and personal packaging options');
       args.splice(publicIndex, 1);
     }
-    const references = publicIndex === -1 && fs.existsSync(profile) ? loadReferences(profile) : null;
+    let references = null;
+    if (publicIndex === -1) {
+      if (!fs.existsSync(profile)) {
+        throw new Error(
+          `Reference profile does not exist: ${profile}. ` +
+          'For a personal build in a separate worktree or clone, copy reference-note-ids.local.json from your main checkout or pass --references <path>. ' +
+          'For an unconfigured public build, explicitly pass --public.'
+        );
+      }
+      references = loadReferences(profile);
+      requirePersonalReferences(references);
+    }
     if (args[0] === '--verify' && args.length === 2) console.log(JSON.stringify(verify(path.resolve(args[1]), references)));
     else if (args.length === 0) pack(references);
-    else throw new Error('Usage: node build/build.js [--public | --references <profile>] [--verify <artifact>]');
+    else throw new Error('Usage: node build/build.js [--public | [--personal] [--references <profile>]] [--verify <artifact>]');
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
