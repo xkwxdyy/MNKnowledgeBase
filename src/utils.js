@@ -1685,7 +1685,9 @@ class KnowledgeBaseTemplate {
 
     let refreshError;
     if (shouldRefreshAfterDBChanged && util) {
-      if (pendingNotebookIds.size === 0) pendingNotebookIds.add(suppressedNotebookId || notebookId);
+      if (pendingNotebookIds.size === 0 && trigger.refreshRequestedNotebooksOnly !== true) {
+        pendingNotebookIds.add(suppressedNotebookId || notebookId);
+      }
       for (const pendingId of pendingNotebookIds) {
         try {
           if (previousSuppressDepth > 0 && previousRefreshAfterDBChanged) {
@@ -4707,7 +4709,7 @@ class KnowledgeBaseTemplate {
     });
   }
 
-  static addApplicationFieldLinkIfFieldExists(targetNote, sourceNote) {
+  static addApplicationFieldLinkIfFieldExists(targetNote, sourceNote, options = {}) {
     const targetMNNote = MNNote.new(targetNote);
     const sourceMNNote = MNNote.new(sourceNote);
     if (!targetMNNote || !sourceMNNote || !sourceMNNote.noteId) return false;
@@ -4719,7 +4721,7 @@ class KnowledgeBaseTemplate {
       return false;
     }
 
-    if (targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
+    if (!options.refreshAfterWrite && targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
     const before = this.getSafeComments(targetMNNote, false).length;
     targetMNNote.appendNoteLink(sourceMNNote, "To");
     const comments = this.getSafeComments(targetMNNote, true);
@@ -4728,17 +4730,32 @@ class KnowledgeBaseTemplate {
         this.normalizeNoteIdForCompare(this.getSafeCommentText(added)) !== this.normalizeNoteIdForCompare(sourceMNNote.noteId)) {
       throw new Error("无法确认应用回链已追加，已停止移动评论");
     }
-    if (this.moveCommentsArrToField(targetMNNote, [before], "应用", true) === false ||
-        !this.hasNoteLinkInField(targetMNNote, "应用", sourceMNNote.noteId)) {
-      throw new Error("无法确认回链已移入应用字段");
+    const appendedRows = options.refreshAfterWrite ? this.getSafeComments(targetMNNote, false) : null;
+    try {
+      if (this.moveCommentsArrToField(targetMNNote, [before], "应用", true) === false ||
+          !this.hasNoteLinkInField(targetMNNote, "应用", sourceMNNote.noteId)) {
+        throw new Error("无法确认回链已移入应用字段");
+      }
+    } catch (error) {
+      // Remove only the witnessed append, provided the native move left the rows intact.
+      if (appendedRows) this.removeVerifiedSourceCommentRows(targetMNNote, appendedRows, [before]);
+      throw error;
     }
-    this.removeDuplicateLinksInField(targetMNNote, "应用");
+    if (options.refreshAfterWrite) this.refreshNote(targetMNNote);
+    else this.removeDuplicateLinksInField(targetMNNote, "应用");
 
     return true;
   }
 
   static ensureProofLinkedNotesApplicationLinks(note, options = {}) {
     if (!note) return { checked: 0, added: 0, skipped: 0 };
+
+    if (options.fields) {
+      const urls = options.fields.flatMap(field => this.extractNoteLinkUrlsFromField(note, field, { rawComments: true }));
+      const unique = new Map();
+      for (const url of urls) unique.set(this.normalizeNoteIdForCompare(url), url);
+      return this.ensureApplicationLinksForUrls(note, [...unique.values()], options);
+    }
 
     const noteType = this.getNoteType(note);
     const supportedTypes = ["命题", "例子", "反例", "思想方法"];
@@ -4760,18 +4777,18 @@ class KnowledgeBaseTemplate {
     proofLinkUrls.forEach(linkUrl => {
       try {
         const targetNoteId = this.extractNoteIdFromLinkUrl(linkUrl);
-        if (!targetNoteId || targetNoteId === note.noteId) {
+        if (!targetNoteId || this.normalizeNoteIdForCompare(targetNoteId) === this.normalizeNoteIdForCompare(note.noteId)) {
           result.skipped++;
           return;
         }
 
-        const targetNote = MNNote.new(targetNoteId, false);
+        const targetNote = options.resolveTarget ? options.resolveTarget(targetNoteId) : MNNote.new(targetNoteId, false);
         if (!targetNote) {
           result.skipped++;
           return;
         }
 
-        const added = this.addApplicationFieldLinkIfFieldExists(targetNote, note);
+        const added = this.addApplicationFieldLinkIfFieldExists(targetNote, note, options);
         if (added) {
           result.added++;
         } else {
@@ -4779,11 +4796,9 @@ class KnowledgeBaseTemplate {
         }
       } catch (error) {
         result.skipped++;
-        KnowledgeBaseUtils.addErrorLog(
-          error,
-          "ensureProofLinkedNotesApplicationLinks",
-          { noteId: note.noteId, linkUrl }
-        );
+        if (options.reportError !== false) {
+          KnowledgeBaseUtils.addErrorLog(error, "ensureProofLinkedNotesApplicationLinks", { noteId: note.noteId, linkUrl });
+        }
         if (options.strict) throw error;
       }
     });

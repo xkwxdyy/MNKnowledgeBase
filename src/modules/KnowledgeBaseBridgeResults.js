@@ -1,11 +1,11 @@
-// Terminal receipts for the two bidirectional Bridge commands. A matching result ID is
+// Terminal receipts for bidirectional Bridge commands. A matching result ID is
 // published last so a reader cannot accept a mixture of old and new chunks.
 var KnowledgeBaseBridgeResults = (() => {
   'use strict';
   const optionKey = 'addon.marginnote.extension.mnknowledgebase';
   const get = (obj,k) => typeof obj?.objectForKey === 'function' ? obj.objectForKey(k) : obj?.[k];
   const read = (note,k) => get(get(note.options,optionKey),k);
-  const supported = action => action === 'queryReviewDue' || action === 'extractComments';
+  const supported = action => ['queryReviewDue', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
   function chunks(value) {
     let chunk = '', size = 0;
     const out = [];
@@ -64,6 +64,7 @@ var KnowledgeBaseBridgeResults = (() => {
       if (current?.database !== context.database || current?.studySetId !== context.studySetId) throw new Error('BRIDGE_CONTEXT_CHANGED');
       const note = getTarget(anchorId,context.studySetId,deps);
       if (!note || read(note,'bridgeRpcId') !== rpcId || read(note,'bridgeRpcMessage') !== message ||
+          (params.action === 'ensureProofApplicationLinks' && note.summary) ||
           !/^(1|true)$/i.test(String(read(note,'bridgeRpcPending')))) throw new Error('BRIDGE_CONTROL_CHANGED');
       return note;
     };
@@ -95,8 +96,22 @@ var KnowledgeBaseBridgeResults = (() => {
         const wrapped = deps.wrapNote(target);
         if (!wrapped || String(wrapped.noteId) !== params.noteId || String(wrapped.notebookId) !== context.studySetId)
           throw new Error('BRIDGE_TARGET_UNAVAILABLE');
-        detail = deps.extractComments(wrapped,params,deps,context);
-        resultNoteId = detail.createdNoteId;
+        if (params.action === 'extractComments') {
+          detail = deps.extractComments(wrapped,params,deps,context);
+          resultNoteId = detail.createdNoteId;
+        } else {
+          const summaryCard = target.summary && (typeof KnowledgeBaseSummaryCard !== 'undefined'
+            ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard'));
+          const links = summaryCard && summaryCard.snapshot(target);
+          detail = deps.runAction(wrapped, params, deps);
+          if (detail.added > 0 && deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
+          const saved = getTarget(params.noteId, context.studySetId, deps);
+          if (!saved) throw new Error('BRIDGE_RESULT_UNVERIFIED');
+          if (summaryCard && (saved.summary !== true || summaryCard.snapshot(saved) !== links)) {
+            throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
+          }
+          resultNoteId = params.noteId;
+        }
       }
       receipt = {...base,state:'completed',resultNoteId,...detail};
     } catch (error) {

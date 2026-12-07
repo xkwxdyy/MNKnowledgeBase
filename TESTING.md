@@ -46,7 +46,13 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 7 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+
+写入证明或反例并归位后，可通过普通控制卡提交 `mnknowledgebase?action=ensureProofApplicationLinks&noteId=<SOURCE_ID>`。`id` 是 `noteId` 的别名，须且只能提供其中一个。命令扫描源卡的「证明」和「反例」栏，给当前数据库中被引用且有「应用」栏的可写卡片补入指向源卡的原生链接。概要源卡允许只读扫描，无需 `allowSummary`。概要目标卡计入跳过，即使请求带有 `allowSummary=true`。使用 `node tests/bridge-proof-application-links-regression.js` 验证这些边界、概要链接槽位、重复调用和撤销分组。
+
+成功回执的 `resultNoteId` 是源卡 ID。`checked`、`added` 和 `skipped` 是非负整数，`checked = added + skipped`。同一引用按卡片 ID 忽略大小写后计一次，两栏都没有引用时三项均为零。`added` 统计已核验移入「应用」栏的链接。自链、目标缺失或不可写、概要目标、目标缺少「应用」栏和已有反链均计入 `skipped`。即使全部跳过，回执仍为 `completed`。原生写入在一个撤销组内执行，仅在新增成功后刷新对应学习集。
+
+控制卡上的 `bridgeRpcResultId` 与请求编号一致时，可读取 `bridgeRpcResult` 中的终态 JSON。同一回执也保存在本机的请求回执目录中。使用有效的普通控制卡提交时，缺失或无效参数返回 `BRIDGE_INVALID_PARAMS`，源卡不存在或不在当前学习集返回 `BRIDGE_TARGET_UNAVAILABLE`。
 
 概要卡片的 `ensureTemplateFields` 从配置模板复制原生 RTF 栏头，并替换由旧版生成的无 RTF 同名栏头。单卡仅升级已有栏头时，使用 `ensureTemplateFields&noteId=<ID>&noteType=命题&allowSummary=true&repairExistingOnly=true&setColor=false`。已是原生 RTF 的栏头会跳过。验收时核对三条 `/summary/0` 和摘录 `LinkNote` 的绝对槽位、原有正文和媒体，以及原生 RTF 字节。
 

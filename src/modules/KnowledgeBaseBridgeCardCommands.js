@@ -300,7 +300,8 @@
 
   function getWritableTarget(id, studySetId, deps) {
     const target = deps.getNote(id);
-    if (!target || String(target.noteId) !== id || String(target.notebookId) !== studySetId ||
+    if (!target || String(target.noteId) !== id || !target.notebookId ||
+        (studySetId !== null && String(target.notebookId) !== studySetId) ||
         target.hidden || target.flashcard || target.groupNoteId ||
         (target.originNoteId && String(target.originNoteId) !== id)) return null;
     return target;
@@ -318,8 +319,9 @@
     const message = readKey(values, KEYS.MESSAGE);
     const params = parseBridgeActionMessage(message);
     const action = params?.action || resultChannel().validMessageAction(message);
-    if (action === 'queryReviewDue' || action === 'extractComments') {
-      if (!getWritableTarget(id, context.studySetId, deps)) return null;
+    if (resultChannel().supported(action)) {
+      const control = getWritableTarget(id, context.studySetId, deps);
+      if (!control || (action === 'ensureProofApplicationLinks' && control.summary)) return null;
       return {context,params:params || {action,noteId:id,invalid:true},message,rpcId,file:deps.receiptPath(context,rpcId)};
     }
     const target = params && getWritableTarget(params.noteId, context.studySetId, deps);
@@ -365,6 +367,25 @@
 
   function runBridgeAction(note, params, requireSynchronous = false, template = KnowledgeBaseTemplate, actionDeps = null) {
     if (!note || !params || !params.action) return null;
+    if (params.action === 'ensureProofApplicationLinks') {
+      // The source is read-only. Authorization for it cannot authorize writes to a cited summary.
+      const resolveTarget = id => {
+        const canonicalId = id.toUpperCase();
+        const target = getWritableTarget(id, null, actionDeps) ||
+          (canonicalId !== id && getWritableTarget(canonicalId, null, actionDeps));
+        if (!target || target.summary) return null;
+        const wrapped = actionDeps.wrapNote(target);
+        return wrapped?.noteId === target.noteId && wrapped.notebookId === target.notebookId ? wrapped : null;
+      };
+      return template.runUndoGroupingWithoutGlobalDBRefresh(() =>
+        template.ensureProofLinkedNotesApplicationLinks(note, {
+          fields: ['证明', '反例'], resolveTarget, refreshAfterWrite: true, strict: true, reportError: false,
+        }), {
+        feature: 'mnknowledgebase.broadcast.ensureProofApplicationLinks',
+        finalRefreshAfterDBChanged: true,
+        refreshRequestedNotebooksOnly: true,
+      });
+    }
     if ((note.note || note).summary) {
       return summaryCard().run(note, params, template, actionDeps,
         next => executeAction(note, next, requireSynchronous, {runUndoGroupingWithoutGlobalDBRefresh: fn => fn()}, actionDeps));
