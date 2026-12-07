@@ -12,7 +12,8 @@
       "name": "Build reviewed local package",
       "argv": [
         "node",
-        "build/build.js"
+        "build/build.js",
+        "--public"
       ]
     }
   ]

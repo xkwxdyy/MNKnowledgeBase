@@ -15,7 +15,7 @@ Before working in this repository, search upward from its Git root for a directo
 
 - 快测：`node tests/{target}`、`npm run check:docs-hygiene`
 - 重测：`npm test`、`npm run test:integration`
-- 门禁：`npm test`、`npm run check:docs-hygiene`、`npm run pack`
+- 门禁：`npm test`、`npm run check:docs-hygiene`、`node build/build.js --public`（公开包）
 - 高风险：`build/payload.json`、`KnowledgeBaseUnifiedIndex.js`、`KnowledgeBaseOrganization*.js`、`KnowledgeBaseMerge*.js`、`KnowledgeBaseHandwritingOCR.js`
 - 禁改：`docs/archive/`
 - 文件上限：`800`
@@ -32,8 +32,9 @@ Before working in this repository, search upward from its Git root for a directo
 ## Build and verification
 
 - Use Node.js 24. See [TESTING.md](TESTING.md) for focused, offline, integration and browser checks.
-- Use `npm run pack` for local packaging; `build/payload.json` is the runtime payload contract.
-- Packaging verifies ZIP integrity and exact source parity. It never uploads, deploys, installs, or changes the addon version.
+- Use `npm run pack:personal` for a configured package. Provide `reference-note-ids.local.json` in each worktree before building. A missing profile stops the build. Run the pre-delivery package verifier on the artifact before handoff.
+- Use `node build/build.js --public` to build an unconfigured package for public CI or release verification.
+- Packaging checks ZIP integrity and exact parity with the runtime payload in `build/payload.json` for the selected configuration. It never uploads, deploys, installs, or changes the addon version.
 - Cross-repository tests require explicit `MNKB_PROJECT_ROOTS` values and are separate from public CI.
 - Keep syntax, offline tests, integration tests, browser checks, package checks, and MarginNote device acceptance distinct in reports.
 

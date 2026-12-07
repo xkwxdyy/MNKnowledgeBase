@@ -87,6 +87,10 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseCommentMove');
   JSB.require('KnowledgeBaseSummaryCard');
   JSB.require('KnowledgeBaseExcerptRemoval');
+  JSB.require('KnowledgeBaseBridgeActionMessage');
+  JSB.require('KnowledgeBaseBridgeResults');
+  JSB.require('KnowledgeBaseBridgeExtractComments');
+  JSB.require('KnowledgeBaseReviewDueQuery');
   JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 
@@ -264,7 +268,7 @@ JSB.newAddon = function(mainPath){
           bridgeCommands = KnowledgeBaseBridgeCardCommands.queryCardCommandsForNote(self, noteid) || [];
         }
       } catch (error) {
-        KnowledgeBaseUtils.addErrorLog(error, 'queryCardCommandsForNote.bridge');
+        KnowledgeBaseUtils.addErrorLog(error, 'queryCardCommandsForNote.bridge', undefined, false);
       }
       return planCommands.concat(bridgeCommands);
     },
@@ -274,7 +278,7 @@ JSB.newAddon = function(mainPath){
         try {
           return KnowledgeBaseBridgeCardCommands.runCardCommandForNote(self, commandID, noteid);
         } catch (error) {
-          KnowledgeBaseUtils.addErrorLog(error, 'runCardCommandForNote.bridge');
+          KnowledgeBaseUtils.addErrorLog(error, 'runCardCommandForNote.bridge', undefined, false);
           return false;
         }
       }
@@ -1933,6 +1937,10 @@ JSB.newAddon = function(mainPath){
         if (self.window !== MNUtil.currentWindow) return;
 
         let message = "marginnote4app://addon/" + sender.userInfo.message
+        // These RPCs require the same claimed anchor envelope even on a local broadcast.
+        if (typeof KnowledgeBaseBridgeResults !== 'undefined' && KnowledgeBaseBridgeResults.validMessageAction(message)) {
+          return KnowledgeBaseBridgeCardCommands.runPendingBroadcast(self, message)
+        }
         let config = MNUtil.parseURL(message)
         let addon = config.pathComponents[0]
 
@@ -1967,6 +1975,9 @@ JSB.newAddon = function(mainPath){
             return ''
           }
           switch (action) {
+            case 'runToolbarKnowledgeOperation':
+              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window)
+              break;
             case 'batchRegexRenameTitles': {
               const rawIds = config.params.noteIds
               const noteIds = typeof rawIds === 'string' ? JSON.parse(rawIds) : rawIds

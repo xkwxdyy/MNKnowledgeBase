@@ -4,28 +4,11 @@
 
   const COMMAND_ID = 'kbDispatchBridgeBroadcast';
   const ADDON_OPTIONS_KEY = 'addon.marginnote.extension.mnknowledgebase';
-  const URL_PREFIX = 'marginnote4app://addon/';
   const KEYS = Object.freeze({
     PENDING: 'bridgeRpcPending',
     RPC_ID: 'bridgeRpcId',
     MESSAGE: 'bridgeRpcMessage',
   });
-  const BOOLEAN_PARAMS = new Set([
-    'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
-    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary',
-  ]);
-  const ACTION_ALLOWED_PARAMS = Object.freeze({
-    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote']),
-    removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
-    removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
-    moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
-    moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
-    renewLinks: new Set(['action', 'noteId', 'id']),
-    toNoExcerpt: new Set(['action', 'noteId', 'id']),
-    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor']),
-    setWidth: new Set(['action', 'noteId', 'id', 'width']),
-  });
-  for (const schema of Object.values(ACTION_ALLOWED_PARAMS)) schema.add('allowSummary');
   const active = new Set();
   const UNCHANGED_WIDTH_REASON_RE = /^(?:unchanged|no[_-]?change|already[_-]?(?:set|at[_-]?width|same)|same[_-]?width)$/i;
   const NON_FATAL_SKIP_WIDTH_REASON_RE = /^(?:skipped|unsupported|notebook[_-]?mismatch|collapsed|folded|branch[_-]?(?:closed|folded|collapsed)|hidden|unmounted|not[_-]?(?:mounted|visible|loaded|in[_-]?mindmap|on[_-]?map|found)|node[_-]?not[_-]?(?:mounted|visible|loaded|found)|reference|reference[_-]?note|invalid[_-]?target)$/i;
@@ -265,146 +248,12 @@
     throw error;
   }
 
-  function parseNonNegativeInt(raw) {
-    if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
-    const n = Number(raw);
-    return Number.isSafeInteger(n) && n >= 0 ? n : null;
-  }
-
-  function parsePositiveInt(raw) {
-    const n = parseNonNegativeInt(raw);
-    return n !== null && n >= 1 ? n : null;
-  }
-
-  function parseOneBasedIndices(raw) {
-    if (typeof raw !== 'string' || !raw || raw.length > 1024) return null;
-    const parts = raw.split(',');
-    if (!parts.length || parts.length > 200) return null;
-    const out = [];
-    const seen = new Set();
-    for (const part of parts) {
-      const n = parsePositiveInt(part);
-      if (n === null || seen.has(n)) return null;
-      seen.add(n);
-      out.push(n);
-    }
-    return out;
-  }
-
   function parseBridgeActionMessage(raw) {
-    if (typeof raw !== 'string' || raw.length > 2048) return null;
-    let message = raw.trim();
-    if (message.toLowerCase().startsWith(URL_PREFIX)) message = message.slice(URL_PREFIX.length);
-    const prefix = 'mnknowledgebase?';
-    if (!message.startsWith(prefix)) return null;
-    const rawParams = Object.create(null);
-    try {
-      for (const pair of message.slice(prefix.length).split('&')) {
-        const separator = pair.indexOf('=');
-        if (separator < 1) return null;
-        const key = decodeURIComponent(pair.slice(0, separator));
-        const value = decodeURIComponent(pair.slice(separator + 1));
-        if (Object.prototype.hasOwnProperty.call(rawParams, key)) return null;
-        if (!value || value.length > 1024) return null;
-        rawParams[key] = value;
-      }
-    } catch (_) {
-      return null;
-    }
-    const action = rawParams.action;
-    if (!action || !Object.prototype.hasOwnProperty.call(ACTION_ALLOWED_PARAMS, action)) return null;
-    const allowed = ACTION_ALLOWED_PARAMS[action];
-    for (const key of Object.keys(rawParams)) {
-      if (!allowed.has(key)) return null;
-    }
-    if (Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
-    const noteId = rawParams.noteId || rawParams.id;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(noteId)) return null;
-
-    const params = Object.create(null);
-    params.action = action;
-    params.noteId = noteId;
-    for (const key of Object.keys(rawParams)) {
-      if (key === 'action' || key === 'noteId' || key === 'id') continue;
-      const value = rawParams[key];
-      if (BOOLEAN_PARAMS.has(key)) {
-        if (!['true', 'false', '1', '0'].includes(value)) return null;
-        params[key] = value === 'true' || value === '1';
-      } else {
-        params[key] = value;
-      }
-    }
-
-    if (action === 'makeCard') {
-      if (params.noteType !== undefined && params.noteType.length > 128) return null;
-      return params;
-    }
-    if (action === 'removeExcerptComment') {
-      params.index = parsePositiveInt(params.index);
-      params.expectedCount = parsePositiveInt(params.expectedCount);
-      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-      if (!uuid.test(params.noteId) || !uuid.test(params.excerptId) ||
-          params.noteId.toUpperCase() === params.excerptId.toUpperCase() ||
-          !params.index || !params.expectedCount || params.index > params.expectedCount ||
-          !/^[0-9a-f]{64}$/i.test(params.expectedRevision) ||
-          !['preview', 'remove'].includes(params.mode)) return null;
-      return params;
-    }
-    if (action === 'removeComments') {
-      const indices = parseOneBasedIndices(params.indices);
-      if (!indices) return null;
-      params.indices = indices;
-      if (params.expectedCount !== undefined) {
-        const count = parsePositiveInt(params.expectedCount);
-        if (count === null) return null;
-        params.expectedCount = count;
-      }
-      params.allowPaint = params.allowPaint === true;
-      return params;
-    }
-    if (action === 'moveComments') {
-      const indices = parseOneBasedIndices(params.indices);
-      const toIndex = parseNonNegativeInt(params.toIndex);
-      if (!indices || toIndex === null) return null;
-      params.indices = indices;
-      params.toIndex = toIndex;
-      if (params.expectedCount !== undefined) {
-        const count = parsePositiveInt(params.expectedCount);
-        if (count === null) return null;
-        params.expectedCount = count;
-      }
-      return params;
-    }
-    if (action === 'moveCommentToField') {
-      if (!params.field || params.field.length > 64) return null;
-      if (params.index === undefined) {
-        params.index = 'Z';
-      } else if (params.index.toUpperCase() === 'Z') {
-        params.index = 'Z';
-      } else {
-        const pos = parsePositiveInt(params.index);
-        if (pos === null) return null;
-        params.index = pos;
-      }
-      return params;
-    }
-    if (action === 'ensureTemplateFields') {
-      if (!params.noteType || params.noteType.length > 64) return null;
-      params.preserveLinks = params.preserveLinks !== false;
-      params.setColor = params.setColor !== false;
-      return params;
-    }
-    if (action === 'setWidth') {
-      if (params.width === undefined) {
-        params.width = 1072;
-      } else {
-        const w = parsePositiveInt(params.width);
-        if (w === null || w < 200 || w > 4000) return null;
-        params.width = w;
-      }
-      return params;
-    }
-    return params;
+    const parser = typeof KnowledgeBaseBridgeActionMessage !== 'undefined' ? KnowledgeBaseBridgeActionMessage : require('./KnowledgeBaseBridgeActionMessage');
+    return parser.parse(raw);
+  }
+  function resultChannel() {
+    return typeof KnowledgeBaseBridgeResults !== 'undefined' ? KnowledgeBaseBridgeResults : require('./KnowledgeBaseBridgeResults');
   }
 
   function getCommentMoveHelper() {
@@ -436,6 +285,9 @@
         KnowledgeBasePlanDigest.sha256(JSON.stringify([context.database, rpcId])) + '.json',
       readReceipt: file => KnowledgeBasePlanRuntime.readJSON(file),
       writeReceipt: (file, data) => KnowledgeBasePlanRuntime.writeJSON(file, data),
+      queryReviewDue: params => KnowledgeBaseReviewDueQuery.query(params),
+      extractComments: (wrapped,params,deps,context) => KnowledgeBaseBridgeExtractComments.run(wrapped,params,deps,context),
+      undoManager: () => UndoManager.sharedInstance(),
       saveDatabase: () => Database.sharedInstance().savedb(),
       logError: error => KnowledgeBaseUtils.addErrorLog(
         error,
@@ -463,7 +315,13 @@
     if (!/^(1|true)$/i.test(String(readKey(values, KEYS.PENDING)))) return null;
     const rpcId = readKey(values, KEYS.RPC_ID);
     if (typeof rpcId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(rpcId)) return null;
-    const params = parseBridgeActionMessage(readKey(values, KEYS.MESSAGE));
+    const message = readKey(values, KEYS.MESSAGE);
+    const params = parseBridgeActionMessage(message);
+    const action = params?.action || resultChannel().validMessageAction(message);
+    if (action === 'queryReviewDue' || action === 'extractComments') {
+      if (!getWritableTarget(id, context.studySetId, deps)) return null;
+      return {context,params:params || {action,noteId:id,invalid:true},message,rpcId,file:deps.receiptPath(context,rpcId)};
+    }
     const target = params && getWritableTarget(params.noteId, context.studySetId, deps);
     if (!target || (target.summary && !params.allowSummary && !includeDenied)) return null;
     return { context, params, rpcId, file: deps.receiptPath(context, rpcId) };
@@ -651,6 +509,7 @@
       return processedNote || note;
     }
     if (params.action === 'ensureTemplateFields') {
+      if (params.repairExistingOnly === true) throw new Error('BRIDGE_SUMMARY_REPAIR_TARGET_REQUIRED');
       if (!template.types || !Object.prototype.hasOwnProperty.call(template.types, params.noteType)) {
         if (requireSynchronous) return null;
         throw new Error(`BRIDGE_UNKNOWN_NOTE_TYPE: ${params.noteType}`);
@@ -681,7 +540,11 @@
   function queryCardCommandsForNote(owner, noteId, customDeps) {
     const deps = { ...defaultDeps(), ...customDeps };
     const request = getRequest(owner, String(noteId || ''), deps);
-    if (!request || active.has(request.file) || deps.readReceipt(request.file) !== null) return [];
+    if (!request || active.has(request.file)) return [];
+    const existing = deps.readReceipt(request.file);
+    if (existing && !(request.message && existing.rpcId === request.rpcId && existing.requestMessage === request.message &&
+        existing.anchorNoteId === noteId && existing.studySetId === request.context.studySetId &&
+        ['completed','error'].includes(existing.state))) return [];
     const title = request.params.action === 'makeCard' ? '执行远程知识库制卡' : '执行远程知识库卡片操作';
     return [{ id: COMMAND_ID, title }];
   }
@@ -727,7 +590,17 @@
     const deps = { ...defaultDeps(), ...customDeps };
     const anchorNoteId = String(noteId || '');
     const request = getRequest(owner, anchorNoteId, deps, true);
-    if (!request || active.has(request.file) || deps.readReceipt(request.file) !== null) return false;
+    if (!request || active.has(request.file)) return false;
+    if (request.message) {
+      active.add(request.file);
+      try {
+        const current = deps.context(owner);
+        if (current?.database !== request.context.database || current?.studySetId !== request.context.studySetId) return false;
+        return resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
+      } catch (error) { deps.logError(error); return false; }
+      finally { active.delete(request.file); }
+    }
+    if (deps.readReceipt(request.file) !== null) return false;
     const { context, file, params, rpcId } = request;
     const receipt = { rpcId, action: params.action, studySetId: context.studySetId, anchorNoteId, targetNoteId: params.noteId };
     active.add(file);
@@ -744,6 +617,7 @@
       if (!wrapped || String(wrapped.noteId) !== params.noteId) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
       const actionDeps = {
         getNote: deps.getNote,
+        deleteNote: deps.deleteNote,
         getStudyController: deps.getStudyController,
         currentNotebookId: context.studySetId,
       };
@@ -766,7 +640,9 @@
         throw new Error('BRIDGE_RESULT_UNVERIFIED');
       }
       if (links !== null && (saved.summary !== true || saved.noteId !== target.noteId || summaryCard().snapshot(saved) !== links)) throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
-      if (params.action === 'removeExcerptComment') result.verifySaved?.(saved);
+      if (params.action === 'removeExcerptComment' || (links !== null && params.action === 'ensureTemplateFields')) {
+        result.verifySaved?.(saved);
+      }
       const excerptDetails = params.action === 'removeExcerptComment' ? { excerptRemoval: result.excerptRemoval } : {};
       saveReceipt(file, { ...receipt, state: 'completed', resultNoteId, ...setWidthDetails, ...excerptDetails }, deps);
       return true;
@@ -787,8 +663,20 @@
     }
   }
 
+  function runPendingBroadcast(owner, message, customDeps) {
+    const deps = {...defaultDeps(),...customDeps};
+    try {
+      const params = parseBridgeActionMessage(message);
+      if (!params || !resultChannel().supported(params.action)) return false;
+      const request = getRequest(owner, params.noteId, deps);
+      const strip = s => s.replace(/^marginnote4app:\/\/addon\//i,'');
+      if (!request?.message || strip(request.message) !== strip(message)) return false;
+      return runCardCommandForNote(owner,COMMAND_ID,params.noteId,deps);
+    } catch (error) { deps.logError(error); return false; }
+  }
+
   const api = { COMMAND_ID, ADDON_OPTIONS_KEY, KEYS, parseBridgeActionMessage, makeCardFromBroadcast,
-    applyBridgeSetWidth, runBridgeAction, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
+    applyBridgeSetWidth, runBridgeAction, runPendingBroadcast, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
   root.KnowledgeBaseBridgeCardCommands = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

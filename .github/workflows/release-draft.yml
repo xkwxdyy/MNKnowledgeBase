@@ -34,7 +34,7 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           CHANNEL: ${{ inputs.channel }}
         run: |
-          node build/build.js --verify "$CANDIDATE" > dist/release-verification.json
+          node build/build.js --public --verify "$CANDIDATE" > dist/release-verification.json
           {
             printf '# Candidate release draft\n\nSource commit: `%s`\n\nChannel: %s\n\n' "$GITHUB_SHA" "$CHANNEL"
             printf 'Package SHA-256: '

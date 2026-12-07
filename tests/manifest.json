@@ -13,6 +13,8 @@
     "cascading-menu-regression.js",
     "book-source-locator-and-jump-regression.js",
     "bridge-card-commands-regression.js",
+    "bridge-result-commands-regression.js",
+    "review-due-query-regression.js",
     "broadcast-append-image-comment-regression.js",
     "broadcast-make-card-regression.js",
     "batch-descendant-result-regression.js",

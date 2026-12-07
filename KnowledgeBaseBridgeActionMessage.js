@@ -1,0 +1,186 @@
+var KnowledgeBaseBridgeActionMessage = (() => {
+  'use strict';
+  const URL_PREFIX = 'marginnote4app://addon/';
+  const BOOLEAN_PARAMS = new Set([
+    'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
+    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly',
+  ]);
+  const ACTION_ALLOWED_PARAMS = Object.freeze({
+    queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
+    extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
+    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote']),
+    removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
+    removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
+    moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
+    moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
+    renewLinks: new Set(['action', 'noteId', 'id']),
+    toNoExcerpt: new Set(['action', 'noteId', 'id']),
+    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor', 'repairExistingOnly']),
+    setWidth: new Set(['action', 'noteId', 'id', 'width']),
+  });
+  for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) if (action !== 'queryReviewDue') schema.add('allowSummary');
+  function parseNonNegativeInt(raw) {
+    if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+
+  function parsePositiveInt(raw) {
+    const n = parseNonNegativeInt(raw);
+    return n !== null && n >= 1 ? n : null;
+  }
+
+  function parseOneBasedIndices(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 1024) return null;
+    const parts = raw.split(',');
+    if (!parts.length || parts.length > 200) return null;
+    const out = [];
+    const seen = new Set();
+    for (const part of parts) {
+      const n = parsePositiveInt(part);
+      if (n === null || seen.has(n)) return null;
+      seen.add(n);
+      out.push(n);
+    }
+    return out;
+  }
+
+  function parseBridgeActionMessage(raw) {
+    if (typeof raw !== 'string' || raw.length > 8192) return null;
+    let message = raw.trim();
+    if (message.toLowerCase().startsWith(URL_PREFIX)) message = message.slice(URL_PREFIX.length);
+    const prefix = 'mnknowledgebase?';
+    if (!message.startsWith(prefix)) return null;
+    const rawParams = Object.create(null);
+    try {
+      for (const pair of message.slice(prefix.length).split('&')) {
+        const separator = pair.indexOf('=');
+        if (separator < 1) return null;
+        const key = decodeURIComponent(pair.slice(0, separator));
+        const encoded = pair.slice(separator + 1);
+        const value = decodeURIComponent(key === 'title' ? encoded.replace(/\+/g,' ') : encoded);
+        if (Object.prototype.hasOwnProperty.call(rawParams, key)) return null;
+        if ((!value && key !== 'title') || value.length > 1024) return null;
+        rawParams[key] = value;
+      }
+    } catch (_) {
+      return null;
+    }
+    const action = rawParams.action;
+    if (!action || !Object.prototype.hasOwnProperty.call(ACTION_ALLOWED_PARAMS, action)) return null;
+    if (raw.length > 2048 && action !== 'extractComments') return null;
+    const allowed = ACTION_ALLOWED_PARAMS[action];
+    for (const key of Object.keys(rawParams)) {
+      if (!allowed.has(key)) return null;
+    }
+    if (Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
+    const noteId = rawParams.noteId || rawParams.id;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(noteId)) return null;
+
+    const params = Object.create(null);
+    params.action = action;
+    params.noteId = noteId;
+    for (const key of Object.keys(rawParams)) {
+      if (key === 'action' || key === 'noteId' || key === 'id') continue;
+      const value = rawParams[key];
+      if (BOOLEAN_PARAMS.has(key)) {
+        if (!['true', 'false', '1', '0'].includes(value)) return null;
+        params[key] = value === 'true' || value === '1';
+      } else {
+        params[key] = value;
+      }
+    }
+
+    if (action === 'queryReviewDue') {
+      if (typeof params.deckId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.deckId)) return null;
+      params.limit = parsePositiveInt(params.limit ?? '50');
+      params.horizonDays = parseNonNegativeInt(params.horizonDays ?? '3');
+      if (params.limit === null || params.limit > 200 || params.horizonDays === null || params.horizonDays > 365) return null;
+      params.includeNew = params.includeNew === true;
+      return params;
+    }
+    if (action === 'extractComments') {
+      params.indices = parseOneBasedIndices(params.indices);
+      params.expectedCount = parsePositiveInt(params.expectedCount);
+      if (!params.indices || !params.expectedCount || (params.title && [...params.title].length > 240)) return null;
+      if (params.colorIndex !== undefined) {
+        params.colorIndex = parseNonNegativeInt(params.colorIndex);
+        if (params.colorIndex === null || params.colorIndex > 15) return null;
+      }
+      return params;
+    }
+    if (action === 'makeCard') {
+      if (params.noteType !== undefined && params.noteType.length > 128) return null;
+      return params;
+    }
+    if (action === 'removeExcerptComment') {
+      params.index = parsePositiveInt(params.index);
+      params.expectedCount = parsePositiveInt(params.expectedCount);
+      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+      if (!uuid.test(params.noteId) || !uuid.test(params.excerptId) ||
+          params.noteId.toUpperCase() === params.excerptId.toUpperCase() ||
+          !params.index || !params.expectedCount || params.index > params.expectedCount ||
+          !/^[0-9a-f]{64}$/i.test(params.expectedRevision) ||
+          !['preview', 'remove'].includes(params.mode)) return null;
+      return params;
+    }
+    if (action === 'removeComments') {
+      const indices = parseOneBasedIndices(params.indices);
+      if (!indices) return null;
+      params.indices = indices;
+      if (params.expectedCount !== undefined) {
+        const count = parsePositiveInt(params.expectedCount);
+        if (count === null) return null;
+        params.expectedCount = count;
+      }
+      params.allowPaint = params.allowPaint === true;
+      return params;
+    }
+    if (action === 'moveComments') {
+      const indices = parseOneBasedIndices(params.indices);
+      const toIndex = parseNonNegativeInt(params.toIndex);
+      if (!indices || toIndex === null) return null;
+      params.indices = indices;
+      params.toIndex = toIndex;
+      if (params.expectedCount !== undefined) {
+        const count = parsePositiveInt(params.expectedCount);
+        if (count === null) return null;
+        params.expectedCount = count;
+      }
+      return params;
+    }
+    if (action === 'moveCommentToField') {
+      if (!params.field || params.field.length > 64) return null;
+      if (params.index === undefined) {
+        params.index = 'Z';
+      } else if (params.index.toUpperCase() === 'Z') {
+        params.index = 'Z';
+      } else {
+        const pos = parsePositiveInt(params.index);
+        if (pos === null) return null;
+        params.index = pos;
+      }
+      return params;
+    }
+    if (action === 'ensureTemplateFields') {
+      if (!params.noteType || params.noteType.length > 64) return null;
+      params.preserveLinks = params.preserveLinks !== false;
+      params.setColor = params.setColor !== false;
+      return params;
+    }
+    if (action === 'setWidth') {
+      if (params.width === undefined) {
+        params.width = 1072;
+      } else {
+        const w = parsePositiveInt(params.width);
+        if (w === null || w < 200 || w > 4000) return null;
+        params.width = w;
+      }
+      return params;
+    }
+    return params;
+  }
+
+  return {parse:parseBridgeActionMessage};
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeActionMessage;

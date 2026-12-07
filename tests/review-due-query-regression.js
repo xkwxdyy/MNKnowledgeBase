@@ -1,0 +1,210 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+const {DatabaseSync} = require('node:sqlite');
+const root = fs.mkdtempSync('/tmp/mnkb-due-fixture-'), dbDir = path.join(root,'store #%? 中文'), temp = path.join(root,'temp');
+fs.mkdirSync(dbDir); fs.mkdirSync(temp);
+const file = path.join(dbDir,'MarginNotes.sqlite');
+const source = new DatabaseSync(file);
+const now = Date.parse('2026-12-06T23:59:30Z'), midnight = Date.parse('2026-12-06T00:00:00Z')/1000-978307200;
+const runtime = fs.readFileSync(path.join(__dirname, '../KnowledgeBaseReviewDueQuery.js'), 'utf8');
+assert.doesNotMatch(runtime, /NSFileHandle|contentsEqualAtPathAndPath|copyItemAtPath|copyBinary|savedb/);
+const slot = path.join(temp, 'mnkb-review-due-slot'), residue = path.join(slot, 'MarginNotes.sqlite');
+const suffixes = ['', '-wal', '-shm', '-journal'];
+const writes = [], statements = [];
+let flagsAvailable = true, fault, openCount = 0, closed = 0, activeSets = 0, store = file;
+let capturedSQL;
+const fm = {
+  fileExistsAtPath: fs.existsSync,
+  isDirectoryAtPath: p => fs.statSync(p, {throwIfNoEntry:false})?.isDirectory(),
+  contentsOfDirectoryAtPath: fs.readdirSync,
+  attributesOfItemAtPath(p) {
+    const s = fs.lstatSync(p);
+    return {NSFileType:s.isDirectory() ? 'NSFileTypeDirectory' : s.isFile() ? 'NSFileTypeRegular' : 'NSFileTypeSymbolicLink',
+      NSFileReferenceCount:s.nlink, NSFileSize:s.size, NSFileSystemFileNumber:s.ino};
+  }
+};
+function databaseWithPath(uri) {
+  const url = new URL(uri);
+  assert.equal(decodeURIComponent(url.pathname), store);
+  assert.equal(url.search, '?mode=ro');
+  let db;
+  function open(readOnly) {
+    db = new DatabaseSync(uri, {readOnly});
+    ++openCount;
+    // Even FMDB's default-flags branch must open a genuinely read-only handle.
+    assert.throws(() => db.exec('CREATE TABLE should_never_exist(x)'), /readonly/);
+    return true;
+  }
+  return {
+    ...(flagsAvailable ? {openWithFlags(flags) { assert.equal(flags, 1); return open(true); }} : {}),
+    open() { assert(!flagsAvailable); return open(false); },
+    executeStatements(sql) {
+      statements.push(sql);
+      if (fault === 'set' && sql === 'PRAGMA query_only = ON') return false;
+      db.exec(sql);
+      return true;
+    },
+    executeQueryWithArgumentsInArray(sql, args) {
+      statements.push(sql);
+      if (sql.startsWith('SELECT c.')) {
+        capturedSQL = sql;
+        assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 1000);
+        assert.equal(db.prepare('PRAGMA temp_store').get().temp_store, 2);
+        assert.equal(db.prepare('PRAGMA query_only').get().query_only, 1);
+        assert.deepEqual(Array.from(args), [args[0], args[0]]);
+      }
+      const data = db.prepare(sql).all(...args);
+      if (fault === 'concurrent' && sql.startsWith('SELECT ZTITLE')) {
+        source.exec("INSERT INTO ZBOOKNOTE VALUES ('concurrent','deck','s-new',NULL,32768)");
+      }
+      let n = -1;
+      ++activeSets;
+      return {next() {
+        if (fault === 'step' && sql.startsWith('SELECT c.')) throw Error('interrupted read');
+        return ++n < data.length;
+      }, stringForColumn(key) {
+        if (fault === 'verify' && key === 'query_only') return '0';
+        return data[n][key] == null ? null : String(data[n][key]);
+      }, close() { --activeSets; }};
+    },
+    lastErrorCode: () => 0,
+    close() { assert.equal(activeSets, 0); db.close(); ++closed; return true; }
+  };
+}
+const ctx = vm.createContext({
+  Date:class extends Date { static now() { return now; } },
+  NSFileManager:{defaultManager:() => fm},
+  MNUtil:{dbFolder:dbDir+'/', writeText(p, text) {
+    assert.equal(path.dirname(p), slot); assert.equal(text, ''); writes.push(p);
+    if (fault === 'guard') return false; // Record any unsafe write without damaging the fixture.
+    if (fault === 'scrub' && p === residue) throw Error('unavailable');
+    fs.writeFileSync(p, text); return true;
+  }},
+  NSTemporaryDirectory:() => temp+'/', SQLiteDatabase:{databaseWithPath}
+});
+vm.runInContext(runtime, ctx);
+function query(overrides = {}) {
+  statements.length = 0;
+  try { return JSON.parse(JSON.stringify(ctx.KnowledgeBaseReviewDueQuery.query({
+    deckId:'deck', horizonDays:3, includeNew:false, limit:50, ...overrides}))); }
+  finally { assert.equal(openCount, closed); assert.equal(activeSets, 0); }
+}
+try {
+  source.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+    CREATE TABLE ZTOPIC(ZTOPICID VARCHAR, ZTITLE VARCHAR);
+    CREATE TABLE ZBOOKNOTE(ZNOTEID VARCHAR, ZTOPICID VARCHAR, ZEVERNOTEID VARCHAR, ZNOTETITLE VARCHAR, ZZINDEX INTEGER);
+    CREATE TABLE ZACTIVITY(Z_PK INTEGER PRIMARY KEY,ZNOTEID VARCHAR,ZTOPICID VARCHAR DEFAULT 'deck',ZACTION VARCHAR,ZTIME TIMESTAMP,ZINFO VARCHAR);
+    CREATE INDEX activity_topic ON ZACTIVITY(ZTOPICID);
+    CREATE INDEX note_topic ON ZBOOKNOTE(ZTOPICID);
+    CREATE INDEX note_id ON ZBOOKNOTE(ZNOTEID);
+    CREATE INDEX topic_id ON ZTOPIC(ZTOPICID);
+    INSERT INTO ZTOPIC VALUES ('deck','Study'),('map','Map'),('DELETED_old','Old');
+    PRAGMA wal_checkpoint(TRUNCATE);`);
+  const card = source.prepare('INSERT INTO ZBOOKNOTE VALUES (?,?,?,?,?)');
+  const act = source.prepare('INSERT INTO ZACTIVITY(ZNOTEID,ZACTION,ZTIME,ZINFO) VALUES (?,?,?,?)');
+  const fsrs = lapses => JSON.stringify({card:{scheduledDays:4,lastReview:midnight-4*86400,reps:7,stability:9,lapses}});
+  function add(id,days,info,topic='map',bits=0) {
+    card.run(id,'deck','s-'+id,null,32768);
+    if (topic) card.run('s-'+id,topic,null,'Title '+id,bits);
+    if (days !== null) act.run(id,'SpacedRepetition',midnight+days*86400,info);
+  }
+  add('today',-10,'{}'); act.run('today','SpacedRepetition',midnight,fsrs(2));
+  source.exec("INSERT INTO ZACTIVITY(ZNOTEID,ZTOPICID,ZACTION,ZTIME) VALUES ('today','DELETED_old','SpacedRepetition',0)");
+  act.run('today','unrelated',midnight+99*86400,null);
+  add('today2',0,fsrs(6)); add('soon',1,JSON.stringify({ivl:3,factor:1.6}));
+  add('edge',3.999,null); add('far',4,fsrs(0)); add('recent',-0.2,'invalid json');
+  add('old',-8,fsrs(10)); add('new',null,null); add('gone',0,'{}',null);
+  add('trash',1,'{}','DELETED_old'); add('hidden',-1,'{}','map',-2147483648);
+  card.run('front','deck',null,null,0); card.run('hidden-review','deck','s-new',null,-2147450880);
+  card.run('deleted-card','DELETED_old','s-new',null,32768);
+  const first = query();
+  assert.deepEqual(first.summary,{deckId:'deck',deckTitle:'Study',snapshotTime:'2026-12-06T23:59:30.000Z',
+    totalCards:11,overdueCount:3,dueTodayCount:3,dueWithinHorizonCount:6,newUnreviewedCount:1,deadSourceCount:3});
+  assert.deepEqual(first.items.map(r=>r.cardNoteId),['today2','today','soon','edge','recent','old']);
+  assert.deepEqual(first.deadSources.map(r=>r.cardNoteId),['gone','hidden','trash']);
+  assert.equal(first.items[0].dueAt.iso,'2026-12-06T00:00:00.000Z'); assert.equal(first.items[0].lastReviewAt.iso,'2026-12-02T00:00:00.000Z');
+  assert.equal(first.items[0].scheduler,'fsrs'); assert.equal(first.items[2].scheduler,'sm2');
+  assert.equal(first.items[4].scheduler,'unknown'); assert.equal(first.items[4].overdueDays,1);
+  assert.equal(first.items[0].sourceTitle,'Title today2');
+  assert(fs.statSync(file+'-wal').size > 32, 'fixture rows were committed to the active WAL');
+  assert.deepEqual(fs.readdirSync(temp), []);
+  assert.deepEqual(query({horizonDays:0,includeNew:true}).items.map(r=>r.cardNoteId),['today2','today','recent','old','new']);
+  assert.equal(query({horizonDays:1,limit:3}).items.at(-1).cardNoteId,'soon');
+  assert.equal(query({horizonDays:7}).items.some(i=>i.cardNoteId==='far'),true);
+  assert.equal(query({includeNew:true}).items.at(-1).dueAt,null);
+  assert.throws(()=>query({deckId:'DELETED_old'}),/DECK_NOT_FOUND/);
+  ctx.MNUtil.dbFolder=file; assert.equal(query().items.length,6);
+
+  const plan = source.prepare('EXPLAIN QUERY PLAN '+capturedSQL).all('deck','deck').map(r=>r.detail).join('\n');
+  assert.doesNotMatch(plan, /CORRELATED SCALAR SUBQUERY/i);
+  assert.match(plan, /SEARCH ZACTIVITY USING INDEX activity_topic/);
+  fs.mkdirSync(slot);
+  for (const suffix of suffixes) fs.writeFileSync(residue+suffix, 'interrupted copy');
+  fault='scrub'; assert.deepEqual(query(), first);
+  assert(fs.statSync(residue).size > 0);
+  fault=null;
+  assert.deepEqual(query(), first);
+  for (const suffix of suffixes) assert.equal(fs.statSync(residue+suffix).size, 0);
+  writes.length = 0; query(); assert.equal(writes.length, 0);
+
+  fs.unlinkSync(residue); fs.symlinkSync(file, residue);
+  fs.unlinkSync(residue+'-wal'); fs.linkSync(file+'-wal', residue+'-wal');
+  fs.mkdirSync(residue+'-journal-dir');
+  query(); assert.equal(writes.length, 0, 'links and unrelated entries must be left alone');
+  fs.renameSync(slot,slot+'-original'); fs.symlinkSync(dbDir,slot);
+  query(); assert.equal(writes.length, 0);
+  fs.unlinkSync(slot);
+  fs.mkdirSync(slot);
+  source.prepare('VACUUM INTO ?').run(residue);
+  const liveSlot = new DatabaseSync(residue);
+  try {
+    liveSlot.exec("PRAGMA journal_mode=WAL; UPDATE ZTOPIC SET ZTITLE='Study' WHERE ZTOPICID='deck'");
+    const alias = path.join(root, 'live-alias');
+    fs.symlinkSync(slot, alias);
+    fault='guard';
+    ctx.MNUtil.dbFolder=alias; store=path.join(alias,'MarginNotes.sqlite');
+    assert.deepEqual(query(),first);
+    assert.deepEqual(writes, [], 'source directory symlink must protect the active WAL family');
+    const linkedDir=path.join(root,'file-alias');
+    fs.mkdirSync(linkedDir);
+    store=path.join(linkedDir,'MarginNotes.sqlite');
+    fs.symlinkSync(residue,store);
+    ctx.MNUtil.dbFolder=store;
+    assert.deepEqual(query(),first);
+    assert.deepEqual(writes, [], 'source file symlink must protect the active WAL family');
+  } finally { liveSlot.close(); }
+  ctx.MNUtil.dbFolder=dbDir; store=file; fault=null;
+  ctx.NSTemporaryDirectory = () => { throw Error('unavailable'); };
+  assert.deepEqual(query(),first);
+  flagsAvailable=false; assert.deepEqual(query(),first);
+  for (fault of ['set','verify']) {
+    assert.throws(()=>query(),/READ_ONLY_FAILED/);
+    assert(statements.every(sql=>/PRAGMA query_only/.test(sql)));
+  }
+  fault='step'; assert.throws(()=>query(),/interrupted read/);
+  fault='concurrent'; assert.deepEqual(query(),first);
+  fault=null; assert.equal(query().summary.totalCards,12);
+
+  const parent = path.join(root,'container');
+  fs.mkdirSync(path.join(parent,'1'),{recursive:true});
+  store=path.join(parent,'1','MarginNotes.sqlite');
+  const other = new DatabaseSync(store);
+  other.exec('PRAGMA journal_mode=DELETE; CREATE TABLE sample(x)'); other.close();
+  ctx.MNUtil.dbFolder=parent;
+  assert.throws(()=>query(),/BRIDGE_REVIEW_DUE_NOT_WAL/);
+  assert(!statements.some(q=>q.includes('ZBOOKNOTE')));
+  fs.mkdirSync(path.join(parent,'2')); fs.writeFileSync(path.join(parent,'2','MarginNotes.sqlite'),'');
+  assert.throws(()=>query(),/STORE_UNAVAILABLE/);
+
+  ctx.MNUtil.dbFolder=dbDir; store=file;
+  source.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1073)
+    INSERT INTO ZBOOKNOTE SELECT 'scale-'||i,'scale','s-new',NULL,32768 FROM seq;
+    INSERT INTO ZTOPIC VALUES ('scale','Scale');
+    INSERT INTO ZACTIVITY(ZNOTEID,ZTOPICID,ZACTION,ZTIME)
+      SELECT ZNOTEID,'scale','SpacedRepetition',100 FROM ZBOOKNOTE WHERE ZTOPICID='scale';`);
+  assert.equal(query({deckId:'scale'}).summary.totalCards,1073);
+  source.exec('ALTER TABLE ZACTIVITY RENAME COLUMN ZTIME TO OTHER'); assert.throws(()=>query(),/SCHEMA_MISMATCH: ZACTIVITY ZTIME/);
+  source.exec('ALTER TABLE ZACTIVITY RENAME COLUMN OTHER TO ZTIME; DROP TABLE ZTOPIC'); assert.throws(()=>query(),/SCHEMA_MISMATCH: ZTOPIC/);
+} finally { source.close(); fs.rmSync(root,{recursive:true,force:true}); }
+console.log('Verified direct WAL reads, read-only guards, snapshot isolation, indexed aggregation, legacy cleanup and review contract.');

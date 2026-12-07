@@ -679,6 +679,7 @@ test('setWidth hard host failure never emits import-rollback wording and default
       },
     },
   });
+  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseBridgeActionMessage.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseBridgeCardCommands.js'), 'utf8'), sandbox);
   assert.equal(sandbox.KnowledgeBaseBridgeCardCommands.runCardCommandForNote(owner, COMMAND_ID, 'CARRIER'), false);
   assert.equal(errorLogCalls.length, 1);
@@ -696,24 +697,334 @@ function summaryFixture(action, opt = '&allowSummary=1') {
     heading('证明'), {type:'TextNote',text:'A'}, {type:'TextNote',text:'marginnote3app://note/OLD'},
     {type:'TextNote',text:'marginnote4app://note/MISSING'}, {type:'TextNote',text:'B'}
   ]);
-  const source = {MNComments:[],comments:[heading('解释'),heading('证明'),heading('应用')]};
+  const source = {
+    noteId:'TEMPLATE', MNComments:[], comments:['解释','证明','应用'].map(text => ({...heading(text), rtf:'{\\rtf1 ' + text + '}'})),
+    clone() {
+      f.calls.push({ fn:'clone' });
+      const comments = structuredClone(this.comments);
+      const donor = { noteId:'DONOR', notebookId:'STUDY', title:'Template', comments,
+        removeCommentsByIndexArr(indices) { for (const index of indices) comments.splice(index, 1); } };
+      f.notes.set(donor.noteId,donor);
+      return donor;
+    }
+  };
+  f.source = source;
+  f.deps.deleteNote = id => {
+    assert.equal(id,'DONOR');
+    f.calls.push({ fn:'deleteDonor' });
+    f.notes.delete(id);
+  };
   Object.assign(f.template, {
     getNoteType:() => '命题', requireMakeCardTemplate:() => source,
     parseNoteComments: n => ({htmlCommentsObjArr:n.comments.map((row,index) => ({...row,index})).filter(r => r.type === 'HtmlNote')}),
     getRawCommentIndicesForManagerIndices: (_, indices) => indices, normalizeFieldName:t => t.trim(),
+    resolveClonedCommentIndicesBySourceIndices: (_, indices) => indices,
     resolveFieldName:f => f, getFieldInsertionIndex:() => 3, assertSynchronousMakeAvailable() {},
     changeTitle(n) { n.title = '制卡'; }, getFirstClassificationParentNote:() => null,
     shouldAutoAddToReview:() => false, syncFinalMakeCardIndex:() => ({success:true})
   });
   Object.assign(f.native, {summary:true,
     removeCommentByIndex(i) { f.comments.splice(i,1); },
-    appendHtmlComment(html,text) { f.comments.push({type:'HtmlNote',text,html}); },
+    merge(copy) {
+      assert.equal(copy.title, '');
+      f.comments.push(...structuredClone(copy.comments));
+    },
     appendNoteLink(n) { f.comments.push({type:'TextNote',text:'marginnote4app://note/' + n.noteId}); }
   });
   f.notes.set('OLD',{noteId:'OLD',groupNoteId:'NEW'});
   f.notes.set('NEW',{noteId:'NEW'});
   return f;
 }
+
+test('summary legacy rich headers upgrade at exact slots with native data and no writes on replay', () => {
+  const action='ensureTemplateFields&noteType=命题&setColor=false&repairExistingOnly=true';
+  const f = summaryFixture(action);
+  const header = (text, native) => ({
+    type:'HtmlNote', text, html:'<b>' + text + '</b>',
+    ...(native ? { htmlSize:{width:0,height:0}, rtf:'{\\rtf1 ' + text + '}' } : { medialst:[], tag:'' })
+  });
+  const headings = ['证明','相关思考','相关链接','应用'];
+  f.source.comments = headings.map(label => header(label, true));
+  f.source.comments.splice(2,0,header('关键词',true));
+  f.comments.splice(0, f.comments.length,
+    ...['A','B','C'].map(id => ({type:'TextNote',text:'marginnote4app://note/' + id + '/summary/0'})),
+    {type:'LinkNote',noteid:'EXCERPT',q_hpic:'opaque-media-ref'},
+    {type:'TextNote',markdown:true,text:'题干'}, header('证明',false),
+    {type:'TextNote',markdown:true,text:'证明正文'}, header('相关思考',false),
+    {type:'TextNote',markdown:true,text:'问题'}, header('关键词：测试',true),
+    header('相关链接',false), {type:'TextNote',text:'marginnote4app://note/RELATED'}, header('应用',false));
+  const before = structuredClone(f.comments);
+  const indices = [5,7,10,12];
+  assert.equal(f.run(),true,f.receipt()?.error);
+  assert.deepEqual(f.comments.map((row,i) => indices.includes(i) ? before[i] : row),before);
+  assert.deepEqual(indices.map(i=>f.comments[i]), f.source.comments.filter(row=>row.text !== '关键词'));
+  assert.equal(f.native.colorIndex,3);
+  assert.equal(f.dbSaves(),1);
+  const original = structuredClone(f.comments);
+  f.request[KEYS.RPC_ID] = 'rpc-summary-replay';
+  assert.equal(f.run(),true,f.receipt()?.error);
+  assert.deepEqual(f.comments,original);
+  assert.equal(f.calls.filter(call=>call.fn==='clone').length,1);
+  assert.equal(f.dbSaves(),1);
+});
+
+test('summary repair with a swallowed native move removes only witnessed new headers', () => {
+  const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+  const before = structuredClone(f.comments);
+  f.native.moveCommentsByIndexArr = () => {};
+  assert.equal(f.run(),false);
+  assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_WRITE_UNVERIFIED');
+  assert.equal(f.receipt().nativeResult.requiresUndo,false);
+  assert.deepEqual(f.comments,before);
+});
+
+test('summary donor cleanup proves absence after index failure, a thrown merge, and a silent delete', () => {
+  for (const failure of ['indices','merge','deleteNoOp']) {
+    const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+    const original = structuredClone(f.comments);
+    if (failure !== 'merge') f.template.resolveClonedCommentIndicesBySourceIndices = () => [-1,-1,-1];
+    else f.native.merge = () => { throw new Error('MERGE_BEFORE_CONSUME'); };
+    if (failure === 'deleteNoOp') f.deps.deleteNote = () => true;
+    assert.equal(f.run(),false);
+    assert.equal(f.notes.has('DONOR'),failure === 'deleteNoOp');
+    assert.equal(f.receipt().nativeResult.donorCleanup,failure === 'deleteNoOp' ? 'unverified' : 'removed');
+    assert.equal(f.receipt().nativeResult.requiresUndo,failure === 'deleteNoOp');
+    assert.equal(f.notes.get('TARGET'),f.native);
+    assert.deepEqual(f.comments,original);
+  }
+});
+
+function assertNativeAllocationCleanup(failure, expectedCode) {
+  const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+  const original = structuredClone(f.comments);
+  const previous = { Database:global.Database, MNNote:global.MNNote };
+  const reads = [], deleted = [];
+  const getNote = f.deps.getNote;
+  f.deps.getNote = id => { reads.push(id); return getNote(id); };
+  const child = {noteId:'DONOR_CHILD',notebookId:'STUDY'};
+  const donor = {noteId:'DONOR',notebookId:'STUDY',childNotes:failure === 'wrap' ? [] : [child]};
+  f.source.clone = () => assert.fail('uses the native allocator when available');
+  global.Database = {sharedInstance:()=>({
+    cloneNotesToTopic(notes, bookId) {
+      assert.deepEqual(notes,[f.source]);
+      assert.equal(bookId,'STUDY');
+      f.notes.set(donor.noteId,donor);
+      if (donor.childNotes.length) f.notes.set(child.noteId,child);
+      return [donor.noteId];
+    },
+    deleteBookNoteTree(id) {
+      assert.equal(id,donor.noteId);
+      deleted.push(id);
+      f.notes.delete(id);
+      f.notes.delete(child.noteId);
+    },
+  })};
+  global.MNNote = {new(id) {
+    assert.equal(id,donor.noteId);
+    return failure === 'wrap' ? undefined : {
+      note:donor, noteId:id,
+      deleteDescendants() { throw new Error('DONOR_DESCENDANT_PRUNE_FAILED'); },
+    };
+  }};
+  try {
+    assert.equal(f.run(),false);
+    assert.equal(f.receipt().errorCode,expectedCode);
+    assert.equal(f.receipt().nativeResult.donorCleanup,'removed');
+    assert.equal(f.receipt().nativeResult.requiresUndo,false);
+    assert.equal(f.notes.has('DONOR'),false);
+    assert.equal(f.notes.has('DONOR_CHILD'),false);
+    assert.equal(f.notes.get('TARGET'),f.native);
+    assert.ok(reads.filter(id=>id==='DONOR').length >= 3, 'allocated donor is read before wrapping, before cleanup and after delete');
+    if (failure === 'prune') {
+      assert.deepEqual(deleted,['DONOR']);
+      assert.ok(reads.includes('DONOR_CHILD'), 'cloned descendants are verified absent after tree cleanup');
+    } else assert.equal(f.calls.filter(({fn})=>fn==='deleteDonor').length,1);
+    assert.deepEqual(f.comments,original);
+    assert.equal(f.dbSaves(),0);
+  } finally { Object.assign(global,previous); }
+}
+
+test('summary native donor is recovered when wrapping an allocated ID returns undefined', () => {
+  assertNativeAllocationCleanup('wrap','BRIDGE_SUMMARY_TEMPLATE_COPY_INVALID');
+});
+
+test('summary native donor tree is recovered when pruning its allocated descendants throws', () => {
+  assertNativeAllocationCleanup('prune','DONOR_DESCENDANT_PRUNE_FAILED');
+});
+
+test('summary native comment signatures detect opaque size changes and reject unknown objects before cloning', () => {
+  const oldDatabase = global.Database;
+  const dimensions = new WeakMap();
+  class NativeSize {
+    constructor(geometry) { dimensions.set(this,geometry); }
+    get [Symbol.toStringTag]() { return 'NSConcreteValue'; }
+    objCType() { return '{CGSize=dd}'; }
+  }
+  global.Database = { transArrayToJSCompatible: values => values.map(value => dimensions.get(value)) };
+  try {
+    const changed = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+    const body = changed.comments[3];
+    body.htmlSize = new NativeSize('{1, 2}');
+    const merge = changed.native.merge;
+    changed.native.merge = copy => {
+      merge(copy);
+      body.htmlSize = new NativeSize('{2, 2}');
+    };
+    assert.equal(changed.run(),false);
+    assert.equal(changed.receipt().errorCode,'BRIDGE_SUMMARY_WRITE_UNVERIFIED');
+    assert.equal(changed.receipt().nativeResult.requiresUndo,true);
+    assert.equal(changed.dbSaves(),0);
+    assert.equal(changed.notes.has('DONOR'),false);
+
+    const unknown = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+    unknown.comments[3].opaque = Object.create({});
+    assert.equal(unknown.run(),false);
+    assert.equal(unknown.receipt().errorCode,'BRIDGE_SUMMARY_FIELD_UNREADABLE');
+    assert.equal(unknown.calls.some(({fn})=>fn==='clone'),false);
+  } finally { global.Database = oldDatabase; }
+});
+
+function withNativeGeometry(check) {
+  // Binary NSKeyedArchiver graphs shaped like the USB SQLite evidence.
+  const archives = {
+    rect: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMucmVjdHZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQA18QFHt7MCwgMH0sIHsxMTIwLCA0OX190hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU1ZhbHVlohcZWE5TT2JqZWN0CBEaJCkyN0lMUVNYXmVwd4KEhoifpK+4wMMAAAAAAAABAQAAAAAAAAAaAAAAAAAAAAAAAAAAAAAAzA==',
+    point: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJbTlMucG9pbnR2YWxWJGNsYXNzWk5TLnNwZWNpYWyAAoADEAFWezAsIDB90hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU1ZhbHVlohcZWE5TT2JqZWN0CBEaJCkyN0lMUVNYXmVxeIOFh4mQlaCpsbQAAAAAAAABAQAAAAAAAAAaAAAAAAAAAAAAAAAAAAAAvQ==',
+    size: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMuc2l6ZXZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQAlZ7MCwgMH3SFRYXGFokY2xhc3NuYW1lWCRjbGFzc2VzV05TVmFsdWWiFxlYTlNPYmplY3QIERokKTI3SUxRU1heZXB3goSGiI+Un6iwswAAAAAAAAEBAAAAAAAAABoAAAAAAAAAAAAAAAAAAAC8',
+    unknown: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMucmVjdHZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQBF8QFHt7MCwgMH0sIHsxMTIwLCA0OX190hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU1ZhbHVlohcZWE5TT2JqZWN0CBEaJCkyN0lMUVNYXmVwd4KEhoifpK+4wMMAAAAAAAABAQAAAAAAAAAaAAAAAAAAAAAAAAAAAAAAzA==',
+    wrongKey: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMuc2l6ZXZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQA18QFHt7MCwgMH0sIHsxMTIwLCA0OX190hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU1ZhbHVlohcZWE5TT2JqZWN0CBEaJCkyN0lMUVNYXmVwd4KEhoifpK+4wMMAAAAAAAABAQAAAAAAAAAaAAAAAAAAAAAAAAAAAAAAzA==',
+    wrongClass: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMucmVjdHZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQA18QFHt7MCwgMH0sIHsxMTIwLCA0OX190hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1xPdGhlck5TVmFsdWWiFxlYTlNPYmplY3QIERokKTI3SUxRU1heZXB3goSGiJ+kr7jFyAAAAAAAAAEBAAAAAAAAABoAAAAAAAAAAAAAAAAAAADR',
+    malformed: 'YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGkCwwTFFUkbnVsbNMNDg8QERJaTlMucmVjdHZhbFYkY2xhc3NaTlMuc3BlY2lhbIACgAMQA18QF3t7MCwgMH0sIHsxMTIwLCAxZTk5OX190hUWFxhaJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU1ZhbHVlohcZWE5TT2JqZWN0CBEaJCkyN0lMUVNYXmVwd4KEhoiip7K7w8YAAAAAAAABAQAAAAAAAAAaAAAAAAAAAAAAAAAAAAAAzw==',
+  };
+  const previous = { NSKeyedArchiver: global.NSKeyedArchiver, Database: global.Database };
+  const archived = new WeakMap(), projected = new WeakMap();
+  class NativeValue { get [Symbol.toStringTag]() { return 'NSConcreteValue'; } }
+  class EncodedValue extends NativeValue {
+    objCType() { return projected.get(this).encoding; }
+  }
+  global.NSKeyedArchiver = { archivedDataWithRootObject: value => ({
+    base64Encoding: () => archives[archived.get(value)]
+  }) };
+  global.Database = { transArrayToJSCompatible: values => values.map(value => projected.get(value)?.description) };
+  const fromArchive = name => {
+    const value = new NativeValue();
+    archived.set(value, name);
+    return value;
+  };
+  const fromEncoding = (encoding, description) => {
+    const value = new EncodedValue();
+    projected.set(value, { encoding, description });
+    return value;
+  };
+  try {
+    const rect = fromArchive('rect'), point = fromArchive('point'), size = fromArchive('size');
+    const cocoaRect = '{_NSRect={_NSPoint=dd}{_NSSize=dd}}';
+    const projectedRect = fromEncoding(cocoaRect, '{{139.03930541860859, 64.116051767386637}, {14.320336435355387, 333.27328431372547}}');
+    const editedRect = fromEncoding(cocoaRect, '{{0, 0}, {1120, 50}}');
+    const cocoaPoint = fromEncoding('{NSPoint=ff}', 'NSPoint: {0, 0}');
+    const invalid = [
+      ...['unknown', 'wrongKey', 'wrongClass', 'malformed'].map(fromArchive),
+      fromEncoding(cocoaRect, '{{0, 0}, {1120, 49}'),
+      fromEncoding('{CGRect={CGPoint=dd}{CGSize=ff}}', '{{0, 0}, {1120, 49}}'),
+      Object.create({ objCType: () => cocoaRect }),
+    ];
+    check({ rect, projectedRect, editedRect, point, size, cocoaPoint, invalid });
+  } finally {
+    Object.assign(global, previous);
+  }
+}
+
+function geometrySummaryFixture(rect, projectedRect, point, size, cocoaPoint) {
+  const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+  const link = f.comments[0], selections = [{ imgRect: rect, rect: projectedRect, origin: cocoaPoint }];
+  link.q_hpic = { selLst: selections };
+  f.comments[2].htmlSize = size;
+  f.comments[2].rtf = f.source.comments[1].rtf;
+  f.comments[3].origin = point;
+  f.comments[3].index = 3;
+  f.comments[3].type = 'SketchNote';
+  f.comments[3].rect = rect;
+  return { f, selection: selections[0] };
+}
+
+test('summary native nested geometry preserves excerpt and SketchNote rectangles, points and size', () => {
+  withNativeGeometry(({ rect, projectedRect, point, size, cocoaPoint }) => {
+    const { f, selection } = geometrySummaryFixture(rect, projectedRect, point, size, cocoaPoint);
+    assert.equal(f.run(), true, f.receipt()?.error);
+    assert.equal(f.receipt().state, 'completed');
+    assert.equal(f.comments[0].q_hpic.selLst[0], selection);
+    assert.equal(selection.imgRect, rect);
+    assert.equal(selection.rect, projectedRect);
+    assert.equal(f.comments.find(row => row.type === 'SketchNote').rect, rect);
+  });
+});
+
+test('summary native geometry rejects changed coordinates and all cross-type replacements', () => {
+  withNativeGeometry(({ rect, projectedRect, editedRect, point, size, cocoaPoint }) => {
+    for (const [before, after] of [[rect, editedRect], [size, point], [point, size], [size, rect], [rect, point]]) {
+      const { f, selection } = geometrySummaryFixture(before, projectedRect, point, size, cocoaPoint);
+      const merge = f.native.merge;
+      f.native.merge = copy => { merge(copy); selection.imgRect = after; };
+      assert.equal(f.run(), false);
+      assert.equal(f.receipt().errorCode, 'BRIDGE_SUMMARY_LINKS_CHANGED');
+      assert.equal(f.dbSaves(), 0);
+    }
+  });
+});
+
+test('summary native geometry refuses unknown archiver specials, classes and malformed coordinates before writes', () => {
+  withNativeGeometry(({ rect, projectedRect, point, size, cocoaPoint, invalid }) => {
+    for (const value of invalid) {
+      const { f } = geometrySummaryFixture(rect, value, point, size, cocoaPoint);
+      assert.equal(f.run(), false);
+      assert.equal(f.receipt().errorCode, 'BRIDGE_SUMMARY_FIELD_UNREADABLE');
+      assert.equal(f.calls.some(({ fn }) => fn === 'clone'), false);
+      assert.equal(f.dbSaves(), 0);
+    }
+  });
+});
+
+test('summary legacy-header repair rejects unknown stored metadata without dropping it', () => {
+  const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false');
+  Object.defineProperty(f.comments[2],'persistedExtra',{value:'must survive',enumerable:false});
+  assert.equal(f.run(),false);
+  assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_TEMPLATE_FIELD_UNRECOGNIZED');
+  assert.equal(f.comments[2].persistedExtra,'must survive');
+  assert.equal(f.calls.some(({fn})=>fn==='clone'),false);
+  assert.equal(f.dbSaves(),0);
+});
+
+test('summary legacy repair preserves differently stored punctuation even when the field name and HTML match', () => {
+  const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false&repairExistingOnly=true');
+  const normalize = sourceBetween('  static normalizeFieldName(fieldText) {','\n  /**');
+  f.template.normalizeFieldName = vm.runInNewContext('(class {' + normalize + '}).normalizeFieldName');
+  const old = f.comments[2];
+  const template = f.source.comments.find(row=>row.text === '证明');
+  old.text = '证明：';
+  assert.equal(f.template.normalizeFieldName(old.text),template.text);
+  assert.equal(old.html,template.html);
+  assert.equal(f.run(),false);
+  assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_TEMPLATE_FIELD_UNRECOGNIZED');
+  assert.equal(f.comments[2],old);
+  assert.equal(f.comments[2].text,'证明：');
+  assert.equal(f.calls.some(({fn})=>fn==='clone'),false);
+  assert.equal(f.dbSaves(),0);
+});
+
+test('summary repair distinguishes missing, valid and corrupt RTF in strings and native bytes', () => {
+  const data = text => ({ base64Encoding: () => Buffer.from(text,'utf8').toString('base64') });
+  const valid = '{\\rtf1 {x} \\{ \\}}';
+  const invalid = ['{\\rtf','{\\rtf1','{\\rtf1 {x}', '{\\rtf1 ok} trailing'];
+  for (const binary of [false,true]) {
+    for (const text of [valid,...invalid]) {
+      const f = summaryFixture('ensureTemplateFields&noteType=命题&setColor=false&repairExistingOnly=true');
+      f.comments[2].rtf = binary ? data(text) : text;
+      assert.equal(f.run(),text===valid,f.receipt()?.error);
+      if (text !== valid) assert.equal(f.receipt().errorCode,'BRIDGE_SUMMARY_RTF_UNREADABLE');
+      assert.equal(f.calls.some(({fn})=>fn==='clone'),false);
+      assert.equal(f.dbSaves(),0);
+    }
+  }
+});
 
 test('summary RPC opt-in covers the complete in-place action list and protects both native representations', () => {
   const actions = [

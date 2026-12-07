@@ -1,4 +1,8 @@
 [
+  "KnowledgeBaseBridgeActionMessage.js",
+  "KnowledgeBaseBridgeResults.js",
+  "KnowledgeBaseBridgeExtractComments.js",
+  "KnowledgeBaseReviewDueQuery.js",
   "KnowledgeBaseBridgeCardCommands.js",
   "KnowledgeBaseCascadingMenu.js",
   "KnowledgeBaseChapterPrep.js",

@@ -46,6 +46,8 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 7 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
 
+概要卡片的 `ensureTemplateFields` 从配置模板复制原生 RTF 栏头，并替换由旧版生成的无 RTF 同名栏头。单卡仅升级已有栏头时，使用 `ensureTemplateFields&noteId=<ID>&noteType=命题&allowSummary=true&repairExistingOnly=true&setColor=false`。已是原生 RTF 的栏头会跳过。验收时核对三条 `/summary/0` 和摘录 `LinkNote` 的绝对槽位、原有正文和媒体，以及原生 RTF 字节。
+
 `removeExcerptComment` 要求宿主 `noteId`、单条物理 `excerptId`、一基 `index`、`expectedCount`、宿主原生评论 `expectedRevision` 和 `mode`。先以 `mode=preview` 验证宿主和来源，预览只记录回执。确认后以新请求编号和当前版本提交 `mode=remove`。命令仅处理宿主持有的单条文档摘录 `LinkNote`，写后核对其余原生评论的内容和顺序。该命令只从卡片 Bridge 调用。原有批量 `removeComments` 继续拒绝所有 `LinkNote`。专项测试覆盖旧版本、错行、重复标识、非摘录、撤销分组回调和写后不一致。
 
 概要卡原位 RPC 接受显式 `allowSummary=true` 或 `allowSummary=1`。支持 `makeCard`、`ensureTemplateFields`、`moveComments`、`moveCommentToField`、`removeComments`、`renewLinks` 和 `setWidth`。缺少授权时隐藏命令，直接执行返回 `BRIDGE_SUMMARY_OPT_IN_REQUIRED`。删除或移动原生 LinkNote、概要 URL 评论返回 `BRIDGE_SUMMARY_LINK_PROTECTED`，进入受保护前缀返回 `BRIDGE_SUMMARY_LINK_POSITION`。概要卡制卡沿用原卡 ID，只在链接区后补栏，原位整理标题、颜色与普通链接，按选项加入复习并更新索引。改宽通过独立的 `setWidth`。整卡迁移 `toNoExcerpt` 返回 `BRIDGE_SUMMARY_MIGRATION_UNSAFE`，定向摘录仅开放已验身份的 `mode=preview`。保存后重新读取概要卡并核对链接身份与顺序。
