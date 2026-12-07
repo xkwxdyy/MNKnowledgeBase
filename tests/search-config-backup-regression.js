@@ -1,11 +1,11 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 
-const source = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const liveKey = 'KnowledgeBaseTemplate_SearchConfig'
 const plain = value => JSON.parse(JSON.stringify(value))
 const config = id => ({

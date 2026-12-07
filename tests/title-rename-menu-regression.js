@@ -1,6 +1,6 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), assert = require('node:assert/strict')
-const root = path.resolve(__dirname, '..')
 let owner, scene = 'broad', currentBook = 'book', osType = 0, focusWindow, refreshes = 0
 const dialogs = [], errors = [], undo = [], redo = []
 const notes = { a: { noteId: 'a', notebookId: 'book', noteTitle: '定义群' }, b: { noteId: 'b', notebookId: 'book', noteTitle: '定义环' }, c: { noteId: 'c', notebookId: 'book', noteTitle: '未选中' } }
@@ -15,7 +15,7 @@ const context = { Application: { sharedInstance: () => app, immersiveTemplateFor
   } },
   UndoManager: { sharedInstance: () => ({ undoGrouping: (label, book, callback) => { assert.equal(book,'book'); const snapshot=Object.fromEntries(Object.entries(notes).map(([id,n])=>[id,n.noteTitle])); callback(); undo.push(snapshot) } }) }
 }
-vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(root,'KnowledgeBaseTitleRename.js'),'utf8'),context)
+vm.createContext(context);vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseTitleRename.js'),'utf8'),context)
 const feature=context.KnowledgeBaseTitleRename
 let count=0
 function test(name, callback) { callback(); count++; console.log('PASS '+name) }
@@ -26,12 +26,12 @@ function titles() { return [notes.a.noteTitle, notes.b.noteTitle] }
 function assertRule(input, title, expected) { const r=feature.parse(input);assert.equal(title.replace(r.regexp,r.replacement),expected) }
 owner=makeOwner();focusWindow=owner.window
 test('menu broadcast entry replaces gesture and diagnostic hooks', () => {
-  const main=fs.readFileSync(path.join(root,'main.js'),'utf8')
+  const main=fs.readFileSync(resolveRuntimePath('main.js'),'utf8')
   assert.match(main,/case 'batchRegexRenameTitles':[\s\S]*?KnowledgeBaseTitleRename\.request\(self, sender, noteIds\)/)
   assert.doesNotMatch(main,/onKBTitleRename(?:Swipe|Selection|Closed|Diagnostic|NativeSelection|TemplateChanged)/)
   assert.match(main,/JSB.require\('KnowledgeBaseTitleRename'\)/)
-  assert(require(path.join(root,'build/payload.json')).includes('KnowledgeBaseTitleRename.js'))
-  const source=fs.readFileSync(path.join(root,'KnowledgeBaseTitleRename.js'),'utf8')
+  assert(require('../build/build.js').loadPayload().includes('KnowledgeBaseTitleRename.js'))
+  const source=fs.readFileSync(resolveRuntimePath('KnowledgeBaseTitleRename.js'),'utf8')
   assert.doesNotMatch(source,/UISwipeGestureRecognizer|addObserverSelectorName|bottomToolbar/)
 })
 test('connect is idempotent',()=>{const state=owner.kbTitleRename;feature.connect(owner);assert.equal(owner.kbTitleRename,state)})

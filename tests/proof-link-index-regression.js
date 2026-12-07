@@ -1,10 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.join(__dirname, '..');
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 
 function extractStaticMethod(name) {
   const marker = `  static ${name}`;

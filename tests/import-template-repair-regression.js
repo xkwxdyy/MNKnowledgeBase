@@ -1,8 +1,8 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const Move = require(path.join(root, 'KnowledgeBaseCommentMove.js'));
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const Move = require(resolveRuntimePath('KnowledgeBaseCommentMove.js'));
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 function runtime(fault = {}) {
   let groups = 0, merges = 0, removals = 0;
@@ -120,7 +120,7 @@ for (const body of [
   r.c.KnowledgeBasePlanRuntime = {};
   r.c.KnowledgeBaseIndexer = { cleanHighlightMarkers: title => title };
   r.c.MNNote.clone = id => r.templates.get(id).clone();
-  const chapter = fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8');
+  const chapter = fs.readFileSync(resolveRuntimePath('KnowledgeBaseChapterPrep.js'), 'utf8');
   vm.runInContext(chapter.replace('return { validate, preview, describe, apply,', 'return { prepareShellParent, validate, preview, describe, apply,') + '\nthis.parentPrep = KnowledgeBaseChapterPrep;', r.c);
   const outer = new r.Note([], 'OUTER'); outer.noteTitle = '【命题 >> 上级命题】保留原命题';
   const note = new r.Note(body); note.noteTitle = '【定义 >> 原有上下文】; 原定义'; note.colorIndex = 2; note.parentNote = outer;

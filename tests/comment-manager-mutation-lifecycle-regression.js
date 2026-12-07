@@ -1,27 +1,26 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 
-const root = path.resolve(__dirname, '..');
 const bridgeSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'bridge-api.js'),
+  resolveRuntimePath('scripts/comment-manager/bridge-api.js'),
   'utf8',
 );
 const closeSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'bridge-utils.js'),
+  resolveRuntimePath('scripts/comment-manager/bridge-utils.js'),
   'utf8',
 );
 const controllerSource = fs.readFileSync(
-  path.join(root, 'knowledgebaseWebController.js'),
+  resolveRuntimePath('knowledgebaseWebController.js'),
   'utf8',
 );
 const renderSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'render-list.js'),
+  resolveRuntimePath('scripts/comment-manager/render-list.js'),
   'utf8',
 );
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const dataSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'data-native.js'),
+  resolveRuntimePath('scripts/comment-manager/data-native.js'),
   'utf8',
 );
 

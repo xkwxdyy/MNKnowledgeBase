@@ -12,23 +12,41 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 function validateRelativePath(name) {
-  if (typeof name !== 'string' || !name || name.includes('\\') || name.startsWith('/') || name.split('/').some(part => !part || part === '.' || part === '..' || part.startsWith('.'))) {
+  if (typeof name !== 'string' || !name || /[\\:*?\[\]\x00-\x1f\x7f]/.test(name) ||
+      name.startsWith('-') || name.split('/').some(part => !part || part.startsWith('.'))) {
     throw new Error('Invalid runtime payload path');
   }
   return name;
 }
-function loadPayload() {
-  const files = JSON.parse(fs.readFileSync(path.join(__dirname, 'payload.json'), 'utf8'));
-  if (!Array.isArray(files) || !files.length || new Set(files).size !== files.length) throw new Error('Runtime payload must contain unique files');
-  for (const name of files) {
-    validateRelativePath(name);
-    const file = path.join(root, name);
-    if (!fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file) throw new Error(`Runtime payload must be a regular local file: ${name}`);
+function resolvePayloadSource(source) {
+  if (!validateRelativePath(source).startsWith('src/')) throw new Error('Runtime payload sources must be under src/');
+  const file = path.join(root, source);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() || fs.realpathSync(file) !== file) {
+    throw new Error(`Runtime payload must be a regular local file: ${source}`);
+  }
+  return file;
+}
+function loadPayloadEntries() {
+  const entries = JSON.parse(fs.readFileSync(path.join(__dirname, 'payload.json'), 'utf8'));
+  if (!Array.isArray(entries) || !entries.length) throw new Error('Runtime payload must contain file mappings');
+  const sources = new Set();
+  const targets = new Set();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') throw new Error('Invalid runtime payload entry');
+    const { source, target } = entry;
+    resolvePayloadSource(source);
+    validateRelativePath(target);
+    if (sources.has(source) || targets.has(target)) throw new Error('Runtime payload sources and targets must be unique');
+    sources.add(source);
+    targets.add(target);
   }
   for (const required of ['main.js', 'utils.js', 'mnaddon.json', 'logo.png', 'book-reading-library.html', 'styles/workbench-tokens.css']) {
-    if (!files.includes(required)) throw new Error(`Missing runtime entry: ${required}`);
+    if (!targets.has(required)) throw new Error(`Missing runtime entry: ${required}`);
   }
-  return files;
+  return entries;
+}
+function loadPayload() {
+  return loadPayloadEntries().map(entry => entry.target);
 }
 const referenceMarker = 'const kbBundledReferenceNoteIds = {};';
 function loadReferences(profile) {
@@ -57,12 +75,20 @@ function requirePersonalReferences(references) {
   }
 }
 function runtimeContent(file, references) {
-  const content = fs.readFileSync(path.join(root, file));
+  const entries = loadPayloadEntries();
+  const entry = entries.find(entry => entry.target === file || entry.source === file);
+  if (!entry) throw new Error(`Unknown runtime payload path: ${file}`);
+  return readRuntimeContent(entry, references, entries);
+}
+function readRuntimeContent({ source, target }, references, entries) {
+  const content = fs.readFileSync(path.join(root, source));
   if (!references) return content;
   const corpusJSON = 'resources/search/math-term-corpus.runtime.json';
   const corpusJS = 'resources/search/math-term-corpus.runtime.js';
-  if ((file === corpusJSON || file === corpusJS) && references.mathTermSourceNoteIds) {
-    const corpus = JSON.parse(fs.readFileSync(path.join(root, corpusJSON), 'utf8'));
+  if ((target === corpusJSON || target === corpusJS) && references.mathTermSourceNoteIds) {
+    const jsonEntry = entries.find(entry => entry.target === corpusJSON);
+    if (!jsonEntry) throw new Error(`Missing runtime entry: ${corpusJSON}`);
+    const corpus = JSON.parse(fs.readFileSync(path.join(root, jsonEntry.source), 'utf8'));
     const bindings = references.mathTermSourceNoteIds;
     const matched = new Set();
     for (const concept of corpus.concepts) for (const sense of concept.senses) {
@@ -72,33 +98,34 @@ function runtimeContent(file, references) {
       }
     }
     if (matched.size !== Object.keys(bindings).length) throw new Error('Personal terminology bindings no longer match the corpus');
-    if (file === corpusJSON) return Buffer.from(JSON.stringify(corpus, null, 2) + '\n');
-    const source = content.toString('utf8');
-    const start = source.indexOf('  const runtime = '), end = source.indexOf(';\n', start);
+    if (target === corpusJSON) return Buffer.from(JSON.stringify(corpus, null, 2) + '\n');
+    const script = content.toString('utf8');
+    const start = script.indexOf('  const runtime = '), end = script.indexOf(';\n', start);
     if (start < 0 || end < 0) throw new Error('Terminology runtime marker changed');
-    return Buffer.from(source.slice(0, start) + '  const runtime = ' + JSON.stringify(corpus) + source.slice(end));
+    return Buffer.from(script.slice(0, start) + '  const runtime = ' + JSON.stringify(corpus) + script.slice(end));
   }
-  if (file !== 'utils.js') return content;
-  const source = content.toString('utf8');
-  if (source.split(referenceMarker).length !== 2) throw new Error('Reference injection marker changed');
+  if (target !== 'utils.js') return content;
+  const script = content.toString('utf8');
+  if (script.split(referenceMarker).length !== 2) throw new Error('Reference injection marker changed');
   const { mathTermSourceNoteIds, ...runtimeReferences } = references;
-  return Buffer.from(source.replace(referenceMarker, () => `const kbBundledReferenceNoteIds = ${JSON.stringify(runtimeReferences)};`));
+  return Buffer.from(script.replace(referenceMarker, () => `const kbBundledReferenceNoteIds = ${JSON.stringify(runtimeReferences)};`));
 }
 function verify(artifact, references = null) {
-  const files = loadPayload();
+  const payloadEntries = loadPayloadEntries();
+  const files = payloadEntries.map(entry => entry.target);
   run('unzip', ['-tq', artifact]);
-  const entries = run('unzip', ['-Z1', artifact]).trim().split(/\r?\n/);
+  const entries = run('unzip', ['-Z1', artifact]).replace(/\r?\n$/, '').split(/\r?\n/);
   if (entries.some(file => /(?:^|\/)(?:\.agents|\.codex|skills|SKILL\.md)(?:\/|$)/i.test(file))) throw new Error('Archive includes development skills');
   if (JSON.stringify(entries.slice().sort()) !== JSON.stringify(files.slice().sort())) throw new Error('Archive entries differ from the runtime payload');
-  for (const file of files) {
-    const packed = run('unzip', ['-p', artifact, file], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
-    if (!packed.equals(runtimeContent(file, references))) throw new Error(`Archive differs from source: ${file}`);
+  for (const entry of payloadEntries) {
+    const packed = run('unzip', ['-p', artifact, entry.target], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
+    if (!packed.equals(readRuntimeContent(entry, references, payloadEntries))) throw new Error(`Archive differs from source: ${entry.target}`);
   }
   return { files: files.length, sourceParity: !references, configuredPayloadParity: true, personalReferences: !!references, archiveIntegrity: true };
 }
 function pack(references = null) {
-  const files = loadPayload();
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'mnaddon.json'), 'utf8'));
+  const entries = loadPayloadEntries();
+  const manifest = JSON.parse(fs.readFileSync(resolvePayloadSource('src/mnaddon.json'), 'utf8'));
   if (!/^[A-Za-z0-9._-]+$/.test(manifest.version)) throw new Error('Invalid package version');
   const destination = path.join(root, 'dist');
   fs.mkdirSync(destination, { recursive: true });
@@ -108,12 +135,12 @@ function pack(references = null) {
   try {
     const candidate = path.join(temporary, 'package.zip');
     const payload = path.join(temporary, 'payload');
-    for (const file of files) {
-      const target = path.join(payload, file);
+    for (const entry of entries) {
+      const target = path.join(payload, entry.target);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, runtimeContent(file, references));
+      fs.writeFileSync(target, readRuntimeContent(entry, references, entries));
     }
-    run('zip', ['-q', '-X', candidate, ...files], { cwd: payload });
+    run('zip', ['-q', '-X', candidate, ...entries.map(entry => entry.target)], { cwd: payload });
     const result = verify(candidate, references);
     fs.copyFileSync(candidate, artifact);
     fs.writeFileSync(path.join(destination, `verification${suffix}.json`), JSON.stringify({ artifact: path.basename(artifact), addonid: manifest.addonid, version: manifest.version, ...result }, null, 2) + '\n');
@@ -160,4 +187,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { validateRelativePath, loadPayload, loadReferences, runtimeContent, verify };
+module.exports = { validateRelativePath, loadPayloadEntries, resolvePayloadSource, loadPayload, loadReferences, runtimeContent, verify, pack };

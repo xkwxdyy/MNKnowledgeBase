@@ -1,14 +1,14 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 assert(!/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(source), 'public runtime must not contain private notebook identifiers');
-const corpus = fs.readFileSync(path.join(__dirname, '../resources/search/math-term-corpus.runtime.json'), 'utf8');
+const corpus = fs.readFileSync(resolveRuntimePath('resources/search/math-term-corpus.runtime.json'), 'utf8');
 assert(!/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(corpus), 'public terminology must omit private source note IDs');
 assert(JSON.parse(corpus).concepts.every(concept => concept.senses.every(sense => sense.sourceNoteIds.length === 0)));
 for (const name of ['main.js', 'title-refactor-workbench.html', 'scripts/comment-manager/data-native.js']) {
-  const text = fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+  const text = fs.readFileSync(resolveRuntimePath(name), 'utf8');
   assert(!/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(text), name + ': runtime defaults must not contain notebook UUIDs');
 }
 const store = new Map();
@@ -27,7 +27,7 @@ vm.createContext(context);
 const end = source.indexOf('\nclass KnowledgeBaseIndexer');
 vm.runInContext(source.slice(0, end) + '\nthis.Template = KnowledgeBaseTemplate;', context);
 const Template = context.Template;
-const mainSource = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const rootStart = mainSource.indexOf('  const ROOT_NOTE_IDS = {');
 const rootEnd = mainSource.indexOf('\n  }', rootStart) + 4;
 vm.runInContext(mainSource.slice(rootStart, rootEnd) + ';this.Roots = ROOT_NOTE_IDS;', context);

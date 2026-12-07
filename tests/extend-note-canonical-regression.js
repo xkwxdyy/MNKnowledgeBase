@@ -2,6 +2,7 @@
 
 // Static contract test: all addons must prefer MNUtils' canonical Extend Note
 // predicate while retaining a bridge-field fallback for older MNUtils builds.
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('./support/integration-fs.js')
 const path = require('node:path')
@@ -9,7 +10,7 @@ const path = require('node:path')
 const repoRoot = path.resolve(__dirname, '..', '..')
 const contracts = [
   {
-    file: path.join(repoRoot, 'mnknowledgebase', 'main.js'),
+    file: resolveRuntimePath('main.js'),
     functionMarker: 'const isKnowledgeBaseExtendNote = function(noteOrId)',
     canonical: 'MNUtil.isExtendNote(noteOrId)',
     fallback: 'hasKnowledgeBaseExtendBlankHighlight(nativeNote)'

@@ -1,7 +1,7 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
 function event(start, end, name) {
   const a = main.indexOf(start), b = main.indexOf(end, a + start.length)
   assert(a >= 0 && b > a, name)

@@ -1,18 +1,17 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 
-const root = path.join(__dirname, '..');
-const runtimePath = path.join(root, 'resources', 'search', 'math-term-corpus.runtime.json');
-const runtimeScriptPath = path.join(root, 'resources', 'search', 'math-term-corpus.runtime.js');
-const corePath = path.join(root, 'scripts', 'search', 'math-term-search-core.js');
-const searchHTMLPath = path.join(root, 'search.html');
-const aiUIPath = path.join(root, 'scripts', 'search', 'app-ai-search.js');
-const appCorePath = path.join(root, 'scripts', 'search', 'app-core.js');
-const runtimeEventsPath = path.join(root, 'scripts', 'search', 'app-runtime-events.js');
-const queryPath = path.join(root, 'scripts', 'search', 'app-filters-query.js');
-const resultsPath = path.join(root, 'scripts', 'search', 'app-ui-results.js');
-const buildPath = path.join(root, 'build/payload.json');
+const runtimePath = resolveRuntimePath('resources/search/math-term-corpus.runtime.json');
+const runtimeScriptPath = resolveRuntimePath('resources/search/math-term-corpus.runtime.js');
+const corePath = resolveRuntimePath('scripts/search/math-term-search-core.js');
+const searchHTMLPath = resolveRuntimePath('search.html');
+const aiUIPath = resolveRuntimePath('scripts/search/app-ai-search.js');
+const appCorePath = resolveRuntimePath('scripts/search/app-core.js');
+const runtimeEventsPath = resolveRuntimePath('scripts/search/app-runtime-events.js');
+const queryPath = resolveRuntimePath('scripts/search/app-filters-query.js');
+const resultsPath = resolveRuntimePath('scripts/search/app-ui-results.js');
+const { loadPayload, loadPayloadEntries } = require('../build/build.js');
 
 const runtime = JSON.parse(fs.readFileSync(runtimePath, 'utf8'));
 const runtimeFromScript = require(runtimeScriptPath);
@@ -177,7 +176,6 @@ function assertUIContract() {
   const runtimeEvents = fs.readFileSync(runtimeEventsPath, 'utf8');
   const querySource = fs.readFileSync(queryPath, 'utf8');
   const resultsSource = fs.readFileSync(resultsPath, 'utf8');
-  const buildSource = fs.readFileSync(buildPath, 'utf8');
 
   assert.match(html, /id="aiCardSearchBtn"[^>]*>AI 找卡片<\/button>/);
   assert.match(html, /id="aiCardSearchPanel"/);
@@ -196,13 +194,11 @@ function assertUIContract() {
   assert.match(runtimeEvents, /nextInput === state\.aiCardSearch\.query/);
   assert.match(querySource, /options\.preserveAICardSearch !== true/);
   assert.match(resultsSource, /card\.__mnkbAISearch\?\.roleLabel/);
-  assert.match(buildSource, /scripts\/search\/math-term-search-core\.js/);
-  assert.match(buildSource, /resources\/search\/math-term-corpus\.runtime\.js/);
-  assert.doesNotMatch(buildSource, /docs\/prototypes\/math-term-corpus\.runtime\.json/);
-  const payload = JSON.parse(buildSource);
+  const payload = loadPayload();
+  assert.ok(payload.includes('scripts/search/math-term-search-core.js'));
   assert.ok(payload.includes('main.js'));
   assert.ok(payload.includes('resources/search/math-term-corpus.runtime.js'));
-  assert.ok(payload.every(file => fs.existsSync(path.join(root, file))), 'declared runtime files must exist');
+  assert.ok(loadPayloadEntries().every(({ source }) => !source.startsWith('docs/')), 'prototype files must stay outside the payload');
 }
 
 function assertParaphrasedQuestionRecall() {

@@ -1,9 +1,10 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const move = require('../KnowledgeBaseCommentMove');
+const move = require(resolveRuntimePath('KnowledgeBaseCommentMove.js'));
 
 // 1. Exhaustive verification of planStep across all selection masks, directions, and step counts (1..3)
 for (let count = 1; count <= 6; count += 1) {
@@ -121,7 +122,7 @@ for (let count = 1; count <= 6; count += 1) {
     };
     vm.createContext(ui);
     for (const file of ['actions-move.js', 'interactions.js', 'bridge-api.js']) {
-      vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/' + file), 'utf8'), ui);
+      vm.runInContext(fs.readFileSync(resolveRuntimePath(`scripts/comment-manager/${file}`), 'utf8'), ui);
     }
     ui.Bridge = ui.window.Bridge;
     ui.updateUI = ui.applyCommentFilters = () => {};
@@ -147,7 +148,7 @@ for (let count = 1; count <= 6; count += 1) {
 
 // 4. Native controller moveComments with stepDirection executes all runs inside ONE undoGrouping
 {
-  const source = fs.readFileSync(require.resolve('../knowledgebaseWebController.js'), 'utf8');
+  const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
   const start = source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =');
   const end = source.indexOf('\n/**', source.indexOf('knowledgebaseWebController.prototype.moveComments =', start));
 

@@ -3,3 +3,5 @@
 docs/archive/
 resources/scene-workflow-design/
 .tmp/
+dist/
+output/

@@ -1,11 +1,12 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('./support/integration-fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const kb = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8');
+const kb = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const toolbar = fs.readFileSync(path.join(__dirname, '../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js'), 'utf8');
 function between(source, start, end) {
   const from = source.indexOf(start), to = source.indexOf(end, from);

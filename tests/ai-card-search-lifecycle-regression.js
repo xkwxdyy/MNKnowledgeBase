@@ -1,12 +1,12 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
-const searchCore = require('../scripts/search/math-term-search-core.js');
-const source = fs.readFileSync(path.join(__dirname, '../scripts/search/app-ai-search.js'), 'utf8');
-const querySource = fs.readFileSync(path.join(__dirname, '../scripts/search/app-filters-query.js'), 'utf8');
+const searchCore = require(resolveRuntimePath('scripts/search/math-term-search-core.js'));
+const source = fs.readFileSync(resolveRuntimePath('scripts/search/app-ai-search.js'), 'utf8');
+const querySource = fs.readFileSync(resolveRuntimePath('scripts/search/app-filters-query.js'), 'utf8');
 const sourceFilter = querySource.slice(querySource.indexOf('function passesSearchSourceFilter('), querySource.indexOf('\nfunction processCardForFilter('));
 
 function element(tagName = 'div') {
@@ -416,7 +416,7 @@ async function verifySemanticRecallAndScope() {
   for (const local of [false, true]) {
     const h = makeHarness({ cards, query: '把每项都可以编号的集合依次合在一起，所得元素仍能排成序列吗？' });
     h.win.MNKBMathTermSearch = searchCore;
-    h.win.__MNKB_MATH_TERM_CORPUS__ = require('../resources/search/math-term-corpus.runtime.json');
+    h.win.__MNKB_MATH_TERM_CORPUS__ = require(resolveRuntimePath('resources/search/math-term-corpus.runtime.json'));
     h.state.searchSources = ['main'];
     if (local) {
       h.state.localSearchRootId = 'scope';

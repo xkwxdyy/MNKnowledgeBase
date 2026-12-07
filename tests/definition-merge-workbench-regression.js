@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
@@ -5,7 +6,7 @@ const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(root, '..');
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const read = (file) => fs.readFileSync(resolveRuntimePath(file, root), 'utf8');
 const readRepo = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8');
 
 const coreSource = read('scripts/definition-merge-workbench/core.js');
@@ -172,8 +173,6 @@ assert(trigger.includes('只有选中的卡片及其直接父卡片都是定义�
 assert(!trigger.includes('focusNotes'), 'definition merge trigger must not infer target from multi-focus candidates');
 assert(menu.includes('定义卡合并工作台（当前卡与父卡）'));
 
-assert.match(batchBuild, /loadPayload\(\)\.join.*"\$full_path\/build\/build\.js"/,
-  'batch build must load the project runtime payload');
 [
   'definition-merge-workbench.html',
   'styles/definition-merge-workbench.css',
@@ -246,5 +245,8 @@ async function runToolbarEntryRegression() {
 }
 
 runToolbarEntryRegression().then(() => {
+  const kbPackaging = batchBuild.split('elif [ "$plugin" = "mnknowledgebase" ]; then')[1]?.split('\n    elif ')[0] || '';
+  assert.match(kbPackaging, /loadPayloadEntries\(\)|node\s+"?\$full_path\/build\/build\.js"?|npm\b[^\n]*\brun\s+pack(?::personal)?\b/,
+    'Tooling/internal/workflows/build.zsh must package MNKnowledgeBase using the source-to-target mapping');
   console.log('definition merge workbench regression: ok');
 }).catch(error => { console.error(error); process.exitCode = 1; });

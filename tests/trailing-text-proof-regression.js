@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'utils.js'),'utf8'),end=source.indexOf('\nclass KnowledgeBaseIndexer');
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(resolveRuntimePath('utils.js', root),'utf8'),end=source.indexOf('\nclass KnowledgeBaseIndexer');
 const context={console,Map,Set,Array,Object,String,Number,Boolean,RegExp,Date,Math,MNUtil:{log(){},showHUD(){}},KnowledgeBaseUtils:{log(){},addErrorLog(e){throw e}},HtmlMarkdownUtils:{isHtmlMDComment(){return false}}};context.global=context;vm.createContext(context);vm.runInContext(source.slice(0,end)+'\nthis.T=KnowledgeBaseTemplate',context);const T=context.T;
 // Isolate legacy host/performance adapters; the real trailing mover and entry point remain under test.
 Object.assign(T, { _beginMakeCardPerf: () => null, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {}, _finishMakeCardPerf() {}, sanitizeNoteCommentsForMake() {}, autoGetNewContentToMoveIndexArr: () => [], mergeTemplate: () => true });

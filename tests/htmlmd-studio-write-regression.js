@@ -1,9 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const path = require('node:path');
-const root = path.resolve(__dirname, '..');
-const src = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+const src = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const start = src.indexOf('knowledgebaseWebController.prototype.applyHtmlMDCommentUpdates =');
 const end = src.indexOf('knowledgebaseWebController.prototype.mergeInlineLinkComments =', start);
 assert(start >= 0 && end > start);
@@ -70,10 +69,10 @@ function fixture() {
       log() {},
       addErrorLog() {}
     },
-    KnowledgeBasePlanDigest: require('../KnowledgeBasePlanDigest'),
-    KnowledgeBaseCommentMove: require('../KnowledgeBaseCommentMove')
+    KnowledgeBasePlanDigest: require(resolveRuntimePath('KnowledgeBasePlanDigest.js')),
+    KnowledgeBaseCommentMove: require(resolveRuntimePath('KnowledgeBaseCommentMove.js'))
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8'), env);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js'), 'utf8'), env);
   vm.runInContext(src.slice(src.indexOf('knowledgebaseWebController.prototype.getCommentDataRevision ='), src.indexOf('knowledgebaseWebController.prototype.notifyCommentMutationComplete =')), env);
   vm.runInContext(src.slice(start, end), env);
   const c = new env.knowledgebaseWebController();

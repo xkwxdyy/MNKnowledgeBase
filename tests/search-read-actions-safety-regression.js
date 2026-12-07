@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const controller = fs.readFileSync(path.join(__dirname, '../knowledgebaseWebController.js'), 'utf8');
-const utils = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8');
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const locatorStart = controller.indexOf('knowledgebaseWebController.prototype.focusFirstExcerptInDocument = ');
 const locatorEnd = controller.indexOf('knowledgebaseWebController.prototype.copyMarkdownLink = ', locatorStart);
 assert(locatorStart > 0 && locatorEnd > locatorStart);

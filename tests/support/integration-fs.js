@@ -15,6 +15,9 @@ function resolveSource(filename) {
   const roots = JSON.parse(process.env.MNKB_PROJECT_ROOTS || '{}');
   const root = roots[key];
   if (!root || !path.isAbsolute(root)) throw new Error(`MNKB_PROJECT_ROOTS must provide an absolute ${key} project root`);
+  if (key === 'mntoolbar' && rest[0] === 'mntoolbar' && fs.existsSync(path.join(root, 'xdyy_custom_actions_registry.js'))) {
+    return path.join(root, ...rest.slice(1));
+  }
   return path.join(root, ...(key === 'internal' ? [name] : rest));
 }
 module.exports = { ...fs, readFileSync(filename, ...args) { return fs.readFileSync(resolveSource(filename), ...args); } };

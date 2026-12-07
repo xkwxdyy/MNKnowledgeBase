@@ -15,7 +15,7 @@
 3. 使用“索引主知识库”建立索引，再打开“可视化搜索”，尝试查询已知卡片并定位来源。
 4. 需要模板制卡、结构化评论或自动化处理时，再配置对应模板、字段和处理范围。
 
-插件身份、源码版本及声明的最低宿主版本以 [mnaddon.json](mnaddon.json) 为准。开发分支中的功能与正式安装包可能存在差异，最低宿主版本也不表示全部功能已在该版本完成验收。
+插件身份、源码版本及声明的最低宿主版本以 [src/mnaddon.json](src/mnaddon.json) 为准。开发分支中的功能与正式安装包可能存在差异，最低宿主版本也不表示全部功能已在该版本完成验收。
 
 ## 功能与工作台
 
@@ -35,7 +35,7 @@ npm test
 npm run pack -- --public
 ```
 
-`npm test` 运行 `tests/manifest.json` 中的离线清单。公共打包依据 [build/payload.json](build/payload.json) 收集运行文件，验证 ZIP 完整性、文件清单和逐文件源码一致性。安装包位于 `dist/`，名称中的版本取自插件清单；打包保留现有版本，不上传、部署或安装。
+`npm test` 运行 `tests/manifest.json` 中的离线清单。公开构建依据 [build/payload.json](build/payload.json) 将每个 `source` 写入对应的包内 `target`，并核验 ZIP 完整性、条目清单和逐文件字节内容。安装包位于 `dist/`，名称中的版本取自插件清单；打包保留现有版本，不上传、部署或安装。
 
 复核已有公共安装包时，在同一命令中使用 `--public --verify` 并提供实际安装包路径。跨仓库、浏览器和设备检查另见[测试说明](TESTING.md)，不计入普通离线回归。
 
@@ -50,7 +50,7 @@ npm run pack -- --public
 
 - `templates` 以卡片类型为键，`htmlCommentTemplates` 以字段名称为键。
 - `keywordTemplateNoteId`、`simpleClassificationTemplateNoteId`、`relatedLinksTemplateNoteId` 和 `searchBoardId` 分别保存对应模板或看板标识。
-- `roots` 使用 `main.js` 中列出的根目录名称为键；`circularScanRootIds` 单独指定循环引用扫描范围。
+- `roots` 使用 `src/main.js` 中列出的根目录名称为键；`circularScanRootIds` 单独指定循环引用扫描范围。
 
 配置完成后，通过 `KnowledgeBaseConfig.save()` 保存。已有显式配置优先于安装包引用，显式空值也保留。
 
@@ -91,7 +91,7 @@ MNToolbar 的证明合并入口在全部合并、字段移动与链接清理结�
 
 ## 开发与验证边界
 
-运行入口位于 `main.js`，主要逻辑位于 `utils.js` 和 `knowledgebaseWebController.js`。根目录 HTML、`scripts/`、`styles/` 和 `resources/` 共同提供网页界面；运行资源的正式清单由 `build/payload.json` 管理。
+运行入口位于 `src/main.js`，主要逻辑位于 `src/utils.js` 和 `src/knowledgebaseWebController.js`。独立宿主模块位于 `src/modules/`，网页及其脚本和样式位于 `src/web/`，图标和搜索数据分别位于 `src/assets/` 与 `src/resources/search/`。打包沿用 MarginNote 所需的路径，例如 `src/web/search.html` 打为 `search.html`。维护脚本位于 `tools/`。
 
 源码回归、跨仓库集成、浏览器模拟、包体检查和 MarginNote 设备验收分别记录。离线或浏览器检查不能证明 Mac、iPad 上的实际行为已通过验收；设备验证需要注明宿主版本和安装包。
 

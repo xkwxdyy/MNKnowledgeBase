@@ -1,7 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
-const root=process.env.MNKB_TEST_ROOT||path.resolve(__dirname,'..');
-const source=fs.readFileSync(path.join(root,'utils.js'),'utf8');
+const source=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
 function section(a,b){const start=source.indexOf(a),end=source.indexOf(b,start);assert(start>=0&&end>start,`missing ${a}`);return source.slice(start,end);}
 const methods=section('  static async confirmSingleDefinitionTemplateCreation(', '  static getTemplateChainBaseTitle(')+section('  static createClassificationNoteAsChildNote(', '  static getDefaultClassificationTitleContent(')+section('  static normalizeTitleSpaces(', '  /**\n   * 修改标题');
 function harness(options={}){

@@ -1,12 +1,11 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
 
-const root = path.join(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const key = 'KnowledgeBaseTemplate_ProofTemplates'
 const entry = (id, fields = {}) => ({ id, name: id, type: 'equivalence',
   forwardTemplate: '{A} implies {B}', reverseTemplate: '{B} implies {A}', enabled: true, ...fields })
@@ -45,7 +44,7 @@ function fixture(...initial) {
     KnowledgeBaseUtils: { emitRuntimeLog() {} }, toolbarConfig: { iCloudSync: true },
     NSUserDefaults: { standardUserDefaults: () => local }, NSUbiquitousKeyValueStore: { defaultStore: () => cloud } })
   vm.runInContext(source.slice(source.indexOf('// https://github.com/vinta/pangu.js'), source.indexOf('class ProofParser')), ctx)
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8'), ctx)
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js'), 'utf8'), ctx)
   vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.T=KnowledgeBaseTemplate;', ctx)
   if (initial.length) local.values.set(key, JSON.stringify(library(...initial)))
   const T = ctx.T

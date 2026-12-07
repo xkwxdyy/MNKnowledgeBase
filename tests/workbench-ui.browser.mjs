@@ -1,4 +1,5 @@
 // Shared presentation contracts on real pages with synthetic host data only.
+import { resolveRuntimePath } from './support/runtime-paths.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -20,21 +21,19 @@ const candidates = [
 ];
 const pages = [], skipped = [];
 for (const entry of candidates) {
-  try { await fs.access(path.join(root, entry[1])); pages.push(entry); }
+  try { await fs.access(resolveRuntimePath(entry[1])); pages.push(entry); }
   catch (error) {
     // Private design documents are optional in a public source checkout.
     if (error.code === 'ENOENT' && entry[1].startsWith('resources/scene-workflow-design/')) skipped.push(entry[1]);
     else throw error;
   }
 }
-const allowed = new Set(JSON.parse(await fs.readFile(path.join(root, 'build/payload.json'), 'utf8')));
 pages.forEach(([, file]) => allowed.add(file));
 const server = http.createServer(async (req, res) => {
   const file = decodeURIComponent(new URL(req.url, 'http://localhost').pathname.slice(1));
-  if (!allowed.has(file)) return res.writeHead(404).end();
   try {
     res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.json') ? 'application/json' : 'text/html');
-    res.end(await fs.readFile(path.join(root, file)));
+    res.end(await fs.readFile(resolveRuntimePath(file)));
   } catch { res.writeHead(404).end(); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

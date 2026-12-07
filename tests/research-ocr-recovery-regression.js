@@ -1,19 +1,18 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
-const Core = require('../KnowledgeBaseResearchCore')
-const root = path.join(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const Core = require(resolveRuntimePath('KnowledgeBaseResearchCore.js'))
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }
 
 function fixture() {
   const timers = [], logs = [], notes = new Map()
   const context = vm.createContext({ console: { log() {} }, Promise, Date, JSON })
   vm.runInContext(
-    fs.readFileSync(path.join(root, 'KnowledgeBaseDefinitionConcept.js'), 'utf8') + '\n' +
-    fs.readFileSync(path.join(root, 'KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
+    fs.readFileSync(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js'), 'utf8') + '\n' +
+    fs.readFileSync(resolveRuntimePath('KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
     source.slice(source.indexOf('const kbOCRConfig = {'), source.indexOf('\nclass KnowledgeBaseTemplate')) + '\n' +
     source.slice(source.indexOf('class KnowledgeBaseNetwork'), source.indexOf('\nclass KnowledgeBaseConfig')) + '\n' +
     'this.Network = KnowledgeBaseNetwork; this.Definition = KnowledgeBaseDefinitionConcept;', context)
@@ -179,7 +178,7 @@ function fixture() {
     for (const forbidden of ['fixture-key', 'ocr.example', 'a_{n}', 'noteId', 'noteTitle']) assert(!serialized.includes(forbidden), 'new logs must contain only bounded metadata: ' + forbidden)
   }
   {
-    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+    const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
     const start = main.indexOf('  MNKnowledgeBaseClass.prototype.applyOCRToTitleWithMode = async function(')
     const end = main.indexOf('\n  MNKnowledgeBaseClass.prototype.', start + 10)
     const calls = [], context = vm.createContext({ MNKnowledgeBaseClass: function () {}, KnowledgeBaseNetwork: { OCRToTitle: async (...args) => { calls.push(args); return true } }, IntermediateKnowledgeIndexer: { addToIncrementalIndex: () => calls.push('index') } })

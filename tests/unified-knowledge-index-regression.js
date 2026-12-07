@@ -1,11 +1,12 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..');
-const unified = require(path.join(root, 'KnowledgeBaseUnifiedIndex'));
-const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const unified = require(resolveRuntimePath('KnowledgeBaseUnifiedIndex.js', root));
+const source = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
 function method(name) {
   const start = source.indexOf('  MNKnowledgeBaseClass.prototype.' + name + ' = ');
   assert(start >= 0, name);
@@ -15,7 +16,7 @@ function method(name) {
 function harness() {
   const files = new Map(), notes = new Map(), hud = [], events = [];
   const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const utils = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
   const context = vm.createContext({ console, Map, Set, Promise,
     KnowledgeBaseConfig: { config: {}, getConfig: () => false, getSearchIndexMode: () => 'light' },
     MNUtil: { showHUD: text => hud.push(text) }, MNLog: { error() {} },
@@ -550,7 +551,7 @@ async function nativeStorageRegression() {
 async function pinkStepMainIndexExclusionAndSummaryRegression() {
   const files = new Map(), notes = new Map();
   const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const utils = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
   const context = vm.createContext({
     console, Map, Set, Promise,
     KnowledgeBaseConfig: { config: {}, getConfig: () => false, getSearchIndexMode: () => 'light' },

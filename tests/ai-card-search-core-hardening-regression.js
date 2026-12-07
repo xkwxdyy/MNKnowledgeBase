@@ -1,13 +1,12 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.join(__dirname, '..');
-const core = require(path.join(root, 'scripts/search/math-term-search-core.js'));
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const core = require(resolveRuntimePath('scripts/search/math-term-search-core.js'));
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const networkStart = utilsSource.indexOf('class KnowledgeBaseNetwork {');
 const networkEnd = utilsSource.indexOf('  /**\n   * OCR 常见识别错误纠正规则', networkStart);
 const context = vm.createContext({ console });

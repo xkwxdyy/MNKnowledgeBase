@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
-const api = require('../KnowledgeBaseDefinitionConcept');
+const api = require(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js'));
 const good = JSON.stringify({ titles: [{ zh: '紧算子', en: 'compact operator' }] });
 const flush = async () => { for (let i=0;i<30;i++) await Promise.resolve(); };
 function harness(options={}) {
@@ -119,7 +120,7 @@ function harness(options={}) {
 // Exercise the actual excerpt event: reading early returns and direct OCR must both release to the background.
 {
  const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
- const source=fs.readFileSync(path.join(__dirname,'../main.js'),'utf8');
+ const source=fs.readFileSync(resolveRuntimePath('main.js'),'utf8');
  const start=source.indexOf('onProcessNewExcerpt: async function (sender) {');
  const end=source.indexOf('\n    queryAddonCommandStatus:',start);
  const event=source.slice(start,end).replace(/,\s*$/,'');
@@ -137,7 +138,7 @@ function harness(options={}) {
 
 // Pending definitions defer the actual shared card-making entry points before template/prefix work.
 {
- const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require('node:path').join(__dirname,'../utils.js'),'utf8');
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
  for(const method of ['makeCard','makeNote']) {
   const start=source.indexOf('  static '+method+'('),end=source.indexOf('    this.checkExcerptShellLocation',start);let continuation;
   const ctx={KnowledgeBaseDefinitionConcept:{getRuntime:()=>({deferMakeCard:(note,fn)=>{continuation=fn;return true;}})}};vm.createContext(ctx);
@@ -150,7 +151,7 @@ function harness(options={}) {
 // Exercise runtime wiring with native APIs replaced by inert stubs; a foreign endpoint must receive no credentials.
 (async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
- const source=fs.readFileSync(path.join(__dirname,'../KnowledgeBaseDefinitionConcept.js'),'utf8');
+ const source=fs.readFileSync(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js'),'utf8');
  async function runtime(url,truncated=false,networkError=false) {
   const note={noteId:'runtime',noteTitle:'original',title:'original',text:'source',comments:[]},requests=[],records=[],timers=[];
   const ctx={Promise,Date,JSON,Array,Object,String,Math,Number,RegExp,

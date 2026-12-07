@@ -1,10 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const Core = require(path.join(root, 'scripts/proof-structure-workbench/core.js'));
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const Core = require('./support/proof-structure-core.js');
+const read = (relativePath) => fs.readFileSync(resolveRuntimePath(relativePath, root), 'utf8');
 
 const payload = {
   noteId: 'note-proof',
@@ -80,7 +81,7 @@ const main = read('main.js');
 const html = read('proof-structure-workbench.html');
 const app = read('scripts/proof-structure-workbench/app.js');
 const css = read('styles/proof-structure-workbench.css');
-const build = read('build/payload.json');
+const targets = require('../build/build.js').loadPayload();
 
 assert(renderList.includes("['证明', '反例', '原理'].includes(normalizedFieldName)"));
 assert(renderList.includes('proof-structure-open-btn'));
@@ -110,8 +111,8 @@ assert(!html.includes('proposition-proof-structure-workbench.js'), '生产页面
 assert(app.includes('global.loadProofStructureWorkbenchData'));
 assert(app.includes("postToNative('ready', {})"));
 assert(css.includes('[hidden] { display: none !important; }'), '生产样式不能覆盖 hidden 状态');
-assert(build.includes('proof-structure-workbench.html'));
-assert(build.includes('scripts/proof-structure-workbench/core.js'));
+assert(targets.includes('proof-structure-workbench.html'));
+assert(targets.includes('scripts/proof-structure-workbench/core.js'));
 
 const deepPayload = {
   noteId: 'note-deep',

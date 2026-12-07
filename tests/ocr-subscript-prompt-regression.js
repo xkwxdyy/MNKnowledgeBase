@@ -1,10 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 
 const knowledgeBaseRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(knowledgeBaseRoot, '..');
-const knowledgeBaseSource = fs.readFileSync(path.join(knowledgeBaseRoot, 'utils.js'), 'utf8');
+const knowledgeBaseSource = fs.readFileSync(resolveRuntimePath('utils.js', knowledgeBaseRoot), 'utf8');
 const literatureSource = fs.readFileSync(path.join(repoRoot, 'mnliterature', 'utils.js'), 'utf8');
 
 function extractTemplate(source, declaration) {

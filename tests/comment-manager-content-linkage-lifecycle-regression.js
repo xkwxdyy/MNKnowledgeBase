@@ -1,15 +1,16 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
-const KnowledgeBaseCommentMove = require(path.join(root, 'KnowledgeBaseCommentMove.js'));
+const KnowledgeBaseCommentMove = require(resolveRuntimePath('KnowledgeBaseCommentMove.js', root));
 
 function readScript(name) {
-  return fs.readFileSync(path.join(root, 'scripts', 'comment-manager', name), 'utf8');
+  return fs.readFileSync(resolveRuntimePath(`scripts/comment-manager/${name}`, root), 'utf8');
 }
 
 function makeClassList(initial = []) {

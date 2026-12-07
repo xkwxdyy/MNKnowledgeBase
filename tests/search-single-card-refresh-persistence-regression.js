@@ -1,9 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 
 function extractPrototypeMethod(name) {
   const marker = `MNKnowledgeBaseClass.prototype.${name} = `;
@@ -120,7 +120,7 @@ async function assertDeletedCardRefresh() {
   instance.removeSearchCardIndex = async () => ({success:false,error:'write failed'});
   const failed = await instance._refreshSearchCardIndex('deleted');
   assert.equal(failed.success,false);assert.equal(failed.error,'write failed');assert.equal(failed.removedIds.length,0);assert.deepEqual(hud,['write failed']);
-  const controller=fs.readFileSync(path.join(__dirname,'../knowledgebaseWebController.js'),'utf8');
+  const controller=fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'),'utf8');
   assert.match(controller,/targetNoteId && actionLower !== "refreshsearchcardindex"/);
   const allowed=controller.slice(controller.indexOf('const allowActionsWithoutNote = new Set(['),controller.indexOf('if (!targetNote && !allowActionsWithoutNote'));
   assert.match(allowed,/"refreshSearchCardIndex"/);assert.match(allowed,/"refreshsearchcardindex"/);

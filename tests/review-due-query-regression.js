@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const {DatabaseSync} = require('node:sqlite');
@@ -7,7 +8,7 @@ fs.mkdirSync(dbDir); fs.mkdirSync(temp);
 const file = path.join(dbDir,'MarginNotes.sqlite');
 const source = new DatabaseSync(file);
 const now = Date.parse('2026-12-06T23:59:30Z'), midnight = Date.parse('2026-12-06T00:00:00Z')/1000-978307200;
-const runtime = fs.readFileSync(path.join(__dirname, '../KnowledgeBaseReviewDueQuery.js'), 'utf8');
+const runtime = fs.readFileSync(resolveRuntimePath('KnowledgeBaseReviewDueQuery.js'), 'utf8');
 assert.doesNotMatch(runtime, /NSFileHandle|contentsEqualAtPathAndPath|copyItemAtPath|copyBinary|savedb/);
 const slot = path.join(temp, 'mnkb-review-due-slot'), residue = path.join(slot, 'MarginNotes.sqlite');
 const suffixes = ['', '-wal', '-shm', '-journal'];

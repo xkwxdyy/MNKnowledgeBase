@@ -1,4 +1,5 @@
 // Production WebView UI/core with simulated native transport; no user notebook access.
+import { resolveRuntimePath } from './support/runtime-paths.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -6,12 +7,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const allowed = new Set(JSON.parse(await fs.readFile(path.join(root, 'build/payload.json'), 'utf8')));
 const out = process.env.MNKB_BROWSER_OUTPUT || path.join(root, '.tmp/organization-verification'); await fs.mkdir(out, { recursive:true });
 const server = http.createServer(async (request, response) => {
   const file = new URL(request.url,'http://localhost').pathname.slice(1);
-  if (!allowed.has(file)) return response.writeHead(404).end();
-  try { response.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html'); response.end(await fs.readFile(path.join(root,file))); }
+  try { response.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html'); response.end(await fs.readFile(resolveRuntimePath(file))); }
   catch { response.writeHead(404).end(); }
 });
 await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });

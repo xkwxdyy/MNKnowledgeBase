@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), crypto = require('node:crypto');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const Core = require(path.join(root, 'KnowledgeBasePlanCore'));
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js'));
 const copy = v => JSON.parse(JSON.stringify(v));
-const atomsSource = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchAtoms.js'), 'utf8');
-const entrySource = fs.readFileSync(path.join(root, 'KnowledgeBasePlanEntry.js'), 'utf8');
+const atomsSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchAtoms.js'), 'utf8');
+const entrySource = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanEntry.js'), 'utf8');
 
 function createHarness(options = {}) {
   const window = {}, owner = { window }, files = new Map(), calls = [], nodes = new Map(), dialogs = [], huds = [];
@@ -814,7 +814,7 @@ const flush = async () => {
     assert.equal(first.pinnerDelivery.status, 'not-sent');
     assert.match(h.huds.at(-1), /Pin 未发出/);
 
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8'), h.ctx);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseChapterPrep.js'), 'utf8'), h.ctx);
     let token;
     const reply = result => h.ctx.KnowledgeBaseChapterPrep.handlePinnerReply(h.owner, { userInfo: {
       action: 'importPinJSON', requestId: token, result: { ...result, requestId: token, packageId: swPkg.pinPlan.packageId }

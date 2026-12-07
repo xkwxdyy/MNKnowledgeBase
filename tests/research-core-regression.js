@@ -1,10 +1,10 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
-const api = require(path.join(root, 'KnowledgeBaseResearchCore'))
+const api = require(resolveRuntimePath('KnowledgeBaseResearchCore.js'))
 function harness(saved) {
   const calls = [], notes = new Map(), windows = new Map(), categories = new Map()
   const main = { window: {} }, other = { window: {} }
@@ -69,7 +69,7 @@ async function tests() {
     let finish; h.ocr(() => new Promise(resolve => { finish = resolve }))
     const pending = h.service.processExcerpt(h.main, h.add('layout-pending'))
     await Promise.resolve(); await Promise.resolve()
-    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+    const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
     const body = main.match(/controllerWillLayoutSubviews: function\(controller\) \{([\s\S]*?)\n    \},/)
     assert.ok(body, 'production layout callback must be extracted')
     const layout = vm.runInNewContext('(function(controller){' + body[1] + '})', {
@@ -127,7 +127,7 @@ async function tests() {
       KnowledgeBaseIndexer: { addToIncrementalIndex: n => calls.push(['index', n.noteId]) },
     }
     vm.createContext(context)
-    const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+    const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
     const a = utils.indexOf('  static createClassificationNoteAsChildNote('), b = utils.indexOf('\n  static getDefaultClassificationTitleContent(', a)
     vm.runInContext('this.Creator = class {' + utils.slice(a, b) + '}', context)
     Object.assign(T, {
@@ -139,7 +139,7 @@ async function tests() {
       toNoExcerptVersion: n => n, presentOCRResult: async () => true, refreshNoteLocally: n => calls.push(['refresh', n.noteId]),
       runUndoGroupingWithoutGlobalDBRefresh: fn => { if (undoMode === 'defer') { delayed = fn; return } try { fn(); if (undoMode === 'duplicate') fn() } catch (_) {} },
     })
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports.getRuntime()
     const command = (command, payload) => core.dispatch(instance, { version: 1, requestId: 'c-' + ++sequence, command, notebookId: 'study', payload })
     async function project(anchor) { await command('registerProject', { anchorNoteId: anchor.noteId }); await command('startProject', { projectId: anchor.noteId }) }
@@ -199,7 +199,7 @@ async function tests() {
   }
 
   {
-    const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8'), entries = []
+    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8'), entries = []
     const start = source.indexOf('  static _logMakeCardPerf('), end = source.indexOf('  static _beginMakeCardPerf(', start)
     assert.ok(start >= 0 && end > start)
     const context = { MNUtil: { log: entry => entries.push(entry) } }
@@ -400,7 +400,7 @@ async function tests() {
   }
   // Exercise the native adapter and the actual makeCard body; saved rough policy must not bypass full fields.
   {
-    const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
     const begin = source.indexOf('  static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {')
     const end = source.indexOf('\n  /**', begin)
     const actualMake = source.slice(begin, end)
@@ -437,7 +437,7 @@ async function tests() {
       refreshNoteLocally: () => {},
     })
     const note = { noteId: 'E', note: {}, notebookId: 'study', colorIndex: 10, focusInMindMap() {} }; notes.set('E', note)
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const native = context.module.exports.getRuntime()
     const result = await native.dispatch(instance, { version: 1, requestId: 'make', command: 'makeCard', notebookId: 'study', payload: { noteId: 'E' } })
     assert.equal(result.noteId, 'E'); assert.equal(result.cardPending, false)
@@ -473,7 +473,7 @@ async function tests() {
       NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => records.get(k), setObjectForKey: (v,k) => records.set(k,v) }) },
       Application: { sharedInstance: () => ({ studyController: () => ({ notebookController: { notebookId: 'study' } }) }), immersiveTemplateForAddon: () => ({ allowed: true, config: { scene: 'research' } }) },
     }
-    vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    vm.createContext(context); vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports, key = core.diagnosticsKey
     const logs = () => lines.map(line => typeof line === 'string' ? JSON.parse(line.slice('[MNKB ResearchCore] '.length)) : line.detail)
     assert.equal(key, 'MNKB_ResearchDiagnostics_v1'); assert.equal(core.coreRevision, '1.87.11.r2.20261107')
@@ -531,7 +531,7 @@ async function tests() {
     const entries = [], h = harness(), records = new Map()
     const context = { module: { exports: {} }, MNUtil: { log: entry => entries.push(entry) },
       NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => records.get(k), setObjectForKey: (v, k) => records.set(k, v) }) } }
-    vm.createContext(context); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    vm.createContext(context); vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports, service = core.create(h.deps), writesBefore = records.get(core.diagnosticsKey)
     const source = h.add('PRIVATE_NOTE_ID'); source.noteTitle = 'PRIVATE_CARD_TEXT'
     h.deps.syncIndex = () => ({ success: false, skipped: true, reason: 'empty-content' })
@@ -560,7 +560,7 @@ async function tests() {
   }
   // Exercise AddTemplate sibling creation and createTemplateChain against an OCR-only definition.
   {
-    const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
     const addStart = source.indexOf('static async addTemplate(note,')
     assert(addStart >= 0, 'production AddTemplate must be extracted')
     const addBody = source.slice(addStart, source.indexOf('\n  static getTemplateChainBaseTitle(', addStart))
@@ -611,7 +611,7 @@ async function tests() {
     })
     // The unadapted real legacy branch reproduces the host bug: type is absent, nothing is created.
     assert.equal(await T.addTemplate(definition), undefined); assert.equal(created.length, 0)
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
     const core = context.module.exports.getRuntime()
     const command = (requestId, payload) => core.dispatch(instance, { version: 1, requestId, command: 'addTemplate', notebookId: 'study', payload: { noteId: definition.noteId, ...payload } })
     const dialogResult = await command('dialog', { receive: true })
@@ -694,7 +694,7 @@ async function tests() {
   }
   // Runtime wiring: the research route is earlier than definition capture and all legacy branches.
   {
-    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+    const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
     const sceneStart = main.indexOf('sceneWillConnect: function()')
     const scene = main.slice(sceneStart, main.indexOf('\n    /**', sceneStart)).replace(/,\s*$/, '')
     for (const failure of ['', 'config', 'date', 'observer', 'runtime']) {
@@ -782,7 +782,7 @@ async function tests() {
       vm.createContext(ctx); vm.runInContext('this.editing = ({' + editing + '}).onTextDidEndEditing', ctx)
       ctx.editing({}); assert.deepEqual(calls, active ? [] : ['legacy']); assert.equal(self.isCreatingNewNote, false)
     }
-    const payload = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'build/payload.json'), 'utf8'))
+    const payload = require('../build/build.js').loadPayload()
     assert.ok(payload.includes('KnowledgeBaseResearchCore.js'))
   }
   console.log('Research Core: scene gate, window/study isolation, registry, receiver priority, lazy types, no-review make, pending definitions, dedupe and lifecycle passed')

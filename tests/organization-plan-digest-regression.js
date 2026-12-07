@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const modulePath = path.join(__dirname, '..', 'KnowledgeBasePlanDigest.js');
+const modulePath = resolveRuntimePath('KnowledgeBasePlanDigest.js');
 const source = fs.readFileSync(modulePath, 'utf8');
 const digest = require(modulePath);
 let checks = 0;

@@ -1,11 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const root = path.resolve(__dirname, '..');
-const core = fs.readFileSync(path.join(root, 'scripts/search/app-core.js'), 'utf8');
-const data = fs.readFileSync(path.join(root, 'scripts/search/app-runtime-data.js'), 'utf8');
+const core = fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js'), 'utf8');
+const data = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-data.js'), 'utf8');
 function harness(failDispatch = false) {
   const state = { cards: [{ id: 'ROOT', title: 'Root', type: '归类' },
     { id: 'OLD', parentId: 'ROOT' }, { id: 'OTHER', parentId: 'OUTSIDE' }],

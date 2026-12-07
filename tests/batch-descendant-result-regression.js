@@ -1,11 +1,11 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const hud = [];
 const Template = vm.runInNewContext(source + '\nKnowledgeBaseConfig.config = {}; KnowledgeBaseTemplate', {
   MNNote: class { constructor(raw) { Object.assign(this, raw); } },

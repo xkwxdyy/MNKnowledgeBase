@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
-const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const controller = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');
 const helperStart = controller.indexOf('    const mergeAndLinkOldClassificationParent = ');
 const helperEnd = controller.indexOf('\n    }\n', helperStart) + '\n    }'.length;

@@ -1,11 +1,12 @@
 'use strict'
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const root = path.resolve(__dirname, '..')
-const read = file => fs.readFileSync(path.join(root, file), 'utf8')
+const read = file => fs.readFileSync(resolveRuntimePath(file, root), 'utf8')
 const utils = read('utils.js'), web = read('knowledgebaseWebController.js')
 const text = value => ({ type: 'TextNote', text: value })
 const sourceId = 'AAAAAAAA-0000-0000-0000-000000000000'
@@ -264,7 +265,7 @@ function bridgeExtraction() {
       }
     }
   }
-  const rpc = require('../KnowledgeBaseBridgeExtractComments')
+  const rpc = require(resolveRuntimePath('KnowledgeBaseBridgeExtractComments.js'))
   const deps = {getNote:id=>h.notes.get(id),saveDatabase:()=>true,
     undoManager:()=>({canUndo:()=>false,undo:()=>assert.fail('success must not undo')})}
   const result = rpc.run(h.note,{action:'extractComments',indices:[4,2,3],expectedCount:4,removeOriginal:true,
@@ -298,7 +299,7 @@ async function proofMetadataExtraction() {
       assert.equal(h.note.childNotes.length,0)
     } else {
       if (entry === 'UI') await h.T.performExtract(h.note,[0])
-      else require('../KnowledgeBaseBridgeExtractComments').run(h.note,{indices:[1],expectedCount:merged.comments.length},
+      else require(resolveRuntimePath('KnowledgeBaseBridgeExtractComments.js')).run(h.note,{indices:[1],expectedCount:merged.comments.length},
         {getNote:id=>h.notes.get(id),saveDatabase:()=>true,undoManager:()=>({undo(){},canUndo:()=>false})},{studySetId:'BOOK'},h.T)
       const child = h.note.childNotes[0]
       assert.deepEqual(child.comments,[data(merged.comments[0])])

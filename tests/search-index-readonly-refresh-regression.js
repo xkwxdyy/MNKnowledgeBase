@@ -1,12 +1,11 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 const sources = {
   main: '',

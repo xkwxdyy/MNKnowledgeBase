@@ -1,9 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const end = source.indexOf('\nclass KnowledgeBaseIndexer');
 assert.ok(end > 0);
 const context = {

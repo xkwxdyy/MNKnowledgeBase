@@ -1,9 +1,9 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../knowledgebaseWebController.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const start = source.indexOf('knowledgebaseWebController.prototype.executeAction = async function(');
 const end = source.indexOf('\n// ========================================\n// Native → JS', start);
 assert.ok(start >= 0 && end > start);

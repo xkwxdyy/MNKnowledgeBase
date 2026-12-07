@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const source = fs.readFileSync('main.js', 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 function method(name) {
   const marker = '  MNKnowledgeBaseClass.prototype.' + name + ' = ', start = source.indexOf(marker);
   assert(start >= 0);

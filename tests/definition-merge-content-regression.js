@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const mergeSource = fs.readFileSync(path.join(root, 'KnowledgeBaseMergeTransaction.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const mergeSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeTransaction.js'), 'utf8');
 
 function harness(options = {}) {
   const registry = new Map();
   const calls = { undoGroups: 0, hud: [], errors: [], preprocess: [], extractOptions: [], deletions: [], nativeMerges: [] };
   const context = {
-    KnowledgeBaseProofMergeRecord: require('../KnowledgeBaseProofMergeRecord'),
+    KnowledgeBaseProofMergeRecord: require(resolveRuntimePath('KnowledgeBaseProofMergeRecord.js')),
     console, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Date, Math, Promise,
     MNNote: { new(id) { return registry.get(String(id)); } },
     MNUtil: {

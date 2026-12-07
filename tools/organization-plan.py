@@ -80,7 +80,7 @@ def save(path, value):
 
 
 def core(value, kind='hash'):
-    module = Path(__file__).resolve().parents[1] / 'KnowledgeBasePlanCore.js'
+    module = Path(__file__).resolve().parents[1] / 'src' / 'modules' / 'KnowledgeBasePlanCore.js'
     script = "const fs=require('node:fs'),c=require(process.argv[1]),v=JSON.parse(fs.readFileSync(0,'utf8')),hash=x=>require('node:crypto').createHash('sha256').update(c.canonical(x)).digest('hex');if(process.argv[2]==='plan')c.prepare(v);if(process.argv[2]==='snapshot')c.validateSnapshot(v);if(process.argv[2]==='writable')c.requireWritableSnapshot(v);if(process.argv[2]==='hashes'){if(!Array.isArray(v))throw Error('hash batch requires array');process.stdout.write(JSON.stringify(v.map(hash)));}else process.stdout.write(hash(v));"
     result = subprocess.run(['node', '-e', script, str(module), kind], input=json.dumps(value, ensure_ascii=False), text=True, capture_output=True)
     if result.returncode:
@@ -609,7 +609,7 @@ def execute_create_plan(client, plan, checkpoint, recovery=None):
 
 
 def native_limits():
-    module = Path(__file__).resolve().parents[1] / 'KnowledgeBasePlanCore.js'
+    module = Path(__file__).resolve().parents[1] / 'src' / 'modules' / 'KnowledgeBasePlanCore.js'
     result = subprocess.run(['node', '-e', "process.stdout.write(JSON.stringify(require(process.argv[1]).limits))", str(module)], text=True, capture_output=True)
     if result.returncode:
         raise PlanError('Cannot read the installed plan-core limits.')
@@ -638,7 +638,7 @@ def operation_capacity(snapshot):
 
 
 def plan_projection(snapshot, operations, writable=True):
-    module = Path(__file__).resolve().parents[1] / 'KnowledgeBasePlanCore.js'
+    module = Path(__file__).resolve().parents[1] / 'src' / 'modules' / 'KnowledgeBasePlanCore.js'
     script = "const fs=require('node:fs'),c=require(process.argv[1]),v=JSON.parse(fs.readFileSync(0,'utf8'));let s=v.writable?c.requireWritableSnapshot(v.before):c.validateSnapshot(v.before);for(let i=0;i<v.operations.length;i+=v.capacity){const p=(v.writable?c.prepare:c.inspectPlan)({schema:'mnkb.organization-plan.v1',requestId:'simulation',studySetId:s.studySetId,before:s,operations:v.operations.slice(i,i+v.capacity)});s={...s,...p.after};}process.stdout.write(JSON.stringify(c.projection(s)));"
     payload = {'before': snapshot, 'operations': operations, 'capacity': operation_capacity(snapshot), 'writable': writable}
     result = subprocess.run(['node', '-e', script, str(module)], input=json.dumps(payload, ensure_ascii=False), text=True, capture_output=True)

@@ -1,9 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { harness, comment, drawing, link } = require('./proof-merge-check-fold-regression');
-const core = require('../scripts/proof-structure-workbench/core');
+const core = require('./support/proof-structure-core.js');
 
 const host = harness({ proofRecord: true, nativeProvenance: true });
 const Note = host.Note;
@@ -64,7 +65,7 @@ const context = vm.createContext({
     writeJSON:(p,r)=>receipts.set(p,structuredClone(r))},
   KnowledgeBaseUtils:{log(){},addErrorLog(err){throw err}},
 });
-function load(name) {return fs.readFileSync(require.resolve('../'+name),'utf8')}
+function load(name) {return fs.readFileSync(resolveRuntimePath(`${name}.js`),'utf8')}
 for(const file of ['KnowledgeBasePlanCore','KnowledgeBasePlanDigest','KnowledgeBaseProofRestore']) vm.runInContext(load(file),context);
 const utils=load('utils');
 const copyMethods=['extractComments','clearTitleForCommentExtraction','getRawCommentIndicesForManagerIndices',

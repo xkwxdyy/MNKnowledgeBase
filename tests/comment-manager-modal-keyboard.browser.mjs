@@ -1,9 +1,11 @@
 // Production modal layout with a visual viewport independent of the layout viewport.
+import { fulfillRuntimeRequest } from './support/runtime-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 const {chromium} = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core');
 const output = process.env.MNKB_BROWSER_OUTPUT ? new URL('file://' + process.env.MNKB_BROWSER_OUTPUT.replace(/\/$/, '') + '/') : new URL('../.tmp/comment-modal-keyboard-20261031/', import.meta.url);
 await fs.mkdir(output, {recursive: true});
+const commentManagerURL = 'http://comment-manager.test/comment-manager.html';
 const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined, headless: true});
 try {
   const page = await browser.newPage({viewport: {width: 1000, height: 650}, hasTouch: true});
@@ -13,7 +15,8 @@ try {
     window.keyboardViewport = Object.assign(new EventTarget(), {height: 650, offsetTop: 0});
     Object.defineProperty(window, 'visualViewport', {value: window.keyboardViewport});
   });
-  await page.goto(new URL('../comment-manager.html', import.meta.url).href);
+  await page.route('http://comment-manager.test/**', fulfillRuntimeRequest);
+  await page.goto(commentManagerURL);
   await page.evaluate(() => {
     postToNative = () => {};
     Bridge.loadCommentData({noteId: 'keyboard-fixture', revision: 'r1', comments: [

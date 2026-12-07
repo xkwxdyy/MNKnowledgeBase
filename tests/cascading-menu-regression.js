@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const runtimeRoot = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const code = fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseCascadingMenu.js'), 'utf8');
+const code = fs.readFileSync(resolveRuntimePath('KnowledgeBaseCascadingMenu.js'), 'utf8');
 class Menu {
   constructor(width) { this.width = width; }
   static new(anchor, width) { return new this(width); }
@@ -170,7 +170,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   nativeRoot.layoutSubviews();
   ctx.MenuDev = Menu;
 
-  const source = fs.readFileSync(path.join(runtimeRoot, 'main.js'), 'utf8');
+  const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
   const start = source.indexOf('  MNKnowledgeBaseClass.prototype.openReadingSettingsMenuInternal =');
   const end = source.indexOf('  MNKnowledgeBaseClass.prototype.getSelectedNotes =', start);
   assert(start >= 0 && end > start);

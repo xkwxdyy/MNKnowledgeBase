@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('./support/integration-fs');
 const path = require('node:path');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 const kbRoot = path.resolve(__dirname, '..');
 const utilsRoot = path.resolve(kbRoot, '../mnutils');
 const toolbarRoot = path.resolve(kbRoot, '../mntoolbar/mntoolbar');
-const main = fs.readFileSync(path.join(kbRoot, 'main.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js', kbRoot), 'utf8');
 const utils = fs.readFileSync(path.join(utilsRoot, 'mnutils/mnutils.js'), 'utf8');
 const toolbar = fs.readFileSync(path.join(toolbarRoot, 'xdyy_custom_actions_registry.js'), 'utf8');
 function between(source, first, last) {
@@ -60,7 +61,7 @@ vm.runInContext('class MNUtil { ' + parseURL + '\n}\nglobalThis.MNUtil = MNUtil;
 context.MNUtil.currentWindow = window;
 context.MNUtil.isValidJSON = value => { try { JSON.parse(value); return true; } catch (_) { return false; } };
 context.MNUtil.showHUD = message => errors.push(message);
-vm.runInContext(fs.readFileSync(path.join(kbRoot, 'KnowledgeBaseTitleRename.js'), 'utf8'), context);
+vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseTitleRename.js', kbRoot), 'utf8'), context);
 vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
 vm.runInContext(action, context);
 context.KnowledgeBaseTitleRename.connect(owner);

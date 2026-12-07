@@ -1,8 +1,9 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(require.resolve('../knowledgebaseWebController.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const start = source.indexOf('knowledgebaseWebController.prototype.runCommentManagerJavaScript =');
 const end = source.indexOf('knowledgebaseWebController.prototype.loadCommentManagerHTML =', start);
 const timers = [];
@@ -92,7 +93,7 @@ function controller() {
   resolveOld({accepted:true,requestId:3,revision:'obsolete'});
   assert.equal((await oldLoad).cancelled,true);
   assert.equal(c._commentLastRevisionByNote.one,'revision','late receipt cannot overwrite the cache');
-  const main=fs.readFileSync(require.resolve('../main.js'),'utf8');
+  const main=fs.readFileSync(resolveRuntimePath('main.js'),'utf8');
   const ma=main.indexOf('  MNKnowledgeBaseClass.prototype.openCommentManager =');
   const mb=main.indexOf('\n  const TITLE_REFACTOR_MAX_CARDS',ma);
   const selected={noteId:'selected-only'};let opened=null,selection=[selected];
@@ -126,7 +127,7 @@ function controller() {
     note.removeCommentsByIndexArr = indices => { for (const index of indices) note.comments.splice(index, 1); };
   }
   const helperContext = vm.createContext({});
-  vm.runInContext(fs.readFileSync(require.resolve('../utils.js'), 'utf8'), helperContext);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8'), helperContext);
   context.KnowledgeBaseUtils.getStandaloneCommentLinkTarget = vm.runInContext('KnowledgeBaseUtils.getStandaloneCommentLinkTarget', helperContext);
   context.MNNote.new = id => notes.get(id);
   context.KnowledgeBaseTemplate = {parseNoteComments: () => ({htmlCommentsObjArr: []})};

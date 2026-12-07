@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), crypto = require('node:crypto');
 const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..'), hash = value => crypto.createHash('sha256').update(value).digest('hex'), copy = value => JSON.parse(JSON.stringify(value));
 const STANDARDS = {
@@ -86,12 +87,12 @@ function harness(options = {}) {
       if (options.failCreateAfterNative || options.failOnCreateNumber === serial) return null; return n;
     } }) }
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCore.js'), 'utf8'), c); c.Core = c.KnowledgeBasePlanCore;
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanCore.js', root), 'utf8'), c); c.Core = c.KnowledgeBasePlanCore;
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js', root), 'utf8'), c);
   Object.assign(c.KnowledgeBasePlanRuntime, { snapshot, paths: () => ({ directory: '/db/data/mnkb-organization', request: '/db/data/mnkb-organization/request.json', result: '/db/data/mnkb-organization/result.json' }), readJSON: p => files.has(p) ? JSON.parse(files.get(p)) : null });
   c.KnowledgeBaseIndexer = c.IntermediateKnowledgeIndexer = { buildIndexEntry(n, mode, options) { if (!n.noteTitle.trim()) { options.diagnostic.reason = 'empty-content'; return null; } return { id: n.noteId }; } };
   owner.refreshSearchCardIndex = async (id, config) => { indexes.push({ id, config }); if (options.switchDbOnIndex) c.MNUtil.dbFolder = '/other'; return { success: !options.failIndex || indexes.length > 1 }; };
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCreate.js'), 'utf8'), c); vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanEntry.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanCreate.js', root), 'utf8'), c); vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanEntry.js', root), 'utf8'), c);
   const api = c.KnowledgeBasePlanCreate;
   const profile = (syncRelations = true, indexSources = ['intermediate']) => ({ schema: 'mnkb.create-profile.v1', syncRelations, indexSources, types: { ...copy(STANDARDS), plain: { colorIndex: 12, fields: [] } } });
   const node = (alias, type, title, parent) => ({ alias, type, title, parent, contentState: 'empty' });
@@ -122,7 +123,7 @@ function harness(options = {}) {
     assert.equal(h.nativeCalls.length, 0); assert.equal(h.files.size, 0); checks++;
   }
   {
-    const Digest = require(path.join(root, 'KnowledgeBasePlanDigest.js'));
+    const Digest = require(resolveRuntimePath('KnowledgeBasePlanDigest.js', root));
     assert.equal(await Digest.ready(), true);
     assert.equal(Digest.backendName, 'hash-wasm@4.12.0');
     const legacy = harness(), fast = harness(), p = legacy.plan(), fastPlan = fast.plan();
@@ -503,7 +504,7 @@ function harness(options = {}) {
     for (let index = 1; index < 59; index++) nodes.push(h.node('CANDIDATE-' + index, index % 2 ? '定义' : '命题', '【' + (index % 2 ? '定义' : '命题') + '】empty candidate ' + index, { alias: 'NEWROOT' }));
     const p = h.plan(nodes, 'fifty-nine'), r = await h.api.apply(h.owner, p); assert.equal(r.status, 'complete', JSON.stringify(r)); assert.equal(r.completed.length, 59); assert.equal(r.index.completed.length, 59); assert.equal(new Set(Object.values(r.aliases)).size, 59); checks++;
     const created = h.nativeCalls.filter(call => call[0] === 'create').length;
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCreate.js'), 'utf8'), h.c);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanCreate.js', root), 'utf8'), h.c);
     assert.equal((await h.c.KnowledgeBasePlanCreate.apply(h.owner, p)).replayed, true); assert.equal(h.nativeCalls.filter(call => call[0] === 'create').length, created); checks++;
   }
   {

@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -6,8 +7,8 @@ const fs = require('./support/integration-fs');
 const read = name => fs.readFileSync(path.join(__dirname, name), 'utf8');
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
 const mnutils = read('../../mnutils/mnutils/mnutils.js');
-const main = read('../main.js');
-const web = read('../knowledgebaseWebController.js');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const web = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 
 function between(source, first, next) {
   const start = source.indexOf(first);

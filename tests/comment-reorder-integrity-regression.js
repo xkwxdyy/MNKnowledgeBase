@@ -1,11 +1,11 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
 const test = require('node:test')
-const move = require('../KnowledgeBaseCommentMove')
-const controller = fs.readFileSync(path.join(__dirname, '../knowledgebaseWebController.js'), 'utf8')
+const move = require(resolveRuntimePath('KnowledgeBaseCommentMove.js'))
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8')
 const start = controller.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =')
 const end = controller.indexOf('\n/**', controller.indexOf('knowledgebaseWebController.prototype.moveComments =', start))
 

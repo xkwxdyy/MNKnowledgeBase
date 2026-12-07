@@ -3,11 +3,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
-const { validateRelativePath, loadPayload, loadReferences, runtimeContent } = require('../build/build.js');
-for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.js', '.tmp/key.json', 'scripts\\private.js']) {
+const { validateRelativePath, loadPayloadEntries, resolvePayloadSource, loadPayload, loadReferences, runtimeContent } = require('../build/build.js');
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
+for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.js', '.tmp/key.json', 'scripts\\private.js', 'C:/private.js', 'scripts/*.js', '-@', 'file\n.js']) {
   assert.throws(() => validateRelativePath(invalid));
 }
 const files = loadPayload();
+const entries = loadPayloadEntries();
+assert.equal(entries.length, 110);
+assert.deepEqual(files, entries.map(({ target }) => target).sort());
+const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
+for (const [target, source] of Object.entries({
+  'mnaddon.json': 'src/mnaddon.json',
+  'KnowledgeBaseHandwritingOCR.js': 'src/modules/KnowledgeBaseHandwritingOCR.js',
+  'book-reading-library.html': 'src/web/book-reading-library.html',
+  'scripts/book-reading-library.js': 'src/web/scripts/book-reading-library.js',
+  'styles/workbench-tokens.css': 'src/web/styles/workbench-tokens.css',
+  'logo.png': 'src/assets/logo.png',
+  'resources/search/mnkb-synonym-library.json': 'src/resources/search/mnkb-synonym-library.json',
+})) assert.equal(sourceByTarget.get(target), source);
 assert(files.includes('KnowledgeBaseHandwritingOCR.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/marked.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js'));
@@ -27,11 +41,12 @@ try {
   assert.equal(personalCommand, 'node build/build.js --personal --references reference-note-ids.local.json');
 
   const copy = path.join(temporary, 'standalone');
-  const source = path.join(__dirname, '..');
-  for (const file of [...files, 'build/build.js', 'build/payload.json']) {
-    const target = path.join(copy, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(source, file), target);
+  const repository = path.join(__dirname, '..');
+  const originals = new Map(entries.map(({ source }) => [source, fs.readFileSync(resolvePayloadSource(source))]));
+  for (const [file, contents] of [...originals, ...['build/build.js', 'build/payload.json'].map(file => [file, fs.readFileSync(path.join(repository, file))])]) {
+    const destination = path.join(copy, file);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, contents);
   }
   const build = (...args) => spawnSync(process.execPath, ['build/build.js', ...args], { cwd: copy, encoding: 'utf8' });
   const localProfile = 'reference-note-ids.local.json';
@@ -46,17 +61,44 @@ try {
     assert.equal(fs.existsSync(dist), false);
   }
 
+  const payloadManifest = path.join(copy, 'build/payload.json');
+  const unpackedRoot = path.join(temporary, 'unpacked');
+  const first = entries[0];
+  const withFirst = change => [{ ...first, ...change }, ...entries.slice(1)];
+  fs.symlinkSync('main.js', path.join(copy, 'src/link.js'));
+  fs.symlinkSync('modules', path.join(copy, 'src/module-link'));
+  for (const [mapping, error] of [
+    [withFirst({ source: 'build/build.js' }), /must be under src/],
+    [withFirst({ source: 'src/modules' }), /regular local file/],
+    [withFirst({ source: 'src/not-present.js' }), /regular local file/],
+    [withFirst({ source: 'src/link.js' }), /regular local file/],
+    [withFirst({ source: first.source.replace('/modules/', '/module-link/') }), /regular local file/],
+    [withFirst({ source: entries[1].source }), /must be unique/],
+    [withFirst({ target: entries[1].target }), /must be unique/],
+    [withFirst({ target: 'scripts/../escape.js' }), /Invalid runtime payload path/],
+    [entries.filter(entry => entry.target !== 'main.js'), /Missing runtime entry: main\.js/],
+  ]) {
+    fs.writeFileSync(payloadManifest, JSON.stringify(mapping));
+    const result = build('--public');
+    assert.equal(result.status, 1, result.stdout || result.stderr);
+    assert.match(result.stderr, error);
+    assert.equal(fs.existsSync(dist), false);
+  }
+  fs.copyFileSync(path.join(repository, 'build/payload.json'), payloadManifest);
+
   const publicBuild = build('--public');
   assert.equal(publicBuild.status, 0, publicBuild.stderr);
   const { artifact, personalReferences } = JSON.parse(publicBuild.stdout);
   assert.equal(personalReferences, false);
-  const unpacked = spawnSync('unzip', ['-p', path.join(copy, artifact), 'utils.js'], {
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  const unpacked = spawnSync('unzip', ['-q', path.join(copy, artifact), '-d', unpackedRoot], { encoding: 'utf8' });
   assert.ifError(unpacked.error);
   assert.equal(unpacked.status, 0, unpacked.stderr);
-  assert.match(unpacked.stdout, /const kbBundledReferenceNoteIds = \{\};/);
+  for (const { target, source } of entries) {
+    assert(fs.readFileSync(resolveRuntimePath(target, unpackedRoot)).equals(originals.get(source)), target);
+    assert.equal(resolveRuntimePath(target, copy), path.join(copy, source));
+  }
+  assert.equal(fs.existsSync(path.join(unpackedRoot, 'src')), false);
+  assert.match(fs.readFileSync(path.join(unpackedRoot, 'utils.js'), 'utf8'), /const kbBundledReferenceNoteIds = \{\};/);
 
   fs.copyFileSync(profile, path.join(copy, localProfile));
   for (const args of [[], ['--personal', '--references', localProfile]]) {
@@ -67,13 +109,37 @@ try {
   assert.deepEqual(fs.readdirSync(dist).filter(file => file.endsWith('.mnaddon')), [path.basename(artifact)]);
   const publicVerify = build('--public', '--verify', artifact);
   assert.equal(publicVerify.status, 0, publicVerify.stderr);
+  assert.equal(JSON.parse(publicVerify.stdout).sourceParity, true);
 
-  const original = fs.readFileSync(path.join(__dirname, '../utils.js'));
-  assert(runtimeContent('utils.js', null).equals(original));
-  const configured = runtimeContent('utils.js', references).toString();
-  assert(configured.includes('const kbBundledReferenceNoteIds = ' + JSON.stringify(references) + ';'));
-  assert.equal(fs.readFileSync(path.join(__dirname, '../utils.js')).equals(original), true, 'personal packaging must not edit public source');
-  assert(runtimeContent('main.js', references).equals(fs.readFileSync(path.join(__dirname, '../main.js'))));
+  const corpusJSON = 'resources/search/math-term-corpus.runtime.json';
+  const corpusJS = 'resources/search/math-term-corpus.runtime.js';
+  const sense = JSON.parse(originals.get(sourceByTarget.get(corpusJSON))).concepts[0].senses[0].id;
+  const personal = {
+    ...references,
+    roots: { defaultKnowledgeBase: 'fixture-root' },
+    mathTermSourceNoteIds: { [sense]: ['fixture-source'] },
+  };
+  fs.writeFileSync(path.join(copy, localProfile), JSON.stringify(personal));
+  const personalBuild = build('--personal', '--references', localProfile);
+  assert.equal(personalBuild.status, 0, personalBuild.stderr);
+  const personalResult = JSON.parse(personalBuild.stdout);
+  assert.equal(personalResult.personalReferences, true);
+  assert.equal(personalResult.files, 110);
+  const personalVerify = build('--personal', '--references', localProfile, '--verify', personalResult.artifact);
+  assert.equal(personalVerify.status, 0, personalVerify.stderr);
+  assert.equal(JSON.parse(personalVerify.stdout).configuredPayloadParity, true);
+  const mismatchedVerify = build('--public', '--verify', personalResult.artifact);
+  assert.equal(mismatchedVerify.status, 1);
+  assert.match(mismatchedVerify.stderr, /Archive differs from source/);
+
+  for (const { source, target } of entries) {
+    const original = originals.get(source);
+    assert(runtimeContent(target).equals(original), target);
+    const expected = runtimeContent(target, personal);
+    assert(runtimeContent(source, personal).equals(expected), source);
+    assert.equal(expected.equals(original), !['utils.js', corpusJSON, corpusJS].includes(target), target);
+    assert(fs.readFileSync(path.join(copy, source)).equals(original), `Packaging changed ${source}`);
+  }
   for (const invalid of [null, [], {}, { password: 'secret' }, { templates: [] }, { templates: { '定义': '' } }]) {
     fs.writeFileSync(profile, JSON.stringify(invalid));
     assert.throws(() => loadReferences(profile));

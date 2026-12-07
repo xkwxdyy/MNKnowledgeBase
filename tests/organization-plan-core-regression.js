@@ -1,9 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const vm = require('node:vm');
-const Core = require(path.join(process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..'), 'KnowledgeBasePlanCore'));
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js', process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')));
 const copy = value => JSON.parse(JSON.stringify(value));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 let checks = 0;

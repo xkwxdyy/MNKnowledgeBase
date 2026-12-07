@@ -1,8 +1,9 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
-const bridge = require('../KnowledgeBaseBridgeCardCommands');
-const extract = require('../KnowledgeBaseBridgeExtractComments');
-global.KnowledgeBaseSummaryCard = require('../KnowledgeBaseSummaryCard');
+const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
+const extract = require(resolveRuntimePath('KnowledgeBaseBridgeExtractComments.js'));
+global.KnowledgeBaseSummaryCard = require(resolveRuntimePath('KnowledgeBaseSummaryCard.js'));
 const key = bridge.ADDON_OPTIONS_KEY;
 const dict = obj => ({objectForKey:k=>obj[k],allKeys:()=>Object.keys(obj)});
 const same = obj => JSON.stringify(obj);

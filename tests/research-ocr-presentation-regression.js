@@ -1,10 +1,10 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
-const path = require('node:path')
-const Definition = require('../KnowledgeBaseDefinitionConcept')
-const source = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8')
+const Definition = require(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js'))
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const block = source.slice(source.indexOf('  static async presentOCRResult('), source.indexOf('  static refreshNoteLocally('))
 function fixture() {
   const calls = [], logs = [], window = {}, util = { currentNotebookId: 'study', currentWindow: window,
@@ -80,7 +80,7 @@ function fixture() {
     timers.find(x => x.ms === 0).resolve(); for (let i = 0; i < 80; i++) await Promise.resolve()
     assert.deepEqual(presented, { id: 'converted', focus: researchScene }); assert.equal(saved.at(-1).status, 'applied')
   }
-  const core = fs.readFileSync(path.join(__dirname, '../KnowledgeBaseResearchCore.js'), 'utf8')
+  const core = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8')
   assert(core.includes('deferPresentation: true'), 'research OCR must not focus the source before conversion')
   assert(core.includes('await deps.refresh(processed, { focus: !definitionJob'), 'refresh/focus must use the final card; pending definitions focus only after completion')
   console.log('Research OCR presentation: host refresh/focus order, converted target, definition completion outside undo, context/window guards and metadata logs passed')

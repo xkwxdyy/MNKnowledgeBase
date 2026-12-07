@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const mergeSource = fs.readFileSync(path.join(root, 'KnowledgeBaseMergeTransaction.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
+const mergeSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeTransaction.js', root), 'utf8');
 const cp = value => JSON.parse(JSON.stringify(value));
 const nativeGeometryValues = new WeakMap();
 const nativeGeometry = value => { const result = {}; nativeGeometryValues.set(result, value); return result; };
@@ -805,7 +806,7 @@ test('editing after undo is not a redo and receipts resume only in their origina
   const h = harness(); const { a, b, required } = base(h); const originalB = cp(b.comments);
   const env = h.context.MNUtil; env.dbFolder = '/fixture/one';
   const result = h.merge(b, a);
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseMergeHistory.js'), 'utf8'), h.context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeHistory.js', root), 'utf8'), h.context);
   const history = h.context.KnowledgeBaseMergeHistory;
   a.groupNoteId = undefined; required.addChild(a); b.comments = cp(originalB);
   const before = h.calls.indexes.length;
@@ -823,7 +824,7 @@ test('a consumed source needs matching target evidence to distinguish redo from 
   const receipt = result._undoReceipt, mergedB = cp(b.comments); assert.equal(receipt.getMergeState(), 'merged');
   h.registry.set('A', a); a.groupNoteId = undefined; required.addChild(a); b.comments = cp(originalB);
   assert.equal(receipt.isSourceActive(), true); h.registry.delete('A');
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseMergeHistory.js'), 'utf8'), h.context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeHistory.js', root), 'utf8'), h.context);
   h.registry.set('A', a); h.context.KnowledgeBaseMergeHistory.reconcile(); h.registry.delete('A');
   h.context.KnowledgeBaseMergeHistory.reconcile(); assert.equal(h.pins[0].noteId, 'A');
   b.comments = mergedB; h.context.KnowledgeBaseMergeHistory.reconcile(); assert.equal(h.pins[0].noteId, 'B');

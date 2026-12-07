@@ -1,10 +1,11 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), crypto = require('node:crypto');
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const Core = require(path.join(root, 'KnowledgeBasePlanCore')), copy = v => JSON.parse(JSON.stringify(v));
-const runtimeSource = fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8');
-const source = fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8');
-const entrySource = fs.readFileSync(path.join(root, 'KnowledgeBasePlanEntry.js'), 'utf8');
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js', root)), copy = v => JSON.parse(JSON.stringify(v));
+const runtimeSource = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js', root), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('KnowledgeBaseChapterPrep.js', root), 'utf8');
+const entrySource = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanEntry.js', root), 'utf8');
 
 function createHarness(options = {}) {
   const window = {}, owner = { window }, files = new Map(), calls = [], nodes = new Map();
@@ -1805,7 +1806,7 @@ function createHarness(options = {}) {
     const h = createHarness();
     await h.api.apply(h.owner, h.plan, h.api.preview(h.owner, h.plan), { deliveryMode: 'archive-only' });
     const book = h.api.loadBookReadingLibrary().books[0], section = book.sections[0];
-    const view = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+    const view = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root), 'utf8');
     const begin = view.indexOf('knowledgebaseWebController.prototype.updateBookReadingPanel =');
     const end = view.indexOf('knowledgebaseWebController.prototype.executeAction =', begin);
     h.ctx.knowledgebaseWebController = function () {};

@@ -1,6 +1,7 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm')
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(path.join(root,'KnowledgeBaseResearchCore'))
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(resolveRuntimePath('KnowledgeBaseResearchCore.js', root))
 const source=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8')
 const ctx=vm.createContext({api,Map,Promise,JSON});vm.runInContext(source.slice(source.indexOf('function harness('),source.indexOf('\nasync function tests()')),ctx)
 ;(async()=>{
@@ -18,7 +19,7 @@ const ctx=vm.createContext({api,Map,Promise,JSON});vm.runInContext(source.slice(
  const restored=await choose(0);assert.equal(restored.receiver.active,true);assert.equal(restored.receiver.ocrMode,0)
  for(const mode of [1,2]){await choose(mode);const start=h.calls.length;await h.service.processExcerpt(h.main,h.add('ocr-'+mode));assert(h.calls.slice(start).some(c=>c[0]==='ocr'))}
  const pending=await send('setReceiver',{noteId:target.noteId});await assert.rejects(send('setReceiver',{noteId:target.noteId,receiverChoiceId:pending.receiverChoiceId,ocrMode:3}),/invalid-ocr-mode/)
- const decoder=vm.createContext({console:{log(){}}});vm.runInContext(fs.readFileSync(path.join(root,'KnowledgeBaseResearchCore.js'),'utf8').replace('return { create: create,', 'return { decodeRequest: decodeRequest, create: create,'),decoder)
+ const decoder=vm.createContext({console:{log(){}}});vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', root),'utf8').replace('return { create: create,', 'return { decodeRequest: decodeRequest, create: create,'),decoder)
  const decoded=decoder.KnowledgeBaseResearchCore.decodeRequest({version:1,requestId:'native',command:'setReceiver',notebookId:'study',payload:{ocrMode:{integerValue(){return 0}}}});assert.equal(decoded.payload.ocrMode,0)
  console.log('No-OCR receiver: mode zero persists/decodes, only move/convert/refresh, original title/comments/tags retained, resume and OCR mode switches passed')
 })().catch(e=>{console.error(e);process.exitCode=1})

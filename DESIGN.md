@@ -15,7 +15,7 @@
 
 ## 语义角色
 
-共享变量在 `styles/workbench-tokens.css`，页面样式使用语义变量或兼容别名。
+共享变量在 `src/web/styles/workbench-tokens.css`，页面样式使用语义变量或兼容别名。
 
 - `--color-canvas`、`--color-paper`、`--color-paper-2`：页面、内容与次级表面。（实施推断）
 - `--color-accent`、`--color-accent-strong`：主操作、当前位置与选中状态；`--color-blue` 用于链接与辅助信息。（用户确认）
@@ -29,10 +29,10 @@
 
 ## 页面与组件
 
-- `template-workbench.html`：表单、预览、分段选择与可见执行区的代表页面。（实施推断）
-- `search.html`：搜索来源在独立区域内滚动，手动筛选折叠状态保持。（用户确认）
-- `question-research-workbench.html`：窄屏标题与操作区分行，长标题不能被挤成逐字竖排。（实施推断）
-- `proof-structure-workbench.html`：保留公式、媒体、目录、路线图及各自滚动区域。（用户确认）
+- `src/web/template-workbench.html`：表单、预览、分段选择与可见执行区的代表页面。（实施推断）
+- `src/web/search.html`：搜索来源在独立区域内滚动，手动筛选折叠状态保持。（用户确认）
+- `src/web/question-research-workbench.html`：窄屏标题与操作区分行，长标题不能被挤成逐字竖排。（实施推断）
+- `src/web/proof-structure-workbench.html`：保留公式、媒体、目录、路线图及各自滚动区域。（用户确认）
 - `.ui-icon`：通用 SVG 图标尺寸与线条；图标按钮保留悬停提示与无障碍名称。（用户确认）
 - `resources/scene-workflow-design/html-demo/build.py`：从正式共享变量嵌入演示页面，显式明暗主题独立于系统设置。（实施推断）
 

@@ -1,12 +1,13 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const fs = require('./support/integration-fs');
 const { harness, comment } = require('./proof-merge-check-fold-regression');
 const read = file => fs.readFileSync(path.resolve(__dirname, file), 'utf8');
-const templateSource = read('../utils.js').split('\nclass KnowledgeBaseIndexer')[0];
+const templateSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8').split('\nclass KnowledgeBaseIndexer')[0];
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
 const wrapperSource = read('../../mnutils/mnutils/xdyyutils.js');
 const wrapper = name => {
@@ -37,8 +38,8 @@ async function fixture(rows = ['A', 'B', 'C'].map(row)) {
     } },
   };
   const ctx = vm.createContext(host);
-  vm.runInContext(read('../KnowledgeBaseCommentMove.js'), ctx);
-  vm.runInContext(read('../KnowledgeBasePlanCore.js'), ctx);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseCommentMove.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanCore.js'), 'utf8'), ctx);
   vm.runInContext(templateSource + '\n' + wrapper('moveCommentsByIndexArr') + '\n' + wrapper('removeCommentsByIndexArr'), ctx);
   vm.runInContext(toolbar, ctx);
   await host.global.customActions.manageCommentsByPopup({ focusNote: note });

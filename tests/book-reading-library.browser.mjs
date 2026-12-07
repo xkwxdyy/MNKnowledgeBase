@@ -1,7 +1,7 @@
 // MNKB_PLAYWRIGHT_MODULE and MNKB_BROWSER_EXECUTABLE select the local Playwright and Chromium builds.
+import { resolveRuntimePath } from './support/runtime-paths.js';
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import path from 'node:path'
 const { chromium } = await import(process.env.MNKB_PLAYWRIGHT_MODULE || 'playwright-core')
 const browser = await chromium.launch({ executablePath: process.env.MNKB_BROWSER_EXECUTABLE || undefined,
   headless: true, chromiumSandbox: true, args: ['--use-mock-keychain', '--password-store=basic'] })
@@ -25,7 +25,7 @@ try {
     cdp.on('Page.frameRequestedNavigation', event => {
       if (event.url.startsWith('mnknowledgebase-comment:')) commands.push(new URL(event.url))
     })
-    const file = pathToFileURL(path.resolve('book-reading-library.html'))
+    const file = pathToFileURL(resolveRuntimePath('book-reading-library.html'))
     file.searchParams.set('session', 'current')
     await page.goto(file.href, { waitUntil: 'commit' })
     const el = id => page.locator('#' + id)

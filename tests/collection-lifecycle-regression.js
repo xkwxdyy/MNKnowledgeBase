@@ -1,7 +1,7 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
 const { harness, start } = require('./research-core-regression')
-const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
 async function run() {
   {
     const h = harness(), inbox = h.add('inbox'), old = h.add('existing-inbox-child', '命题', inbox)
@@ -48,7 +48,7 @@ async function run() {
     h.service.connect(h.main); assert.equal(h.service.state(h.main).activeProject, null)
   }
   {
-    const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8'), calls = []
+    const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8'), calls = []
     const h = harness(), instance = h.main
     h.deps.collectionMode = () => 'research'
     await start(h)
@@ -97,7 +97,7 @@ async function run() {
     assert.doesNotMatch(source.slice(a,b), /commitReadingFollowTarget|scheduleUntitledReadingFollowTarget/, 'Ordinary selection cannot activate or replace receiver')
   }
   {
-    const calls = [], coreSource = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8')
+    const calls = [], coreSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8')
     let scene = 'broad'
     const context = vm.createContext({ console: {log() {}}, module: {exports:{}}, capture: deps => deps,
       KnowledgeBaseTemplate: { getReadingScene: () => scene }, KnowledgeBaseConfig: { config: { excerptOCRMode: 2, readingFollowMode: true } },
@@ -114,7 +114,7 @@ async function run() {
     instance.readingCollectionStopped = false; assert.equal(deps.collectionMode(instance), 'broad')
   }
   {
-    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+    const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
     const a = main.indexOf('  MNKnowledgeBaseClass.prototype.toggleReadingFollowMode = '), b = main.indexOf('  MNKnowledgeBaseClass.prototype.demoModeToggledInternal', a)
     let state = {sceneActive:true,collectionMode:'broad',notebookId:'study',receiver:{noteId:'old',title:'紧算子',type:'命题',active:false,available:true}}
     const commands = [], owner = {window:{},getSelectedNotes:()=>[{noteId:'selected'}]}, choices = [2,1]

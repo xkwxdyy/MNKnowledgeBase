@@ -1,11 +1,12 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const test = require('node:test')
 
-const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
 const start = source.indexOf('  const SUBTREE_EXPORT_SCHEMA')
 const end = source.indexOf('\n  /**', source.indexOf('prototype.exportSubtreeContext =', start))
 assert.ok(start !== -1 && end > start)

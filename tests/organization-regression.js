@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const Core = require(path.join(root, 'KnowledgeBaseOrganization'));
+const Core = require(resolveRuntimePath('KnowledgeBaseOrganization.js'));
 function node(id, children = [], type = '归类') { return { id, title: id, path: id, type, children, fields: [], revision: id }; }
 const model = { revision: 'v1', sourceId: 'B', targetId: 'A',
   sourceNodes: [node('B', ['B1', 'BX']), node('B1', ['B2']), node('B2', ['K']), node('K', [], '命题'), node('BX')],
@@ -50,7 +50,7 @@ function runtime() {
     },
     KnowledgeBaseNetwork: { isMNAIModelAvailable: () => true, async callMNAIWithNotification(prompt) { events.push(['ai', prompt]); return '{"ranked":[]}'; } },
   });
-  const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
   vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate;', context);
   const T = context.KnowledgeBaseTemplate;
   class Note {
@@ -96,8 +96,8 @@ function runtime() {
       target.comments.splice(end, 0, ...content);
     },
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseMergeTransaction.js'), 'utf8'), context);
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseOrganizationRuntime.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeTransaction.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseOrganizationRuntime.js'), 'utf8'), context);
   const R = context.KnowledgeBaseOrganizationRuntime;
   const controller = { currentHTMLType: 'search', async runJavaScript(code) { return vm.runInNewContext(code, { window: { MNKBOrganizationUI: {
     takePayload(id) { return JSON.stringify(payloads.get(id)); }, complete(result) { replies.set(result.requestId, result); }

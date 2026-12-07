@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
 
-const addonRoot = path.resolve(__dirname, '..')
-const source = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 
 function loadTemplate() {
   const registry = new Map()

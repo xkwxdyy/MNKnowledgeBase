@@ -1,11 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
 
-const root = path.resolve(__dirname, '..')
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 
 const indexerStart = utilsSource.indexOf('class IntermediateKnowledgeIndexer')
 const indexerEnd = utilsSource.indexOf('\nclass KnowledgeBaseNetwork', indexerStart)

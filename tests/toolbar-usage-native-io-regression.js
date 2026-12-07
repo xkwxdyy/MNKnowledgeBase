@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('./support/integration-fs.js');
 const path = require('node:path');
@@ -5,7 +6,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const toolbarSource = fs.readFileSync(path.join(root, '../mntoolbar/mntoolbar/xdyy_usage_statistics.js'), 'utf8');
-const exportSource = fs.readFileSync(path.join(root, 'toolbarUsageExport.js'), 'utf8');
+const exportSource = fs.readFileSync(resolveRuntimePath('toolbarUsageExport.js', root), 'utf8');
 const files = new Map();
 const directories = new Set(['/db', '/db/data', '/temp']);
 let failedWrite = '', shared, saves = 0;
@@ -124,7 +125,7 @@ process.on('beforeExit', () => {
   assert.equal(saves, before);
   assert.equal(files.get(day), savedDay);
   context.KnowledgeBaseUtils.writeTextFile = originalWrite;
-  const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  const mainSource = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
   const start = mainSource.indexOf('    exportToolbarUsage: async function() {');
   const end = mainSource.indexOf('    exportActualSearchIndex: function()', start);
   assert(start >= 0 && end > start);

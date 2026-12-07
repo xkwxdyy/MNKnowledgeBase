@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
@@ -5,8 +6,8 @@ const vm = require('vm');
 
 const addonRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(addonRoot, '..');
-const utilsSource = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
-const mainSource = fs.readFileSync(path.join(addonRoot, 'main.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', addonRoot), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js', addonRoot), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(repoRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

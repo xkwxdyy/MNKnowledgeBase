@@ -1,5 +1,6 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
-const source = fs.readFileSync(process.env.MNKB_UTILS_SOURCE || path.join(__dirname, '../utils.js'), 'utf8');
+const source = fs.readFileSync(process.env.MNKB_UTILS_SOURCE || resolveRuntimePath('utils.js'), 'utf8');
 const start = source.indexOf('  static runUndoGroupingWithoutGlobalDBRefresh(');
 const end = source.indexOf('  static async runUndoGroupingWithoutGlobalDBRefreshAsync(', start);
 function setup({ app = true, failing = '' } = {}) {

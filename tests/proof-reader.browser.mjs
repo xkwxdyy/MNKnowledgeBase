@@ -1,3 +1,4 @@
+import { fulfillRuntimeRequest } from './support/runtime-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -25,12 +26,7 @@ const payload = { noteId: 'DEMO-NOTE', noteTitle: '前 n 个正整数的和', re
 const browser = await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'], channel: 'chrome', headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await context.route('http://proof-reader.test/**', async route => {
-    const relative = decodeURIComponent(new URL(route.request().url()).pathname.slice(1));
-    const target = path.resolve(root, relative);
-    if (!target.startsWith(root + path.sep)) return route.abort();
-    try { await route.fulfill({ path: target }); } catch { await route.fulfill({ status: 404, body: 'Not found' }); }
-  });
+  await context.route('http://proof-reader.test/**', fulfillRuntimeRequest);
   const page = await context.newPage();
   const assertReading = async id => {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

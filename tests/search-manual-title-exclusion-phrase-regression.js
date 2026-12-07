@@ -1,14 +1,14 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const rootDir = path.join(__dirname, '..');
-const searchScriptsDir = path.join(rootDir, 'scripts', 'search');
+const searchScriptsDir = path.dirname(resolveRuntimePath('scripts/search/app.js'));
 const querySource = fs.readFileSync(path.join(searchScriptsDir, 'app-filters-query.js'), 'utf8');
 const scoreSource = fs.readFileSync(path.join(searchScriptsDir, 'app-filters-score.js'), 'utf8');
-const htmlSource = fs.readFileSync(path.join(rootDir, 'search.html'), 'utf8');
-const cssSource = fs.readFileSync(path.join(rootDir, 'styles', 'search.css'), 'utf8');
+const htmlSource = fs.readFileSync(resolveRuntimePath('search.html'), 'utf8');
+const cssSource = fs.readFileSync(resolveRuntimePath('styles/search.css'), 'utf8');
 const coreSource = fs.readFileSync(path.join(searchScriptsDir, 'app-core.js'), 'utf8');
 const eventsSource = fs.readFileSync(path.join(searchScriptsDir, 'app-runtime-events.js'), 'utf8');
 const uiSource = fs.readFileSync(path.join(searchScriptsDir, 'app-ui.js'), 'utf8');

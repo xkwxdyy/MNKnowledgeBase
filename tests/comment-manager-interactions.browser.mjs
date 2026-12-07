@@ -1,4 +1,6 @@
 // Real production UI + simulated native transport, never opens user notebooks.
+import { resolveRuntimePath } from './support/runtime-paths.js';
+import { fulfillRuntimeRequest } from './support/runtime-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -10,14 +12,16 @@ const root=fileURLToPath(new URL('../',import.meta.url)),out=process.env.MNKB_BR
 await fs.mkdir(out,{recursive:true});
 // Native property-form media is converted by the production preview module.
 const previewContext=vm.createContext({MNUtil:{getMediaByHash:()=>({base64Encoding:handwritingFixtures.drawing().toString('base64')})}});
-for(const file of ['KnowledgeBaseHandwritingDecoder.js','KnowledgeBaseHandwritingPreview.js']) vm.runInContext(await fs.readFile(path.join(root,file),'utf8'),previewContext);
+for(const file of ['KnowledgeBaseHandwritingDecoder.js','KnowledgeBaseHandwritingPreview.js']) vm.runInContext(await fs.readFile(resolveRuntimePath(file, root),'utf8'),previewContext);
 const inkPreview=previewContext.KnowledgeBaseHandwritingPreview.renderMediaDataURI('synthetic-drawing').dataURI;
 
+const commentManagerURL = 'http://comment-manager.test/comment-manager.html';
 const browser=await chromium.launch({ args: ['--use-mock-keychain', '--password-store=basic'],executablePath:process.env.MNKB_BROWSER_EXECUTABLE || undefined,headless:true});
 const results=[],errors=[];
 try {
  const page=await browser.newPage({viewport:{width:1000,height:650}});page.on('pageerror',e=>errors.push(e.stack));
- await page.goto(new URL('../comment-manager.html',import.meta.url).href);
+ await page.route('http://comment-manager.test/**', fulfillRuntimeRequest);
+ await page.goto(commentManagerURL);
  await page.evaluate(()=>{
   window.fixtureComments=Array.from({length:35},(_,index)=>({index,originalType:'TextNote',type:'textComment',text:index===1||index===2?'重复评论':`评论 ${index}：可选择的正文内容`}));
   window.fixtureComments[5]={index:5,originalType:'HtmlNote',type:'HtmlComment',text:'<b>证明：</b>'};
@@ -209,7 +213,8 @@ try {
  await page.evaluate(()=>{window.fixtureComments=window.fixtureComments.slice(0,12);window.fixtureVersion++;window.deliverFixture();document.getElementById('toast').classList.remove('show');});
  await page.waitForFunction(()=>!state.isCommentsRendering);
  const touch=await browser.newPage({viewport:{width:320,height:400},hasTouch:true,isMobile:true});touch.on('pageerror',e=>errors.push(e.stack));
- await touch.goto(new URL('../comment-manager.html',import.meta.url).href);
+ await touch.route('http://comment-manager.test/**', fulfillRuntimeRequest);
+ await touch.goto(commentManagerURL);
  await touch.evaluate(()=>{postToNative=()=>{};Bridge.loadCommentData({noteId:'touch',noteTitle:'评论整理',revision:'t1',comments:[{index:0,type:'textComment',originalType:'TextNote',text:'触摸评论'},{index:1,type:'textComment',originalType:'TextNote',text:'第二条'}]});});
  const areas=await touch.locator('.comment-card[data-index="0"] .icon-btn, .comment-card[data-index="0"] .quick-move-btn, .comment-card[data-index="0"] .comment-select-hit').evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return {width:r.width,height:r.height,right:r.right};}));
  assert(areas.every(r=>r.width>=44&&r.height>=44&&r.right<=320),JSON.stringify(areas));
@@ -217,7 +222,8 @@ try {
  await touch.emulateMedia({colorScheme:'dark'});await touch.screenshot({path:path.join(out,'320-touch-dark.png')});await touch.close();
  // Existing media, nested HtmlMD groups and per-link editing remain usable.
  const media=await browser.newPage({viewport:{width:390,height:400}});media.on('pageerror',e=>errors.push(e.stack));
- await media.goto(new URL('../comment-manager.html',import.meta.url).href);
+ await media.route('http://comment-manager.test/**', fulfillRuntimeRequest);
+ await media.goto(commentManagerURL);
  await media.evaluate(drawingPreview=>{
   postToNative=()=>{};
   Bridge.loadCommentData({noteId:'media',noteTitle:'媒体与链接',revision:'m1',comments:[

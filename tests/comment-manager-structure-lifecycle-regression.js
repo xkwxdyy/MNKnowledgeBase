@@ -1,14 +1,13 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 
-const root = path.resolve(__dirname, '..');
 const moveSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'actions-move.js'),
+  resolveRuntimePath('scripts/comment-manager/actions-move.js'),
   'utf8',
 );
 const eventSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'actions-move.js'),
+  resolveRuntimePath('scripts/comment-manager/actions-move.js'),
   'utf8',
 );
 

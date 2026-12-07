@@ -1,6 +1,6 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
 // Minimal DOM for the production render and delegated keyboard paths.
@@ -66,7 +66,7 @@ const context = vm.createContext({
   bumpSearchExecutionRevision() {}, scheduleSearch() { searches += 1; },
 });
 vm.runInContext('let presetBarStructureKey, negativeBarStructureKey, typeBarStructureKey, classificationBarStructureKey;\n'
-  + fs.readFileSync(path.join(__dirname, '../scripts/search/app-filters-presets.js'), 'utf8'), context);
+  + fs.readFileSync(resolveRuntimePath('scripts/search/app-filters-presets.js'), 'utf8'), context);
 
 function selected(pill, value) {
   assert.strictEqual(pill.attributes.role, 'button');

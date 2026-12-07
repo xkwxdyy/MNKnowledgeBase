@@ -1,10 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const rootDir = path.join(__dirname, '..');
-const source = fs.readFileSync(path.join(rootDir, 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const end = source.indexOf('\nclass KnowledgeBaseIndexer');
 assert.notStrictEqual(end, -1, 'Cannot locate KnowledgeBaseTemplate in utils.js');
 
@@ -145,7 +144,7 @@ for (const sample of [
 }
 
 const webControllerSource = fs.readFileSync(
-  path.join(rootDir, 'knowledgebaseWebController.js'),
+  resolveRuntimePath('knowledgebaseWebController.js'),
   'utf8',
 );
 assert(
@@ -154,7 +153,7 @@ assert(
 );
 
 const commentManagerSource = fs.readFileSync(
-  path.join(rootDir, 'scripts', 'comment-manager', 'actions-merge.js'),
+  resolveRuntimePath('scripts/comment-manager/actions-merge.js'),
   'utf8',
 );
 assert(

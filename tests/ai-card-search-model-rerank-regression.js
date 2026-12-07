@@ -1,17 +1,18 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..');
-const core = require(path.join(root, 'scripts', 'search', 'math-term-search-core.js'));
+const core = require(resolveRuntimePath('scripts/search/math-term-search-core.js', root));
 const benchmark = require(path.join(root, 'tests', 'support', 'benchmarks', 'benchmark_ai_search_models.js'));
 const tournament = require(path.join(root, 'tests', 'support', 'benchmarks', 'benchmark_ai_search_tournament.js'));
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const bridgeSource = fs.readFileSync(path.join(root, 'scripts', 'search', 'bridge.js'), 'utf8');
-const aiUISource = fs.readFileSync(path.join(root, 'scripts', 'search', 'app-ai-search.js'), 'utf8');
-const htmlSource = fs.readFileSync(path.join(root, 'search.html'), 'utf8');
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root), 'utf8');
+const bridgeSource = fs.readFileSync(resolveRuntimePath('scripts/search/bridge.js', root), 'utf8');
+const aiUISource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ai-search.js', root), 'utf8');
+const htmlSource = fs.readFileSync(resolveRuntimePath('search.html', root), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
 const mnaiUtilsSource = fs.readFileSync(path.join(root, '..', 'mnai', 'mnchatglm', 'utils.js'), 'utf8');
 const mnaiNotificationSource = fs.readFileSync(
   path.join(root, '..', 'mnai', 'mnchatglm', 'notificationController.js'),

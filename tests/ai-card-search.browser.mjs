@@ -1,5 +1,6 @@
 // WebView integration only: uses the production corpus/core and a simulated Native transport.
 // MNKB_PLAYWRIGHT_MODULE and MNKB_BROWSER_EXECUTABLE select local browser dependencies.
+import { resolveRuntimePath } from './support/runtime-paths.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -17,7 +18,7 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   try {
-    const contents = await fs.readFile(path.join(root, pathname));
+    const contents = await fs.readFile(resolveRuntimePath(pathname.slice(1)));
     const mime = pathname.endsWith('.css') ? 'text/css' : pathname.endsWith('.js') ? 'text/javascript' : 'text/html';
     response.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Cache-Control': 'no-store' });
     response.end(contents);

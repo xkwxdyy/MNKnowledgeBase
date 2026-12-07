@@ -1,14 +1,15 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..');
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const bundledPath = path.join(root, 'resources', 'search', 'mnkb-synonym-library.json');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
+const bundledPath = resolveRuntimePath('resources/search/mnkb-synonym-library.json', root);
 const bundledPayload = JSON.parse(fs.readFileSync(bundledPath, 'utf8'));
 const buildSource = fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8');
-const mathCore = require(path.join(root, 'scripts', 'search', 'math-term-search-core.js'));
+const mathCore = require(resolveRuntimePath('scripts/search/math-term-search-core.js', root));
 assert.strictEqual(bundledPayload.groups.length, 124, 'legacy synonym groups must be migrated into the local library');
 
 const classStart = utilsSource.indexOf('class SynonymManager');
@@ -20,7 +21,7 @@ const logs = [];
 let libraryReads = 0;
 const context = {
   console,
-  KnowledgeBaseSynonymPhrase: require('../KnowledgeBaseSynonymPhrase'),
+  KnowledgeBaseSynonymPhrase: require(resolveRuntimePath('KnowledgeBaseSynonymPhrase.js')),
   String,
   Number,
   Set,

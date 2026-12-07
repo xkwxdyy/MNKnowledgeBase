@@ -1,8 +1,9 @@
 // Also runs against the exact unpacked candidate using MNKB_TEST_ROOT.
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), assert = require('node:assert/strict');
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const read = name => fs.readFileSync(path.join(root, 'scripts/search', name), 'utf8');
+const read = name => fs.readFileSync(resolveRuntimePath(`scripts/search/${name}`, root), 'utf8');
 const storage = new Map([['mnkb_local_search_root', '{"rootId":"old-root"}']]);
 const buttons = ['main', 'intermediate', 'literature-classification', 'history-card', 'all'].map(key => ({ dataset: { searchSource: key }, classList: { toggle() {} }, setAttribute(name, value) { this[name] = value; } }));
 const bar = { hidden: false, querySelectorAll: () => buttons };
@@ -35,7 +36,7 @@ const ui = read('app-ui.js');const a = ui.indexOf('function locateCardById('), b
 let locateOptions;Object.assign(context, { getCardById: id => cards.find(c => c.id === id), isCardInCurrentFilteredResults: () => false, resetFiltersForLocate() {}, dom: { searchInput: { blur() {} } }, buildQueryPayload: () => ({}), applyFilters(payload, options) { locateOptions = options; } });
 state.hasRealData = true;context.locateCardById('h');assert.equal(state.locateOnlyId, 'h');assert.equal(locateOptions.keepLocate, true);assert.deepEqual(state.searchSources, ['main']);
 // Membership must survive ID deduplication and a subsequent single-card refresh.
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
 const start = main.indexOf('  MNKnowledgeBaseClass.prototype.mergeCardsById =');
 const end = main.indexOf('  MNKnowledgeBaseClass.prototype.normalizeSearchUsageScore =', start);
 context.MNKnowledgeBaseClass = function() {};

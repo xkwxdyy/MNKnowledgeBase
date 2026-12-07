@@ -1,5 +1,6 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const { harness, comment: c } = require('./proof-merge-check-fold-regression');
 const h = harness({ proofRecord: true, nativeProvenance: true });
@@ -199,7 +200,7 @@ assert.equal(parentOfEdited.childNotes.length,1);
 // second merge when both destination and source already own a recorded group.
 const header = (tag, name='证明') => c(tag,name,{type:'HtmlNote'});
 const runtime = require('node:vm').runInNewContext(
-  require('node:fs').readFileSync(require.resolve('../utils.js'),'utf8') + '\nKnowledgeBaseTemplate',
+  require('node:fs').readFileSync(resolveRuntimePath('utils.js'),'utf8') + '\nKnowledgeBaseTemplate',
   {MNNote:h.Note,MNUtil:{typeOf:value=>typeof value},console}
 );
 Object.setPrototypeOf(h.template,runtime);

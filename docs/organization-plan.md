@@ -31,7 +31,7 @@
 
 “导入预备 / 原子卡 / 整理计划”入口创建的卡片不自动加入复习，包括章节预备包与原子卡片包；知识学习、课题研究场景均遵守相同规则。导入不移除既有卡片的复习状态，普通制卡与手动加入复习仍遵循原有规则。
 
-主菜单的“导入整理计划（文件）”与“从剪贴板导入章节预备包”同时支持 `mnkb.chapter-prep.v1`（实现位于 `KnowledgeBaseChapterPrep.js`）。该协议在单个请求内完成既有卡片局部整理（`scopedCleanups`）、`$slot` 归类与叶子空壳建卡（`newClassifications` / `newLeafShells`）、真实卡片 ID 内存回填及 `MNPinner` `pinExport` 推送，全链路必须遵守以下宿主实现不变量：
+主菜单的“导入整理计划（文件）”与“从剪贴板导入章节预备包”同时支持 `mnkb.chapter-prep.v1`（实现位于 `src/modules/KnowledgeBaseChapterPrep.js`）。该协议在单个请求内完成既有卡片局部整理（`scopedCleanups`）、`$slot` 归类与叶子空壳建卡（`newClassifications` / `newLeafShells`）、真实卡片 ID 内存回填及 `MNPinner` `pinExport` 推送，全链路必须遵守以下宿主实现不变量：
 
 1. **真实模板卡克隆合并（严禁手写 HTML 字段）**：新建角色卡片与空壳（含 `KnowledgeBaseChapterPrep.createEmptyShell` 与 `KnowledgeBasePlanCreate`）必须通过 `getEmptyCardTemplateSpec` 预检并调用标准 `makeCard` / `mergeTemplate` 克隆合并已配置的真实模板卡片，绝不使用 `appendHtmlComment` 构造 `<span style="font-weight:bold">` 伪字段头；重复制卡时对已具完整模板字段的卡片保持末尾新增正文原位。旧异常导入伪字段的无损克隆修补见 [template-field-repair.md](template-field-repair.md)。
 2. **脑图宿主卡片 `Group ID` 归一与来源区分**：所有非 `$slot` 输入编号统一通过 `realGroupNoteIdForTopicId(studySetId)` / `groupNoteId` 解析至脑图宿主卡片 `Group ID`，并在事务内剥离合并子摘录残留的幽灵 `parentNote`；既有卡片按纯 `ID` 锚定（预期标题/旧父级差异仅记 `metadataDrift` 日志，不阻断预检）；`originNoteId` 指向外部文档 PDF 摘录（`document-excerpt`）时允许正常挂载子卡与改名，仅同学习集引用卡（`same-study-set-reference`）拦截直接改名。

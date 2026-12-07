@@ -1,10 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const addonRoot = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const classEnd = source.indexOf('\nclass KnowledgeBaseIndexer');
 assert.notStrictEqual(classEnd, -1, 'Cannot locate KnowledgeBaseTemplate in utils.js');
 

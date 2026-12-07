@@ -1,5 +1,6 @@
 // Run with playwright-core (or MNKB_PLAYWRIGHT_MODULE pointing to its index.mjs).
 // Set MNKB_BROWSER_EXECUTABLE when using an installed Chrome instead of bundled Chromium.
+import { resolveRuntimePath } from './support/runtime-paths.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -18,7 +19,7 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   try {
-    const contents = await fs.readFile(path.join(root, pathname));
+    const contents = await fs.readFile(resolveRuntimePath(pathname.slice(1)));
     const mime = pathname.endsWith('.css') ? 'text/css' : pathname.endsWith('.js') ? 'text/javascript' : 'text/html';
     response.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Cache-Control': 'no-store' });
     response.end(contents);

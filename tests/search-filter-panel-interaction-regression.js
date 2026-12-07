@@ -1,13 +1,12 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const rootDir = path.join(__dirname, '..');
-const layoutSource = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-runtime-layout.js'), 'utf8');
-const eventsSource = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-runtime-events.js'), 'utf8');
-const htmlSource = fs.readFileSync(path.join(rootDir, 'search.html'), 'utf8');
-const cssSource = fs.readFileSync(path.join(rootDir, 'styles', 'search.css'), 'utf8');
+const layoutSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-layout.js'), 'utf8');
+const eventsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-events.js'), 'utf8');
+const htmlSource = fs.readFileSync(resolveRuntimePath('search.html'), 'utf8');
+const cssSource = fs.readFileSync(resolveRuntimePath('styles/search.css'), 'utf8');
 
 function createClassList() {
   const values = new Set();
@@ -227,7 +226,7 @@ for (const name of ['syncSearchUsageRoundFromInput', 'bumpSearchExecutionRevisio
   context[name] = () => {};
 }
 context.scheduleSearch = () => { searches += 1; };
-vm.runInContext(eventsSource + '\n' + fs.readFileSync(path.join(rootDir, 'scripts/search/app-ui-bridge.js'), 'utf8'), context);
+vm.runInContext(eventsSource + '\n' + fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-bridge.js'), 'utf8'), context);
 for (const collapsed of [true, false]) {
   context.applyFilterPanelStateForTest(collapsed);
   context.loadFilterPanelState();

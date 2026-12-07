@@ -1,13 +1,14 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const controller = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const bridge = fs.readFileSync(path.join(root, 'scripts/search/bridge.js'), 'utf8');
-const core = fs.readFileSync(path.join(root, 'scripts/search/app-core.js'), 'utf8');
-const aiSearch = fs.readFileSync(path.join(root, 'scripts/search/app-ai-search.js'), 'utf8');
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
+const bridge = fs.readFileSync(resolveRuntimePath('scripts/search/bridge.js', root), 'utf8');
+const core = fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js', root), 'utf8');
+const aiSearch = fs.readFileSync(resolveRuntimePath('scripts/search/app-ai-search.js', root), 'utf8');
 const toolbar = fs.readFileSync(path.join(root, '..', 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'), 'utf8');
 
 assert.match(toolbar, /AddonBroadcast/);

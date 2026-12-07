@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const source=fs.readFileSync(path.join(__dirname,'../knowledgebaseWebController.js'),'utf8');
+const source=fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'),'utf8');
 const marker='knowledgebaseWebController.prototype.pinSearchCardToPinner = ',start=source.indexOf(marker),end=source.indexOf('knowledgebaseWebController.prototype.executeAction',start);assert(start>=0&&end>start,'confirmed Pin helper is present');
 function fixture(api){
  function Controller(){};const context=vm.createContext({knowledgebaseWebController:Controller,MNUtil:{currentWindow:'W'},KnowledgeBaseUtils:{addErrorLog(){}},mnpinnerPublicApi:api});vm.runInContext(source.slice(start,end),context);
