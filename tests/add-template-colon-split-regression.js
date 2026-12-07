@@ -1,7 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), assert = require('node:assert/strict');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 
 function section(a, b) {
   const start = source.indexOf(a), end = source.indexOf(b, start);

@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(path.join(root,'KnowledgeBaseResearchCore'));
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(resolveRuntimePath('KnowledgeBaseResearchCore.js', root));
 const text=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8');
 const context=vm.createContext({api,Map,Promise,JSON});vm.runInContext(text.slice(text.indexOf('function harness('),text.indexOf('\nasync function tests()')),context);
 (async()=>{

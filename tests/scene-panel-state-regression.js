@@ -1,7 +1,7 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
 const { harness } = require('./research-core-regression')
 
@@ -76,7 +76,7 @@ async function nativeAdapterTests() {
     NSUserDefaults: { standardUserDefaults: () => ({ objectForKey: k => stored.get(k), setObjectForKey: (v, k) => stored.set(k, v) }) },
   }
   vm.createContext(context)
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../KnowledgeBaseResearchCore.js'), 'utf8'), context)
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8'), context)
   const core = context.module.exports, native = core.getRuntime()
   const state = async () => JSON.parse(JSON.stringify(await native.dispatch(instance, { version: 1, requestId: 'state', command: 'getState', notebookId: 'study' })))
   const before = { config: JSON.stringify(config), dates: instance.classDateNotes, today: instance.classTodayNote, registry: stored.get('MNKB_ResearchCore_v1') }

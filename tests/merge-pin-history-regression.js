@@ -1,8 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '..', 'KnowledgeBaseMergeHistory.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeHistory.js'), 'utf8');
 function fixture(chain = false) {
   const live = new Set(chain ? ['C'] : ['B']);
   const pins = [{ noteId: chain ? 'C' : 'B', title: 'custom' }, { noteId: 'B', title: 'original B' }];
@@ -104,7 +104,7 @@ function fixture(chain = false) {
   let refreshed; h.receipts[0].onStateReconciled = (direction, target) => { refreshed = target; };
   h.live.add('C'); h.api.reconcile(); assert.equal(refreshed, 'C'); assert.equal(h.pins[0].noteId, 'C');
 }
-const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 assert.match(main, /controllerWillLayoutSubviews:[\s\S]*?KnowledgeBaseMergeHistory\.schedule\(\)/);
 assert.match(main, /onPopupMenuOnNote:[\s\S]*?KnowledgeBaseMergeHistory\.schedule\(\)/);
 assert.doesNotMatch(source, /MNUtil\.(?:undo|redo)\(/);

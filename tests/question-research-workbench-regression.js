@@ -1,17 +1,17 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const root = path.resolve(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'question-research-workbench.html'), 'utf8');
-const controller = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'styles/question-research-workbench.css'), 'utf8');
-const coreSource = fs.readFileSync(path.join(root, 'scripts/question-research-workbench/core.js'), 'utf8');
-const batchBuild = fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8');
+const html = fs.readFileSync(resolveRuntimePath('question-research-workbench.html'), 'utf8');
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const css = fs.readFileSync(resolveRuntimePath('styles/question-research-workbench.css'), 'utf8');
+const coreSource = fs.readFileSync(resolveRuntimePath('scripts/question-research-workbench/core.js'), 'utf8');
+const batchBuild = require('../build/build.js').loadPayload();
 
 assert(html.includes('正在读取问题研究上下文'), 'formal page must wait for Native data');
 assert(html.includes('./scripts/question-research-workbench/core.js'), 'formal page must load core contract');
@@ -61,7 +61,7 @@ assert(
 ].forEach((runtimeFile) => {
   assert(batchBuild.includes(runtimeFile), `batch builder missing ${runtimeFile}`);
 });
-assert(JSON.parse(batchBuild).includes('question-research-workbench.html'), 'standalone package must include the question research workbench HTML entry');
+assert(batchBuild.includes('question-research-workbench.html'), 'standalone package must include the question research workbench HTML entry');
 
 const context = { window: {}, Math, Date };
 context.window = context;

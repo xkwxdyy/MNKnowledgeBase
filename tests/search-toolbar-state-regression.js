@@ -1,6 +1,6 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
 const labels = { type: '类型筛选', classification: '归类子类型', preset: '搜索预设', negative: '排除关键词' };
@@ -32,7 +32,7 @@ const context = vm.createContext({
   },
   localStorage: { getItem: () => saved, setItem(key, value) { saved = value; } },
 });
-vm.runInContext(fs.readFileSync(path.join(__dirname, '../scripts/search/app-runtime-layout.js'), 'utf8'), context);
+vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-layout.js'), 'utf8'), context);
 context.updateMainPaddingTop = () => {};
 
 function expectState(name, collapsed) {

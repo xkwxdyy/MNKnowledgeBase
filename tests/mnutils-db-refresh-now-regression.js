@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const assert = require('assert');
@@ -67,7 +68,7 @@ vm.runInContext(refreshPatch, context);
   refreshes.length = 0;
 
   // The production link path must use the immediate native API and invalidate older pending refreshes.
-  const controller = fs.readFileSync(path.join(rootDir, 'knowledgebaseWebController.js'), 'utf8');
+  const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', rootDir), 'utf8');
   const linkRefreshStart = controller.indexOf('async function refreshSearchMutationNotes');
   const linkRefreshEnd = controller.indexOf('\nfunction extractKnowledgeBaseNoteIdFromUrl', linkRefreshStart);
   assert.ok(linkRefreshStart >= 0 && linkRefreshEnd > linkRefreshStart);

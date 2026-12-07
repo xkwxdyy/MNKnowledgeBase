@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
@@ -5,8 +6,8 @@ const assert = require('assert');
 
 const addonRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(addonRoot, '..');
-const knowledgeBaseSource = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
-const mainSource = fs.readFileSync(path.join(addonRoot, 'main.js'), 'utf8');
+const knowledgeBaseSource = fs.readFileSync(resolveRuntimePath('utils.js', addonRoot), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js', addonRoot), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(repoRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',
@@ -1156,7 +1157,7 @@ function assertQuickReadingTargetReplacementAfterClassificationConversion() {
 }
 
 function assertUnavailableTargetProxyIsRejected() {
-  const core=fs.readFileSync(path.join(addonRoot,'KnowledgeBaseResearchCore.js'),'utf8');
+  const core=fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', addonRoot),'utf8');
   assert.match(core,/if \(!result \|\| !text\(result.noteId\)\) throw new Error\('note-unavailable'\)/);
 
 }

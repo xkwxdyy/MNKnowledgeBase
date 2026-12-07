@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm'), crypto = require('node:crypto'), path = require('node:path');
-const Core = require('../KnowledgeBasePlanCore'), copy = v => JSON.parse(JSON.stringify(v)), hash = v => crypto.createHash('sha256').update(Core.canonical(v)).digest('hex');
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js')), copy = v => JSON.parse(JSON.stringify(v)), hash = v => crypto.createHash('sha256').update(Core.canonical(v)).digest('hex');
 const BIND = 'a'.repeat(64), PREFIX = 'wf-' + BIND.slice(0, 24) + '-create-', sources = ['main', 'intermediate', 'history-card', 'literature-classification'];
 let checks = 0;
 function fixture() {
@@ -37,7 +38,7 @@ function fixture() {
   }
   owner.refreshSearchCardIndex = async (id, options) => { calls.push({ action: 'refresh', id, options }); modify(id, options, false); return { success: true }; };
   owner.removeSearchCardIndex = async (id, options) => { calls.push({ action: 'remove', id, options }); modify(id, options, true); return { success: true }; };
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../KnowledgeBasePlanIndexRecovery.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanIndexRecovery.js'), 'utf8'), c);
   function receipt(start, ids, beforeRevision = snapshot().revision) {
     const requestId = PREFIX + start;
     const r = { schema: 'mnkb.create-receipt.v1', requestId, studySetId: 'STUDY', databaseFolder: '/db', storageDirectory: '/db/data/mnkb-organization', beforeRevision,
@@ -56,7 +57,7 @@ async function rejected(f, pattern, ids = []) { const count = f.calls.length; aw
 (async () => {
   {
     const legacy = fixture(), local = fixture();
-    const wasmDigest = require('../KnowledgeBasePlanDigest');
+    const wasmDigest = require(resolveRuntimePath('KnowledgeBasePlanDigest.js'));
     assert.equal(await wasmDigest.ready(), true);
     assert.equal(wasmDigest.backendName, 'hash-wasm@4.12.0');
     local.c.KnowledgeBasePlanDigest = wasmDigest;

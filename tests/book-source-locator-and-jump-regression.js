@@ -1,14 +1,13 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const webControllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const searchResultsSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui-results.js'), 'utf8');
-const searchInteractionsSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui-interactions.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const webControllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const searchResultsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-results.js'), 'utf8');
+const searchInteractionsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-interactions.js'), 'utf8');
 
 (async () => {
   // 1. Verify menu item & JSB selector parity for openBookReadingLibrary:

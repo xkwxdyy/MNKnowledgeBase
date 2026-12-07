@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const { KBT: T, FakeNote: Note, addField, linkNative, linkMarkdown, notesById } = require('./definition-related-links-regression');
 function category(title) { const n = new Note(title, '归类'); ['所属', '包含', '相关链接'].forEach(f => addField(n, f)); return n; }
@@ -121,7 +122,7 @@ check('compound Markdown belonging preserves prose and synchronizes each declare
 });
 check('comment previews hide provenance while keeping the stored Markdown intact',()=>{
  const fs=require('node:fs'),vm=require('node:vm'),context=vm.createContext({console});
- vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/bridge-utils.js'),'utf8'),context);
+ vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/comment-manager/bridge-utils.js'),'utf8'),context);
  context.escapeHtml=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
  const {a,b}=fixture();sync(a);const raw=text(b,'包含')[0];assert.match(raw,/mnkb-belonging/);
  const rendered=context.renderMarkdownPreview(raw);assert.doesNotMatch(rendered,/mnkb-belonging|parentId/);assert.match(rendered,/A/);assert.equal(text(b,'包含')[0],raw);
@@ -153,9 +154,9 @@ check('required knowledge groupings use native links through legacy repair and r
 });
 
 (async()=>{
- const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'),'utf8');
  const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField ='),end=source.indexOf('\n/**',source.indexOf('knowledgebaseWebController.prototype.moveComments =',start));
- let groups=0;const context={knowledgebaseWebController:function(){},MNNote:{new:id=>notesById.get(String(id).toUpperCase())},KnowledgeBaseTemplate:T,KnowledgeBaseCommentMove:require('../KnowledgeBaseCommentMove'),MNUtil:{undoGrouping(fn){groups++;fn();}}};
+ let groups=0;const context={knowledgebaseWebController:function(){},MNNote:{new:id=>notesById.get(String(id).toUpperCase())},KnowledgeBaseTemplate:T,KnowledgeBaseCommentMove:require(resolveRuntimePath('KnowledgeBaseCommentMove.js')),MNUtil:{undoGrouping(fn){groups++;fn();}}};
  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  const controller=new context.knowledgebaseWebController();controller.loadCommentData=async()=>{};controller.getCommentDataRevision=note=>JSON.stringify(note.comments);
  const {a,b,c,d}=fixture();a.refresh=()=>{};sync(a);belongs(a,d);sync(a);

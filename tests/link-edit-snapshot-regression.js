@@ -1,6 +1,6 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
-const root=path.resolve(__dirname,'..');
-const source=fs.readFileSync(process.env.MNKB_LINK_CONTROLLER || path.join(root,'knowledgebaseWebController.js'),'utf8');
+const source=fs.readFileSync(process.env.MNKB_LINK_CONTROLLER || resolveRuntimePath('knowledgebaseWebController.js'),'utf8');
 const start=source.indexOf('knowledgebaseWebController.prototype.editMarkdownLink = async function(');
 const method=source.slice(start,source.indexOf('\n}',start)+2);
 async function run(kind) {
@@ -31,7 +31,7 @@ async function run(kind) {
  const comment={type:'markdownComment',text:'[old](old://url)'};
  const state={editingLink:{}};
  const ctx=vm.createContext({state,dom:{editLinkPreview:{},editDisplayText:{},editLinkUrl:{},editLinkModal:{},editLinkConfirmBtn:{}},requireNoteId:()=>currentId,getCommentByIndex:()=>comment,decodeHtmlEntities:s=>s,showToast:s=>notices.push(s),showManagedModal(){},hideManagedModal(){},notifyCommentInteractionSettled(){},debugLog(){},Bridge:{editMarkdownLink(...args){captured.push(args);return true;}}});
- vm.runInContext(fs.readFileSync(path.join(root,'scripts/comment-manager/actions-edit.js'),'utf8'),ctx);
+ vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/comment-manager/actions-edit.js'),'utf8'),ctx);
  ctx.updateEditLinkModalState=()=>{};ctx.setEditReplacementMarkdownError=()=>{};
  ctx.getEditLinkDraftValues=()=>({displayText:'new',url:'new://url',replacementMarkdown:''});
  ctx.showEditLinkModal(0,0,'old','old://url');currentId='B';ctx.confirmEditLink();
@@ -39,7 +39,7 @@ async function run(kind) {
  currentId='A';comment.text='[changed](changed://url)';ctx.confirmEditLink();
  assert.equal(captured.length,1);assert.equal(captured[0][6].text,'[old](old://url)','send opening snapshot, not current content');
  assert.equal(captured[0][6].noteId,'A');
- const bridge=fs.readFileSync(path.join(root,'scripts/comment-manager/bridge-api.js'),'utf8');
+ const bridge=fs.readFileSync(resolveRuntimePath('scripts/comment-manager/bridge-api.js'),'utf8');
  const a=bridge.indexOf('      editMarkdownLink: createPayloadBridgeMethod('),b=bridge.indexOf('\n      mergeInlineLinkComments:',a);
  const mapper=vm.createContext({createPayloadBridgeMethod:(_name,_label,fn)=>fn,buildNoteIdPayload:(noteId,payload)=>({noteId,...payload})});
  vm.runInContext('this.api = ({'+bridge.slice(a,b)+'});',mapper);

@@ -1,11 +1,11 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const kbRoot = path.resolve(__dirname, '..');
-const mainSource = fs.readFileSync(path.join(kbRoot, 'main.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 
 function between(source, first, last) {
   const start = source.indexOf(first);

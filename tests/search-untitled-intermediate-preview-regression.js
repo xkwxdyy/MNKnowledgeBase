@@ -1,12 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const rootDir = path.join(__dirname, '..');
-const coreSource = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-core.js'), 'utf8');
-const resultsSource = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-ui-results.js'), 'utf8');
-const cssSource = fs.readFileSync(path.join(rootDir, 'styles', 'search.css'), 'utf8');
+const coreSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js'), 'utf8');
+const resultsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-results.js'), 'utf8');
+const cssSource = fs.readFileSync(resolveRuntimePath('styles/search.css'), 'utf8');
 
 function sourceBetween(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);

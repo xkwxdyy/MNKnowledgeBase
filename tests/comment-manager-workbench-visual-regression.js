@@ -1,13 +1,14 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(root, '..');
-const html = fs.readFileSync(path.join(root, 'comment-manager.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'styles', 'comment-manager.css'), 'utf8')
-  + fs.readFileSync(path.join(root, 'styles', 'comment-interactions.css'), 'utf8');
-const tokens = fs.readFileSync(path.join(root, 'styles', 'workbench-tokens.css'), 'utf8');
+const html = fs.readFileSync(resolveRuntimePath('comment-manager.html', root), 'utf8');
+const css = fs.readFileSync(resolveRuntimePath('styles/comment-manager.css', root), 'utf8')
+  + fs.readFileSync(resolveRuntimePath('styles/comment-interactions.css', root), 'utf8');
+const tokens = fs.readFileSync(resolveRuntimePath('styles/workbench-tokens.css', root), 'utf8');
 const builder = fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8');
 
 const tokenLinkIndex = html.indexOf('./styles/workbench-tokens.css');

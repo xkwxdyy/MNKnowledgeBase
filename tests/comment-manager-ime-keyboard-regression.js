@@ -1,12 +1,12 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
 const calls = [];
 const context = vm.createContext({ dom: { editLinkConfirmBtn: { disabled: false } } });
 for (const file of ['actions-edit.js', 'actions-move.js']) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../scripts/comment-manager', file), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath(`scripts/comment-manager/${file}`), 'utf8'), context);
 }
 context.confirmEditLink = () => calls.push('confirm');
 context.closeEditLinkModal = () => calls.push('close-editor');
@@ -71,7 +71,7 @@ const activeInput = {
   getBoundingClientRect: () => inputRect,
 };
 const layoutContext = vm.createContext({ document: { activeElement: activeInput } });
-vm.runInContext(fs.readFileSync(path.join(__dirname, '../scripts/comment-manager/interactions.js'), 'utf8'), layoutContext);
+vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/comment-manager/interactions.js'), 'utf8'), layoutContext);
 for (const [rect, expected] of [
   [{ top: 210, bottom: 254 }, 222], // Footer covers the bottom of the input.
   [{ top: 40, bottom: 84 }, 172], // iPad has panned the focused input above the body.

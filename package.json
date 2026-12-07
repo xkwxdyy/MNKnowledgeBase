@@ -11,6 +11,6 @@
     "test:integration": "node tests/run.js --integration",
     "pack": "node build/build.js",
     "pack:personal": "node build/build.js --personal --references reference-note-ids.local.json",
-    "check:docs-hygiene": "node scripts/check-docs-hygiene.js"
+    "check:docs-hygiene": "node tools/check-docs-hygiene.js"
   }
 }

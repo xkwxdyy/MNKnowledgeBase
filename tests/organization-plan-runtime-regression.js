@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), crypto = require('node:crypto');
 const root = path.join(__dirname, '..');
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -112,10 +113,10 @@ function harness(options = {}) {
       let index = -1; return { next() { return ++index < rows.length; }, close() {}, stringForColumn(key) { return rows[index][key] == null ? null : String(rows[index][key]); }, longLongIntForColumn: key => rows[index][key] };
     } };
   } };
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseNativeReferences.js'), 'utf8'), c);
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanCore.js'), 'utf8'), c);
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBasePlanDigest.js'), 'utf8'), c);
-  const runtimeText = fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8');
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseNativeReferences.js', root), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanCore.js', root), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanDigest.js', root), 'utf8'), c);
+  const runtimeText = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js', root), 'utf8');
   const load = () => { vm.runInContext(runtimeText, c); return c.KnowledgeBasePlanRuntime; };
   const api = load();
   const plan = (operations, requestId = 'request-1') => ({ schema: 'mnkb.organization-plan.v1', requestId, studySetId: 'STUDY', before: api.snapshot(owner), operations });
@@ -130,7 +131,7 @@ function detachedRecord(h, id, ownerId, options = {}) {
   h.notes.set(id, n); h.c.MNUtil.currentNotebook.notes.push(n); return n;
 }
 function headerHarness() {
-  const h = harness(), source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const h = harness(), source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
   const method = name => { const start = source.indexOf('  static ' + name + '('); assert.ok(start >= 0); const end = source.indexOf('\n  }', start); assert.ok(end > start); return source.slice(start, end + 4); };
   const Legacy = vm.runInNewContext('class Legacy {' + ['parseNoteComments', 'findFieldObjectByNormalizedName', 'normalizeFieldName', 'getSafeCommentType', 'getSafeCommentText'].map(method).join('\n') + '}; Legacy;', { HtmlMarkdownUtils: { isHtmlMDComment: () => false } });
   let managerReads = 0, fieldReads = 0; const managerById = new Map();
@@ -151,7 +152,7 @@ function headerHarness() {
   return { ...h, sdk, header, managerById, get managerReads() { return managerReads; }, get fieldReads() { return fieldReads; }, reset() { managerReads = fieldReads = 0; managerById.clear(); } };
 }
 function inferenceHarness() {
-  const h = harness(), source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+  const h = harness(), source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
   const methods = ['getNoteType', 'getFirstClassificationParentNote', 'parseNoteTitle', 'getNoteTypeByColor'];
   const parts = methods.map(name => { const start = source.indexOf('  static ' + name + '('), end = source.indexOf('\n  }', start); assert.ok(start >= 0 && end > start); return source.slice(start, end + 4); });
   const Real = vm.runInNewContext('class Real {' + parts.join('\n') + '}; Real;', { KnowledgeBaseIndexer: { cleanHighlightMarkers: text => String(text || '') } });
@@ -168,9 +169,9 @@ function inferenceHarness() {
   return { ...h, child, indexed, originalForeign };
 }
 function canonicalizerFor(initial, limits) {
-  const source = fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8'), start = source.indexOf('  function snapshotCanonicalizer('), end = source.indexOf('  function localSnapshot(', start);
+  const source = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js', root), 'utf8'), start = source.indexOf('  function snapshotCanonicalizer('), end = source.indexOf('  function localSnapshot(', start);
   assert.ok(start >= 0 && end > start);
-  const Core = require(path.join(root, 'KnowledgeBasePlanCore.js'));
+  const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js', root));
   return vm.runInNewContext('const need=(v,m)=>{if(!v)throw Error(m)}; const core=()=>Core;\n' + source.slice(start, end) + '\nsnapshotCanonicalizer(initial)', { initial, Core: limits ? { canonical: Core.canonical, limits: { ...Core.limits, ...limits } } : Core });
 }
 (async () => {
@@ -197,7 +198,7 @@ function canonicalizerFor(initial, limits) {
     h.T.getSafeComments = () => { throw Error('local-position-read-must-not-read-comments'); };
     h.c.KnowledgeBaseMergeTransaction.captureNativeExcerptSnapshot = () => { throw Error('local-position-read-must-not-read-excerpts'); };
     for (const n of h.notes.values()) for (const field of ['excerptText', 'excerptPic']) Object.defineProperty(n, field, { get() { throw Error('unexpected-content-read'); } });
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseScopedPlan.js'), 'utf8'), h.c);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseScopedPlan.js', root), 'utf8'), h.c);
     const api = h.c.KnowledgeBaseScopedPlan, plan = { schema: 'mnkb.scoped-plan.v1', requestId: 'structure-only-move', relationMode: 'preserve-fields', indexSources: [],
       operations: [{ op: 'move', noteId: 'Q', expectedTitle: 'Q', targetParentId: 'B', expectedTargetTitle: 'B' }] };
     const result = await api.apply(h.owner, plan, api.preview(h.owner, plan));
@@ -209,7 +210,7 @@ function canonicalizerFor(initial, limits) {
     h.notes.get('Q').comments.push({ type: 'LinkNote', noteid: id, q_htext: 'retained excerpt' });
     h.notes.get('ROOT').comments.push({ type: 'LinkNote', noteid: 'ANCESTOR-GONE', q_hpic: { hash: 'old ancestor excerpt' } });
     if (!missing) h.notes.set(id, { noteId: id, groupNoteId: 'Q', excerptPic: { hash: 'existing image' } });
-    vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseScopedPlan.js'), 'utf8'), h.c);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseScopedPlan.js', root), 'utf8'), h.c);
     const api = h.c.KnowledgeBaseScopedPlan, plan = { schema: 'mnkb.scoped-plan.v1', requestId: 'legacy-link-move', relationMode: 'preserve-fields', indexSources: [],
       operations: [{ op: 'move', noteId: 'Q', expectedTitle: 'Q', targetParentId: 'B', expectedTargetTitle: 'B' }] };
     const before = copy(h.notes.get('Q').comments), ancestorBefore = copy(h.notes.get('ROOT').comments), preview = api.preview(h.owner, plan);
@@ -360,7 +361,7 @@ function canonicalizerFor(initial, limits) {
     assert.equal(h.native.length, 0); assert.equal(h.undo.length, 0); assert.equal(h.indexes.length, 0); assert.equal(h.notes.get('Q').noteTitle, 'Q'); checks++;
   }
   {
-    const Core = require(path.join(root, 'KnowledgeBasePlanCore.js')), h = harness(), { revision, ...value } = h.api.snapshot(h.owner), canonical = canonicalizerFor(value);
+    const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js', root)), h = harness(), { revision, ...value } = h.api.snapshot(h.owner), canonical = canonicalizerFor(value);
     assert.equal(canonical(value), Core.canonical(value)); assert.equal(hash(canonical(value)), revision); checks++;
     assert.ok(Object.isFrozen(value.archive.Q) && Object.isFrozen(value.archive.Q.native.comments) && Object.isFrozen(value.nodes[0])); checks++;
     assert.throws(() => { value.archive.Q.native.title = 'mutate cached archive'; }, /read only/); assert.throws(() => value.nodes[0].children.push('OTHER'), /not extensible/); checks++;
@@ -371,7 +372,7 @@ function canonicalizerFor(initial, limits) {
   }
   {
     const make = body => ({ schema: 'mnkb.organization-snapshot.v2', studySetId: 'STUDY', complete: true, roots: ['A'], nodes: [{ id: 'A', parentId: null, children: [], title: '', contentDigest: 'a'.repeat(64) }], archive: { A: { body } } });
-    const exact = make(Array(4).fill(null)); assert.equal(canonicalizerFor(exact, { jsonValues: 20 })(exact), require(path.join(root, 'KnowledgeBasePlanCore.js')).canonical(exact)); checks++;
+    const exact = make(Array(4).fill(null)); assert.equal(canonicalizerFor(exact, { jsonValues: 20 })(exact), require(resolveRuntimePath('KnowledgeBasePlanCore.js', root)).canonical(exact)); checks++;
     const overflow = make(Array(5).fill(null)); assert.throws(() => canonicalizerFor(overflow, { jsonValues: 20 })(overflow), /json-limit/); checks++;
     const shared = [null, null], repeated = make(null); repeated.archive.A = { left: shared, right: shared };
     assert.throws(() => canonicalizerFor(repeated, { jsonValues: 20 })(repeated), /json-limit/, 'shared objects count at every occurrence'); checks++;
@@ -496,7 +497,7 @@ function canonicalizerFor(initial, limits) {
     assert.equal(r.status, 'complete', JSON.stringify(r)); assert.deepEqual(h.indexes.map(row => [row.id, row.config.indexSource]), [['K', 'intermediate'], ['Q', 'main']]); checks++;
   }
   {
-    const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+    const source = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
     const start = source.indexOf('MNKnowledgeBaseClass.prototype._refreshSearchCardIndex =');
     const end = source.indexOf('const rawId', start), guard = source.slice(start, end);
     assert.ok(start >= 0 && end > start); assert.match(guard, /expectedDbFolder/); assert.match(guard, /MNUtil\.dbFolder/);

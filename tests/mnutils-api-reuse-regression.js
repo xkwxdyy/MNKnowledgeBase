@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert/strict');
-const s=fs.readFileSync(path.join(__dirname,'../utils.js'),'utf8');
+const s=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
 const a=s.indexOf('class KnowledgeBaseUtils {'),b=s.indexOf('class KnowledgeBaseNetwork {',a),end=s.indexOf('class KnowledgeBaseConfig {',b);assert(a>=0&&b>a&&end>b);
 const ctx=vm.createContext({console,kbOCRConfig:{postProcessingRules:[],theoremCleanupEnabledTypes:[]},MNUtil:{showHUD:()=>{throw new Error('unexpected HUD')}},KnowledgeBaseConfig:{getConfig:()=>true,config:{}}});
 vm.runInContext(s.slice(a,end)+'\nthis.utils=KnowledgeBaseUtils;this.network=KnowledgeBaseNetwork;',ctx);

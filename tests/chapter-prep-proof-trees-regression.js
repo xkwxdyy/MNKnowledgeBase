@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,11 +7,11 @@ const vm = require('node:vm');
 const crypto = require('node:crypto');
 
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const Core = require(path.join(root, 'KnowledgeBasePlanCore'));
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js', root));
 const copy = v => JSON.parse(JSON.stringify(v));
-const runtimeSource = fs.readFileSync(path.join(root, 'KnowledgeBasePlanRuntime.js'), 'utf8');
-const prepSource = fs.readFileSync(path.join(root, 'KnowledgeBaseChapterPrep.js'), 'utf8');
-const atomsSource = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchAtoms.js'), 'utf8');
+const runtimeSource = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js', root), 'utf8');
+const prepSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseChapterPrep.js', root), 'utf8');
+const atomsSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchAtoms.js', root), 'utf8');
 
 function createHarness() {
   const window = {}, owner = { window }, files = new Map(), calls = [], nodes = new Map();

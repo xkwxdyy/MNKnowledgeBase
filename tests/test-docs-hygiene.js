@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { checkDocsHygiene } = require('../scripts/check-docs-hygiene');
+const { checkDocsHygiene } = require('../tools/check-docs-hygiene');
 
 function makeFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnkb-docs-hygiene-'));

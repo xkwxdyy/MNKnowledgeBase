@@ -1,9 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const start = source.indexOf('      case "executeDefinitionMerge":');
 const end = source.indexOf('      case "closeDefinitionMergeWorkbench":', start);
 assert(start >= 0 && end > start);

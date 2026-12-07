@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(path.join(root,'KnowledgeBaseResearchCore'));
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),api=require(resolveRuntimePath('KnowledgeBaseResearchCore.js', root));
 const fixture=fs.readFileSync(path.join(__dirname,'research-core-regression.js'),'utf8');
 const context=vm.createContext({api,Map,Promise,JSON});vm.runInContext(fixture.slice(fixture.indexOf('function harness('),fixture.indexOf('\nasync function tests()')),context);
 const harness=context.harness;
@@ -42,7 +43,7 @@ function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.p
    assert.equal(valid(),false);finish(true);await assert.rejects(pending,/context-changed/);
  }
  // Test the exact production native helper and injected page activation, including retry failure.
- const source=fs.readFileSync(path.join(root,'main.js'),'utf8');let allowed=true,execute=0;
+ const source=fs.readFileSync(resolveRuntimePath('main.js', root),'utf8');let allowed=true,execute=0;
  const nativeContext={MNUtil:{delay:async()=>{}},KnowledgeBaseUtils:{addErrorLog(){}},window:{},activateLocalSearch:(id,title)=>{assert.equal(id,'root-a');assert.equal(title,'归类 A');return true;}};
  const open=vm.runInNewContext('('+extract(source,'openSearchWebViewWithLocalRoot')+')',nativeContext);
  const bridge=vm.runInNewContext('('+extract(source,'runSearchWebViewBridge')+')');
@@ -56,7 +57,7 @@ function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.p
  nativeContext.MNUtil.delay=async()=>{allowed=false;};
  owner.ensureSearchWebViewReady=async()=>({runJavaScript:script=>vm.runInNewContext(script,nativeContext)});
  assert.equal(await open.call(owner,'root-a','归类 A',{isCurrent:()=>allowed}),false);assert.equal(nativeContext.window.__MNKB_pendingLocalSearch,null);
- const page=fs.readFileSync(path.join(root,'scripts/search/app-core.js'),'utf8');
+ const page=fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js', root),'utf8');
  const pageContext={console,state:{},window:{Bridge:{requestDescendantCardIds:()=>true}},bumpSearchExecutionRevision(){},buildSearchUsageParams(){return {};},renderLocalSearchBanner(){},saveLocalSearchRoot(){},scheduleSearch(){}};
  vm.createContext(pageContext);vm.runInContext(page.slice(page.indexOf('function failLocalSearch('),page.indexOf('function renderLocalSearchBanner(')),pageContext);
  assert.equal(pageContext.activateLocalSearch('root-a','归类 A'),true);
@@ -67,7 +68,7 @@ function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.p
  assert.equal(pageContext.handleSetDescendantCardIds({rootId:'root-a',requestId:pageContext.state.localSearchRequestId,descendantIds:['child-a']}),true);assert.deepEqual(Array.from(pageContext.state.localSearchDescendantIds),['child-a']);
  pageContext.window.Bridge.requestDescendantCardIds=()=>false;assert.equal(pageContext.activateLocalSearch('root-a','归类 A'),false);assert.equal(pageContext.state.localSearchRootId,'root-a');assert.equal(pageContext.state.localSearchDescendantIds.size,0);
  pageContext.window.Bridge=null;assert.equal(pageContext.activateLocalSearch('root-a','归类 A'),false);assert.equal(pageContext.state.localSearchRootId,'root-a');
- const controller=fs.readFileSync(path.join(root,'knowledgebaseWebController.js'),'utf8');const start=controller.indexOf("      case 'getDescendantCardIds':"),end=controller.indexOf('\n      case ',controller.indexOf("case 'getdescendantcardids':",start)+30);assert(start>=0 && end>start);
+ const controller=fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root),'utf8');const start=controller.indexOf("      case 'getDescendantCardIds':"),end=controller.indexOf('\n      case ',controller.indexOf("case 'getdescendantcardids':",start)+30);assert(start>=0 && end>start);
  const nativeNotes=new Map([['project',{noteId:'project',childNotes:[{noteId:'unrelated',childNotes:[]}]}],['definitions',{noteId:'definitions',childNotes:[{noteId:'definition',childNotes:[]}]}],['propositions',{noteId:'propositions',childNotes:[{noteId:'proposition',childNotes:[]}]}]]);let nativeResult;
  const queryContext={MNNote:{new:id=>nativeNotes.get(id)},normalizeNoteIdValue:id=>String(id || '').trim(),KnowledgeBaseUtils:{log(){},addErrorLog(){}},MNUtil:{showHUD(){}},window:{Bridge:{setDescendantCardIds:result=>{nativeResult=result;}}},Set};vm.createContext(queryContext);
  const query=vm.runInContext('(async function(config){let success=false;switch("getDescendantCardIds"){'+controller.slice(start,end)+'}return success;})',queryContext);
@@ -80,11 +81,11 @@ function extract(source,name){const start=source.indexOf('MNKnowledgeBaseClass.p
  assert.equal(nativeResult.descendantIds.length,6000);assert.equal(nativeResult.descendantIds.at(-1),'nested-5999');assert(!nativeResult.descendantIds.includes('chain'));
  await query.call(queryOwner,{params:{id:'project',requestId:'invalid',scopeRootIds:'["gone"]'}});assert(nativeResult.error);assert.equal(nativeResult.descendantIds.length,0);
  await query.call(queryOwner,{params:{id:'project',requestId:'malformed',scopeRootIds:'not-json'}});assert(nativeResult.error);assert.equal(nativeResult.descendantIds.length,0);
- const historyContext={console,window:{state:{}},state:{searchHistory:{normal:[],ai:[]},localSearchRootId:'project',localSearchRootTitle:'课题',localSearchScopeRootIds:['definitions','propositions'],filteredCards:[]},dom:{searchInput:{value:'compact'},searchHistoryDropdown:null},localStorage:{getItem(){return null;},setItem(){}},Set,Map,Date};historyContext.window.state=historyContext.state;vm.createContext(historyContext);vm.runInContext(fs.readFileSync(path.join(root,'scripts/search/app-search-history.js'),'utf8'),historyContext);
+ const historyContext={console,window:{state:{}},state:{searchHistory:{normal:[],ai:[]},localSearchRootId:'project',localSearchRootTitle:'课题',localSearchScopeRootIds:['definitions','propositions'],filteredCards:[]},dom:{searchInput:{value:'compact'},searchHistoryDropdown:null},localStorage:{getItem(){return null;},setItem(){}},Set,Map,Date};historyContext.window.state=historyContext.state;vm.createContext(historyContext);vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/search/app-search-history.js', root),'utf8'),historyContext);
  historyContext.trySaveNormalSearchHistory();const historyEntry=historyContext.state.searchHistory.normal[0];assert.deepEqual(Array.from(historyEntry.localSearchRoot.scopeRootIds),['definitions','propositions']);let restoredScope;
  historyContext.activateLocalSearch=(id,title,options)=>{restoredScope=options.scopeRootIds;};historyContext.deactivateLocalSearch=()=>{};historyContext.hideSearchHistoryDropdown=()=>{};historyContext.focusSearchInput=()=>{};historyContext.executeSearchHistoryItem('normal',historyEntry);assert.deepEqual(Array.from(restoredScope),['definitions','propositions']);
  historyContext.state.localSearchScopeRootIds=['different-category'];assert.equal(historyContext.isSameAsLastSavedNormalEntry('compact'),false);historyContext.trySaveNormalSearchHistory();assert.equal(historyContext.state.searchHistory.normal.length,2);
- const decoder=vm.createContext({console:{log(){}}});vm.runInContext(fs.readFileSync(path.join(root,'KnowledgeBaseResearchCore.js'),'utf8').replace('return { create: create,','return { decodeRequest: decodeRequest, create: create,'),decoder);
+ const decoder=vm.createContext({console:{log(){}}});vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', root),'utf8').replace('return { create: create,','return { decodeRequest: decodeRequest, create: create,'),decoder);
  const decoded=decoder.KnowledgeBaseResearchCore.decodeRequest({version:1,requestId:'native',command:'searchProject',payload:{projectId:'a',expectedSearchRootId:'root-a'}});assert.equal(decoded.payload.expectedSearchRootId,'root-a');
  console.log('Project search: direct relation lookup, legacy layer discovery, multi-branch scope, old-binding independence, active scope and failure isolation passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

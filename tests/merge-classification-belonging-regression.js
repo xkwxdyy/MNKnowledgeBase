@@ -1,10 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.resolve(__dirname, '..');
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const mergeCall = 'KnowledgeBaseTemplate.renewKnowledgeNotes(targetNote, sourceNote, mergeOptions)';
 const mergeCallIndex = controllerSource.indexOf(mergeCall);
 assert.notStrictEqual(mergeCallIndex, -1, 'duplicate knowledge merge must pass one options object');

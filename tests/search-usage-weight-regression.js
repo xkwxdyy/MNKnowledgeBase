@@ -1,19 +1,18 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.resolve(__dirname, '..');
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const coreSource = fs.readFileSync(path.join(root, 'scripts/search/app-core.js'), 'utf8');
-const scoreSource = fs.readFileSync(path.join(root, 'scripts/search/app-filters-score.js'), 'utf8');
-const querySource = fs.readFileSync(path.join(root, 'scripts/search/app-filters-query.js'), 'utf8');
-const interactionsSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui-interactions.js'), 'utf8');
-const uiSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui.js'), 'utf8');
-const bridgeSource = fs.readFileSync(path.join(root, 'scripts/search/bridge.js'), 'utf8');
-const aiCoreSource = fs.readFileSync(path.join(root, 'scripts/search/math-term-search-core.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const coreSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js'), 'utf8');
+const scoreSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-filters-score.js'), 'utf8');
+const querySource = fs.readFileSync(resolveRuntimePath('scripts/search/app-filters-query.js'), 'utf8');
+const interactionsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-interactions.js'), 'utf8');
+const uiSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui.js'), 'utf8');
+const bridgeSource = fs.readFileSync(resolveRuntimePath('scripts/search/bridge.js'), 'utf8');
+const aiCoreSource = fs.readFileSync(resolveRuntimePath('scripts/search/math-term-search-core.js'), 'utf8');
 
 function extractBalancedBlock(source, marker, startOffset = 0) {
   const markerIndex = source.indexOf(marker, startOffset);

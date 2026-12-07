@@ -1,8 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs');
-const path = require('node:path');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../knowledgebaseWebController.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const helperStart = source.indexOf('function runUndoGroupingWithoutGlobalDBRefresh');
 const refreshStart = source.indexOf('async function refreshSearchMutationNotes');
 const helperEnd = source.indexOf('\nfunction extractKnowledgeBaseNoteIdFromUrl', refreshStart);

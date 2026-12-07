@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -8,7 +9,7 @@ const benchmark = require(path.join(root, 'tests', 'support', 'benchmarks', 'ben
 const tournament = require(path.join(root, 'tests', 'support', 'benchmarks', 'benchmark_ai_answer_rerank_tournament.js'));
 const resumeTournament = require(path.join(root, 'tests', 'support', 'benchmarks', 'resume_ai_answer_rerank_tournament.js'));
 const gold = require(path.join(root, 'tests', 'support', 'benchmarks', 'ai-answer-card-rerank-gold.json'));
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
 
 function loadKnowledgeBaseNetwork() {
   const start = utilsSource.indexOf('class KnowledgeBaseNetwork {');

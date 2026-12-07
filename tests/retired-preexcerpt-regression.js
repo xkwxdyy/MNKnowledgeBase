@@ -1,7 +1,8 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict')
 const root=process.env.MNKB_TEST_ROOT||path.resolve(__dirname,'..')
-const source=fs.readFileSync(path.join(root,'main.js'),'utf8')
+const source=fs.readFileSync(resolveRuntimePath('main.js', root),'utf8')
 function proto(name,next){const a=source.indexOf('  MNKnowledgeBaseClass.prototype.'+name+' = '),b=source.indexOf('  MNKnowledgeBaseClass.prototype.'+next+' = ',a);assert(a>=0&&b>a,name);return source.slice(a,b)}
 async function test(staleFlag){
  const calls=[],note={noteId:'synthetic',noteTitle:'待整理命题',colorIndex:9}

@@ -1,9 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const start = source.indexOf('class ProofMergeCheckFoldSession');
 const end = source.indexOf('\nclass Pangu', start);
 assert.notEqual(start, -1, 'Cannot locate production ProofMergeCheckFoldSession');
@@ -224,8 +224,8 @@ function harness(options = {}) {
     },
   });
   if (options.proofRecord) {
-    context.KnowledgeBasePlanDigest = require('../KnowledgeBasePlanDigest.js');
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'KnowledgeBaseProofMergeRecord.js'), 'utf8'), context);
+    context.KnowledgeBasePlanDigest = require(resolveRuntimePath('KnowledgeBasePlanDigest.js'));
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseProofMergeRecord.js'), 'utf8'), context);
   }
   context.global = context;
   context.globalThis = context;

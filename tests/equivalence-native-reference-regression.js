@@ -1,9 +1,10 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const knowledgeBaseSource = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const knowledgeBaseSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(__dirname, '..', '..', 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

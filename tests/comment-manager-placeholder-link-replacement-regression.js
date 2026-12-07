@@ -1,31 +1,30 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.resolve(__dirname, '..');
 const rendererSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'render-cards.js'),
+  resolveRuntimePath('scripts/comment-manager/render-cards.js'),
   'utf8',
 );
 const eventSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'events-list.js'),
+  resolveRuntimePath('scripts/comment-manager/events-list.js'),
   'utf8',
 );
 const actionSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'actions-danger.js'),
+  resolveRuntimePath('scripts/comment-manager/actions-danger.js'),
   'utf8',
 );
 const bridgeSource = fs.readFileSync(
-  path.join(root, 'scripts', 'comment-manager', 'bridge-api.js'),
+  resolveRuntimePath('scripts/comment-manager/bridge-api.js'),
   'utf8',
 );
 const controllerSource = fs.readFileSync(
-  path.join(root, 'knowledgebaseWebController.js'),
+  resolveRuntimePath('knowledgebaseWebController.js'),
   'utf8',
 );
 const cssSource = fs.readFileSync(
-  path.join(root, 'styles', 'comment-manager.css'),
+  resolveRuntimePath('styles/comment-manager.css'),
   'utf8',
 );
 

@@ -1,12 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const addonRoot = path.join(__dirname, '..');
-const utilsSource = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
-const mainSource = fs.readFileSync(path.join(addonRoot, 'main.js'), 'utf8');
-const resultsSource = fs.readFileSync(path.join(addonRoot, 'scripts/search/app-ui-results.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const resultsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-results.js'), 'utf8');
 
 function loadTemplate() {
   const end = utilsSource.indexOf('\nclass KnowledgeBaseIndexer');

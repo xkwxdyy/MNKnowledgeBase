@@ -1,10 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8');
-const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const build = require('../build/build.js');
 const types = ['定义','命题','例子','反例','归类','思想方法','问题','思路','作者','研究进展','论文','书作','文献','总结'];
 const rootNames = ['preExcerpt','classInput','readingAuto','defaultKnowledgeBase','supplementaryKnowledgeBase','researchProcess','historyArchive','literaturePaperLibrary','literatureBookLibrary'];
@@ -68,7 +68,7 @@ const restored = read(JSON.stringify({roots:{},rootsOrder:[],lastUsedRoot:'',ign
 assert.equal(restored.roots.default.id,references.roots.defaultKnowledgeBase);
 assert.equal(restored.ignorePrefix,true);
 assert.equal(r.local.get(key).includes('"roots":{}'),true,'recovery must not rewrite the original saved evidence');
-const originalCorpus = JSON.parse(fs.readFileSync(path.join(__dirname,'../resources/search/math-term-corpus.runtime.json'),'utf8'));
+const originalCorpus = JSON.parse(fs.readFileSync(resolveRuntimePath('resources/search/math-term-corpus.runtime.json'),'utf8'));
 const sense = originalCorpus.concepts[0].senses[0];
 const profile = { ...references, mathTermSourceNoteIds: { [sense.id]: ['fixture-origin'] } };
 const json = JSON.parse(build.runtimeContent('resources/search/math-term-corpus.runtime.json',profile));

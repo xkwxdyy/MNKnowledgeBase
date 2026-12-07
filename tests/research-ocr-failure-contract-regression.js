@@ -1,9 +1,10 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm')
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'), Core=require(path.join(root,'KnowledgeBaseResearchCore'))
-const source=fs.readFileSync(path.join(root,'utils.js'),'utf8')
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'), Core=require(resolveRuntimePath('KnowledgeBaseResearchCore.js', root))
+const source=fs.readFileSync(resolveRuntimePath('utils.js', root),'utf8')
 const existing=fs.readFileSync(path.join(__dirname,'research-ocr-recovery-regression.js'),'utf8')
-const shared=vm.createContext({vm,fs,path,root,source,Core,JSON,Promise})
+const shared=vm.createContext({vm,fs,path,root,source,Core,JSON,Promise,resolveRuntimePath})
 vm.runInContext(existing.slice(existing.indexOf('function fixture()'),existing.indexOf('\n;(async () =>')),shared)
 ;(async()=>{
  const h=shared.fixture(),calls=[]

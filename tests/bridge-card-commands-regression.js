@@ -1,5 +1,6 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,11 +9,11 @@ const { test } = require('node:test');
 
 const sourceRoot = path.resolve(__dirname, '..');
 const runtimeRoot = process.env.MNKB_BRIDGE_TEST_ROOT || sourceRoot;
-const mod = require(path.join(runtimeRoot, 'KnowledgeBaseBridgeCardCommands.js'));
+const mod = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js', runtimeRoot));
 const { COMMAND_ID, ADDON_OPTIONS_KEY, KEYS } = mod;
-const main = fs.readFileSync(path.join(runtimeRoot, 'main.js'), 'utf8');
-const utils = fs.readFileSync(path.join(runtimeRoot, 'utils.js'), 'utf8');
-const payload = JSON.parse(fs.readFileSync(path.join(sourceRoot, 'build/payload.json'), 'utf8'));
+const main = fs.readFileSync(resolveRuntimePath('main.js', runtimeRoot), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js', runtimeRoot), 'utf8');
+const payload = require('../build/build.js').loadPayload();
 assert.ok(payload.includes('KnowledgeBaseBridgeCardCommands.js'));
 assert.ok(main.includes("JSB.require('KnowledgeBaseBridgeCardCommands')"));
 assert.equal((main.match(/\bqueryCardCommandsForNote\s*:/g) || []).length, 1);
@@ -679,8 +680,8 @@ test('setWidth hard host failure never emits import-rollback wording and default
       },
     },
   });
-  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseBridgeActionMessage.js'), 'utf8'), sandbox);
-  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'KnowledgeBaseBridgeCardCommands.js'), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeActionMessage.js', runtimeRoot), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js', runtimeRoot), 'utf8'), sandbox);
   assert.equal(sandbox.KnowledgeBaseBridgeCardCommands.runCardCommandForNote(owner, COMMAND_ID, 'CARRIER'), false);
   assert.equal(errorLogCalls.length, 1);
   assert.equal(errorLogCalls[0].source, COMMAND_ID);

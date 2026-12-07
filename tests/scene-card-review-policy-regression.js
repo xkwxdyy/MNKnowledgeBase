@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 'use strict'
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const end = source.indexOf('\nclass KnowledgeBaseIndexer')
 assert.notEqual(end, -1, 'Cannot locate the real KnowledgeBaseTemplate class')
 const addonId = 'marginnote.extension.mnknowledgebase'

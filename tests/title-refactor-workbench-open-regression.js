@@ -1,12 +1,13 @@
 #!/usr/bin/env node
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs')
 const path = require('path')
 const assert = require('assert')
 
 const root = path.resolve(__dirname, '..')
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
-const controller = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8')
-const workbenchHtml = fs.readFileSync(path.join(root, 'title-refactor-workbench.html'), 'utf8')
+const main = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8')
+const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root), 'utf8')
+const workbenchHtml = fs.readFileSync(resolveRuntimePath('title-refactor-workbench.html', root), 'utf8')
 
 assert(main.includes('const TITLE_REFACTOR_MAX_CARDS = 3000'))
 assert(main.includes('const queue = [root]'))

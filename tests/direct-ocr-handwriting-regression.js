@@ -1,3 +1,4 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
@@ -5,9 +6,9 @@ const assert = require('assert');
 
 const addonRoot = path.join(__dirname, '..');
 const repositoryRoot = path.resolve(addonRoot, '..');
-const handwritingSource = fs.readFileSync(path.join(addonRoot, 'KnowledgeBaseHandwritingOCR.js'), 'utf8');
-const utilsSource = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
-const mainSource = fs.readFileSync(path.join(addonRoot, 'main.js'), 'utf8');
+const handwritingSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseHandwritingOCR.js', addonRoot), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', addonRoot), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js', addonRoot), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(repositoryRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',
@@ -39,9 +40,9 @@ function loadHandwritingService(mediaById = {}, runtime = {}) {
   };
   Object.assign(contextValues, runtime.globals || {});
   const context = vm.createContext(contextValues);
-  vm.runInContext(fs.readFileSync(path.join(addonRoot, 'KnowledgeBaseHandwritingDecoder.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseHandwritingDecoder.js', addonRoot), 'utf8'), context);
   vm.runInContext(`${handwritingSource}\nthis.service = KnowledgeBaseHandwritingOCR;`, context, {
-    filename: path.join(addonRoot, 'KnowledgeBaseHandwritingOCR.js'),
+    filename: resolveRuntimePath('KnowledgeBaseHandwritingOCR.js', addonRoot),
   });
   return context.service;
 }

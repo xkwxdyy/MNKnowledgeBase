@@ -1,9 +1,10 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('./support/integration-fs.js');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../toolbarUsageExport.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('toolbarUsageExport.js'), 'utf8');
 const files = new Map();
 const dirs = new Set(['/db', '/db/data', '/temp']);
 const timers = new Map();

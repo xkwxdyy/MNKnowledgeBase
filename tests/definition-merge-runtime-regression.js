@@ -1,10 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 
 function method(name) {
   const start = main.indexOf(`  MNKnowledgeBaseClass.prototype.${name} = `);
@@ -24,7 +23,7 @@ const methods = [
   'openDefinitionMergeWorkbench',
 ].map(method).join('\n');
 const coreSandbox = { window: {} };
-vm.runInNewContext(fs.readFileSync(path.join(root, 'scripts/definition-merge-workbench/core.js'), 'utf8'), coreSandbox);
+vm.runInNewContext(fs.readFileSync(resolveRuntimePath('scripts/definition-merge-workbench/core.js'), 'utf8'), coreSandbox);
 const Core = coreSandbox.window.DefinitionMergeCore;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 

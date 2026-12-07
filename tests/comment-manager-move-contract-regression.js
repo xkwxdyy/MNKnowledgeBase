@@ -1,7 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const move = require('../KnowledgeBaseCommentMove');
+const move = require(resolveRuntimePath('KnowledgeBaseCommentMove.js'));
 // Exhaustive small lists: preserve every item and both relative orders, even when
 // non-contiguous selections straddle the insertion point.
 for (let count=1;count<=7;count++) for(let mask=1;mask<(1<<count);mask++) for(let target=0;target<=count;target++) {
@@ -49,7 +50,7 @@ function checkRowMove({ selected = [], direction = 'down', edge = false, batch =
   };
   vm.createContext(ui);
   for (const file of ['actions-move.js', 'interactions.js', 'bridge-api.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/' + file), 'utf8'), ui);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath(`scripts/comment-manager/${file}`), 'utf8'), ui);
   }
   ui.Bridge = ui.window.Bridge;
   ui.updateUI = ui.applyCommentFilters = () => {};
@@ -90,14 +91,14 @@ for (const selected of [[0, 1], [0, 1, 3], [], [0], [1]]) {
     openCompactToolsPanel(panel) { calls.push([panel, ...ui.state.selectedIndices]); },
   };
   vm.createContext(ui);
-  vm.runInContext(fs.readFileSync(require.resolve('../scripts/comment-manager/actions-move.js'), 'utf8'), ui);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/comment-manager/actions-move.js'), 'utf8'), ui);
   ui.openMoveDestinationForComment(0);
   assert.deepEqual([...ui.state.selectedIndices], [0], 'row destination must never include other selected comments');
   assert.equal(ui.state.selectionAnchor, 0);
   assert.deepEqual(calls, [['organize', 0]]);
 }
 
-const source=fs.readFileSync(require.resolve('../knowledgebaseWebController.js'),'utf8');
+const source=fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'),'utf8');
 const start=source.indexOf('knowledgebaseWebController.prototype.moveCommentsToField =');
 const end=source.indexOf('\n/**',source.indexOf('knowledgebaseWebController.prototype.moveComments =',start));
 async function fixture({fail=false,wrong=false,swallow=false,skip=false,reverseFail=false}={}) {
@@ -121,7 +122,7 @@ async function fixture({fail=false,wrong=false,swallow=false,skip=false,reverseF
  const missing=await fixture();await assert.rejects(missing.controller.moveCommentsToField('fixture',[0],'缺失字段',true),/目标字段不存在/);
  const field=await fixture();const receipt=await field.controller.moveCommentsToField('fixture',[0],'证明',false);assert.deepEqual(Array.from(receipt.selectedIndices),[2]);
  // Strict reverse-link maintenance is opt-in; unrelated callers retain their behavior.
- const utils=fs.readFileSync(require.resolve('../utils.js'),'utf8');
+ const utils=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
  const methodStart=utils.indexOf('  static processExtractedMarginNoteLinks('),methodEnd=utils.indexOf('\n  static ',methodStart+10);
  const strictContext={MNNote:{new:()=>({appendNoteLink(){throw Error('reverse write failed');}})},KnowledgeBaseUtils:{addErrorLog(){}}};
  vm.createContext(strictContext);vm.runInContext('class Template {'+utils.slice(methodStart,methodEnd)+'}; this.Template=Template;',strictContext);

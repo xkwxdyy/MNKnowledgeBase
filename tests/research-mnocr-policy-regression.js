@@ -1,13 +1,14 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
-const Core = require('../KnowledgeBaseResearchCore')
+const Core = require(resolveRuntimePath('KnowledgeBaseResearchCore.js'))
 const root = path.join(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8')
 const existing = fs.readFileSync(path.join(__dirname, 'research-ocr-recovery-regression.js'), 'utf8')
-const shared = vm.createContext({ vm, fs, path, root, source, Core, JSON, Promise })
+const shared = vm.createContext({ vm, fs, path, root, source, Core, JSON, Promise, resolveRuntimePath })
 vm.runInContext(existing.slice(existing.indexOf('function fixture()'), existing.indexOf('\n;(async () =>')), shared)
 const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve() }
 

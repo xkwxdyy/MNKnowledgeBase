@@ -1,5 +1,6 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -8,8 +9,8 @@ const fs = require('./support/integration-fs');
 const read = file => fs.readFileSync(path.join(__dirname, file), 'utf8');
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
 const mnutils = read('../../mnutils/mnutils/mnutils.js');
-const main = read('../main.js');
-const utils = read('../utils.js');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 
 function between(source, from, to) {
   const start = source.indexOf(from);
@@ -29,8 +30,8 @@ async function run() {
       queries.push(page.dom.searchInput.value);
     },
   });
-  vm.runInContext(read('../scripts/search/bridge.js'), page);
-  vm.runInContext(read('../scripts/search/app-ui-bridge.js'), page);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/search/bridge.js'), 'utf8'), page);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-bridge.js'), 'utf8'), page);
   page.window.MNKB = { setSearchQuery: page.handleBridgeSetSearchQuery };
   let pending, plainPanels = 0;
   const host = {

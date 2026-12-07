@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
-const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'utils.js'),'utf8');
+const root=process.env.MNKB_TEST_ROOT || path.join(__dirname,'..'),source=fs.readFileSync(resolveRuntimePath('utils.js', root),'utf8');
 function method(name){const a=source.indexOf('  static '+name+'(');assert(a>=0,name);let b=source.indexOf('\n  static ',a+12);return source.slice(a,b<0?undefined:b).replace(/^  static /,'static ');}
 const test=vm.createContext({});vm.runInContext('class T{'+method('isLinkOnlyBulletCommentText')+method('moveTrailingContentToDefaultField')+method('mergeTemplateAndAutoMoveNoteContent')+'};this.T=T',test);const T=test.T;
 // Isolate legacy host/performance adapters; the real trailing mover and entry point remain under test.
@@ -13,7 +14,7 @@ for(const kind of ['drawingComment','imageCommentWithDrawing','mergedImageCommen
  T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true});assert.equal(note.comments[1],drawing);assert.equal(note.comments.at(-1),link);assert.equal(moves,1);T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true});assert.equal(moves,1,'repeat must not reassign old fields');
  note.comments=[proof,application,link,drawing];T.mergeTemplateAndAutoMoveNoteContent(note,false,{noteType:'命题',preserveExistingFieldContent:true,moveTrailingContent:false});assert.equal(note.comments.at(-1),drawing,'legacy migration keeps pre-assigned content');
 }
-const existing=fs.readFileSync(path.join(__dirname,'research-menu-refresh-regression.js'),'utf8'),shared=vm.createContext({vm,fs,path,root,source,console,assert});vm.runInContext(existing.slice(existing.indexOf('function fixture()'),existing.indexOf('\nconst presentation')),shared);
+const existing=fs.readFileSync(path.join(__dirname,'research-menu-refresh-regression.js'),'utf8'),shared=vm.createContext({vm,fs,path,root,source,console,assert,resolveRuntimePath});vm.runInContext(existing.slice(existing.indexOf('function fixture()'),existing.indexOf('\nconst presentation')),shared);
 (async()=>{
  const h=shared.fixture(),a=h.add('A'),b=h.add('B'),c=h.add('C'),other=h.add('OTHER');a.proof=['marginnote4app://note/B','marginnote4app://note/B','marginnote4app://note/A'];b.proof=['marginnote4app://note/C'];c.proof=['marginnote4app://note/B'];
  h.context.NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview',null,{note:b});h.calls.length=0;

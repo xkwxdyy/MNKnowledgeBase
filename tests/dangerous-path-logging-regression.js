@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('./support/integration-fs.js')
 const path = require('node:path')
@@ -8,8 +9,8 @@ const root = path.resolve(__dirname, '..', '..')
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8')
 
 const literature = read('mnliterature/utils.js')
-const knowledgeBase = read('mnknowledgebase/utils.js')
-const knowledgeBaseController = read('mnknowledgebase/knowledgebaseWebController.js')
+const knowledgeBase = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+const knowledgeBaseController = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8')
 const pinner = read('mnpinner/src/utils.js')
 const commentManager = fs.readFileSync(
   path.join(root, 'mncommentmanager', 'src', 'CommentMutations.js'),

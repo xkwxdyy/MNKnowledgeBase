@@ -1,9 +1,10 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const searchScriptsDir = path.join(__dirname, '..', 'scripts', 'search');
+const searchScriptsDir = path.dirname(resolveRuntimePath('scripts/search/app.js'));
 const querySource = fs.readFileSync(path.join(searchScriptsDir, 'app-filters-query.js'), 'utf8');
 const scoreSource = fs.readFileSync(path.join(searchScriptsDir, 'app-filters-score.js'), 'utf8');
 

@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const source = fs.readFileSync(require('node:path').join(__dirname, '../utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const begin = source.indexOf('  static getCardMigrationParent(');
 const end = source.indexOf('  static processOldTemplateCard(', begin);
 async function run(options = {}) {

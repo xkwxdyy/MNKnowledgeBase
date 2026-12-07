@@ -1,8 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
-const source = fs.readFileSync(path.join(__dirname, '../scripts/search/app-ui-interactions.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-interactions.js'), 'utf8');
 function harness() {
   const timers = new Map(); let timerId = 0;
   const requests = []; const listeners = {};

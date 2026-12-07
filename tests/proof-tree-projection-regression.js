@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const Core = require('../scripts/proof-structure-workbench/core');
+const Core = require('./support/proof-structure-core.js');
 
 const comment = (index, text, htmlMarkdownType) => ({
   index, text, htmlMarkdownType, detailedType: htmlMarkdownType ? 'markdownComment' : 'textComment',

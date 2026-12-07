@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 'use strict'
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 
-const root = path.resolve(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const clone = value => JSON.parse(JSON.stringify(value))
 const privateMarker = 'PRIVATE-FIXTURE-CONTENT-DO-NOT-LOG'
 const evidence = []

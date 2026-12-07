@@ -1,12 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
 const context = { console, setTimeout, clearTimeout, URL, KnowledgeBaseConfig: { getConfig: key => key === 'ocrFixedPostprocessEnabled' } };
 vm.createContext(context);
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
   source.slice(source.indexOf('const kbOCRConfig = {'), source.indexOf('\nclass KnowledgeBaseTemplate')) + '\n' +
   source.slice(source.indexOf('class KnowledgeBaseNetwork'), source.indexOf('\nclass KnowledgeBaseConfig')) + '\nthis.N=KnowledgeBaseNetwork;', context);
 const cases = [

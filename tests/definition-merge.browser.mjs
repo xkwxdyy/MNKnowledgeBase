@@ -1,3 +1,4 @@
+import { fulfillRuntimeRequest } from './support/runtime-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -52,10 +53,7 @@ try {
       unexpectedRequests.push(url.href);
       return route.abort();
     }
-    const target = path.resolve(root, decodeURIComponent(url.pathname.slice(1)));
-    if (!target.startsWith(root + path.sep)) return route.abort();
-    try { await route.fulfill({ path: target }); }
-    catch { await route.fulfill({ status: 404, body: 'Not found' }); }
+    return fulfillRuntimeRequest(route);
   });
   await context.addInitScript(() => {
     window.__nativeRequests = [];

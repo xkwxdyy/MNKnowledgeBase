@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const {harness} = require('./research-core-regression');
 (async () => {
@@ -26,7 +27,7 @@ const {harness} = require('./research-core-regression');
   mode='research';await assert.rejects(h.command('setInbox',{noteId:n.noteId}),/research-scene-inactive/);
   // Exercise the native facade rather than only the injected service dependencies.
   const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-  const code=fs.readFileSync(process.env.MN_READING_CORE || path.join(__dirname,'../KnowledgeBaseResearchCore.js'),'utf8');
+  const code=fs.readFileSync(process.env.MN_READING_CORE || resolveRuntimePath('KnowledgeBaseResearchCore.js'),'utf8');
   for(const currentMode of ['broad','intensive']) {
     const win={}, instance={window:win}, note={noteId:'native',note:{},notebookId:'study',colorIndex:10,noteURL:'marginnote4app://note/native',focusInMindMap(){}};
     const config={referenceNoteIds:{roots:{existing:'keep'},templates:{definition:'keep'}},readingFollowMode:true};let saves=0,review=false; const notifications=[];const controller={notebookController:{notebookId:'study'},isNoteInReview:()=>review};

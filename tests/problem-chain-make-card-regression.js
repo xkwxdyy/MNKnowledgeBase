@@ -1,11 +1,12 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const end = source.indexOf('\nclass KnowledgeBaseIndexer');
 assert.notStrictEqual(end, -1, 'Cannot locate KnowledgeBaseTemplate in utils.js');
 
@@ -344,7 +345,7 @@ assert.strictEqual(
   'cards below classification X must link to X through the ordinary rule',
 );
 
-const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(__dirname, '..', '..', 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

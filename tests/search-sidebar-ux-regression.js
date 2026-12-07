@@ -1,12 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
-const path = require('path');
 const assert = require('assert');
 
-const rootDir = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(rootDir, 'search.html'), 'utf8');
-const css = fs.readFileSync(path.join(rootDir, 'styles', 'search.css'), 'utf8');
-const layout = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-runtime-layout.js'), 'utf8');
-const events = fs.readFileSync(path.join(rootDir, 'scripts', 'search', 'app-runtime-events.js'), 'utf8');
+const html = fs.readFileSync(resolveRuntimePath('search.html'), 'utf8');
+const css = fs.readFileSync(resolveRuntimePath('styles/search.css'), 'utf8');
+const layout = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-layout.js'), 'utf8');
+const events = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-events.js'), 'utf8');
 
 assert.match(html, /id="sidebarWorkflowHint"/, 'sidebar must provide a next-step hint');
 assert.match(html, /id="sidebarEmptyGuide"/, 'empty selection must explain the first action');

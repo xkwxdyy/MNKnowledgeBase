@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
 const path = require('path');
 
@@ -27,7 +28,7 @@ new Function(script[1]);
 const embedded = script[1].match(/const embeddedPayload = JSON\.parse\(atob\('([^']+)'\)\)/);
 assert(embedded, 'prototype should embed a fixed-library fallback');
 const embeddedPayload = JSON.parse(Buffer.from(embedded[1], 'base64').toString('utf8'));
-const resourcePayload = JSON.parse(fs.readFileSync(path.join(root, 'resources/search/mnkb-synonym-library.json'), 'utf8'));
+const resourcePayload = JSON.parse(fs.readFileSync(resolveRuntimePath('resources/search/mnkb-synonym-library.json', root), 'utf8'));
 assert(embeddedPayload.groups.length === resourcePayload.groups.length, 'embedded fallback must contain every fixed-library group');
 assert(embeddedPayload.groups.some((group) => group.id === 'math-sot-convergence'), 'embedded fallback must retain the SOT group');
 

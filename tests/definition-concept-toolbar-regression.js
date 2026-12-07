@@ -1,10 +1,11 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('./support/integration-fs.js');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js'), 'utf8');
-const utils = fs.readFileSync(path.join(__dirname, '../utils.js'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 function between(input, start, end) {
  const i=input.indexOf(start), j=input.indexOf(end,i);assert(i>=0&&j>i);return input.slice(i,j);
 }
@@ -30,7 +31,7 @@ async function run(notes, available=true, service=null) {
  assert.equal(ctx.Service.queueDefinitionConcept({noteId:'D',colorIndex:2}),true);assert.equal(ctx.Service.queueDefinitionConcept({noteId:'P',colorIndex:1}),false);assert.deepEqual(received,['D']);
  const timers=[], presented=[], notes=[{noteId:'D1',colorIndex:2,title:'original',noteTitle:'original',comments:[]},{noteId:'D2',colorIndex:2,title:'original',noteTitle:'original',comments:[]}];
  let inUndo=false;
- const manager=require('../KnowledgeBaseDefinitionConcept').create({
+ const manager=require(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js')).create({
   capture:()=>({text:'Definition: A compact operator maps bounded sets to relatively compact sets.'}),getNote:id=>notes.find(n=>n.noteId===id),
   delay:ms=>new Promise(resolve=>timers.push({ms,resolve})),request:async()=>'{"titles":[{"zh":"紧算子","en":"compact operator"}]}',save(){},
   apply:async fn=>{inUndo=true;fn();inUndo=false;},setTitle:(note,title)=>{note.title=note.noteTitle=title;},

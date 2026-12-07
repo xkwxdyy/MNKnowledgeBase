@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
 
-const root = path.join(__dirname, '..')
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8')
-const commentCoreSource = fs.readFileSync(path.join(root, 'scripts', 'comment-manager', 'core.js'), 'utf8')
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8')
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8')
+const commentCoreSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/core.js'), 'utf8')
 
 function sourceSlice(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker)

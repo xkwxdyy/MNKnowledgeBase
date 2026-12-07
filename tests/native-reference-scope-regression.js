@@ -1,6 +1,7 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'KnowledgeBaseNativeReferences.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('KnowledgeBaseNativeReferences.js'), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const DEFAULT_ROWS = [
   { id: 'ROOT', studySetId: 'STUDY', zzindex: 0, originNoteId: null, groupNoteId: null, zType: 0 },

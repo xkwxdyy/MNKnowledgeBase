@@ -1,9 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
-const core = fs.readFileSync(path.join(__dirname, '../scripts/comment-manager/core.js'), 'utf8');
-const edit = fs.readFileSync(path.join(__dirname, '../scripts/comment-manager/actions-edit.js'), 'utf8');
+const core = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/core.js'), 'utf8');
+const edit = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/actions-edit.js'), 'utf8');
 const timers = [];
 const focusLog = [];
 const modals = [];

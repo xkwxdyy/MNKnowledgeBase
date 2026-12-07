@@ -1,7 +1,8 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const Core = require('../scripts/proof-structure-workbench/core');
+const Core = require('./support/proof-structure-core.js');
 
 const multiline = Core.describeComment({ index: 0, detailedType: 'markdownComment', htmlMarkdownType: 'goal', text: '<span id="goal">🎯 **总目标**\n\n$$x_1+x_2$$</span>' });
 assert.equal(multiline.body, '**总目标**\n\n$$x_1+x_2$$', '多行 HtmlMD 必须从原始 span 恢复完整正文');
@@ -32,7 +33,7 @@ const ordinary = Core.parsePayload({ field: { name: '原理', index: 0 }, commen
 assert.equal(ordinary.items.length, 100);
 assert.equal(ordinary.structuralCount, 0, '普通评论不能被伪造为数学推导步骤');
 
-const source = fs.readFileSync(require.resolve('../knowledgebaseWebController.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const start = source.indexOf('knowledgebaseWebController.prototype.loadProofStructureWorkbenchData =');
 const end = source.indexOf('knowledgebaseWebController.prototype.applyHtmlMDCommentUpdates', start);
 const timers = [];
@@ -94,7 +95,7 @@ controller.runJavaScript = async script => { injected.push(script); return accep
   assert.equal(timers.length, 0, '拒绝注入不得继续刷新');
   controller.runJavaScript = async () => { instance.currentProofStructureContext = { noteId: 'NEXT', fieldName: '证明' }; return true; };
   assert.equal((await controller.loadProofStructureWorkbenchData('NOTE', '证明')).reason, 'stale-proof-response');
-  const main = fs.readFileSync(require.resolve('../main.js'), 'utf8');
+  const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
   const openFrom = main.indexOf('  MNKnowledgeBaseClass.prototype.openProofStructureWorkbench =');
   const openTo = main.indexOf('  MNKnowledgeBaseClass.prototype.returnFromProofStructureWorkbench =', openFrom);
   context.MNKnowledgeBaseClass = function() {};

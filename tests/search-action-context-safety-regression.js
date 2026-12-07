@@ -1,12 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const root = path.resolve(__dirname, '..');
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const uiSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui.js'), 'utf8');
-const eventSource = fs.readFileSync(path.join(root, 'scripts/search/app-runtime-events.js'), 'utf8');
-const interactionSource = fs.readFileSync(path.join(root, 'scripts/search/app-ui-interactions.js'), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const uiSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui.js'), 'utf8');
+const eventSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-runtime-events.js'), 'utf8');
+const interactionSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-interactions.js'), 'utf8');
 
 function nativeHarness() {
   const notes = new Map(), wrappers = new Map(), dispatches = [], errors = [], links = [], refreshed = [], receipts = [];

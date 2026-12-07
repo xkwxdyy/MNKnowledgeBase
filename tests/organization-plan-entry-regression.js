@@ -1,7 +1,8 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm'), crypto = require('node:crypto');
-const Core = require('../KnowledgeBasePlanCore');
-const source = fs.readFileSync('KnowledgeBasePlanEntry.js', 'utf8');
+const Core = require(resolveRuntimePath('KnowledgeBasePlanCore.js'));
+const source = fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanEntry.js'), 'utf8');
 function base32Reference(hex) {
   const bits = [...Buffer.from(hex, 'hex')].map(byte => byte.toString(2).padStart(8, '0')).join('');
   let encoded = '';
@@ -298,7 +299,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.throws(() => recovery.entry.validateRequest({ ...capture, bindingHash: 'bad' }), /binding/);
   assert.throws(() => recovery.entry.validateRequest({ ...capture, path: '/arbitrary' }), /fields/);
   const legacyDigest = fixture(), localDigest = fixture();
-  const wasmDigest = require('../KnowledgeBasePlanDigest');
+  const wasmDigest = require(resolveRuntimePath('KnowledgeBasePlanDigest.js'));
   assert.equal(await wasmDigest.ready(), true);
   assert.equal(wasmDigest.backendName, 'hash-wasm@4.12.0');
   localDigest.context.KnowledgeBasePlanDigest = wasmDigest;

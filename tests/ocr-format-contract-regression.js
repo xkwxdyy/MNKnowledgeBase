@@ -1,12 +1,13 @@
 'use strict';
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('./support/integration-fs.js');
 const path = require('path');
 const vm = require('vm');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const utilsSource = fs.readFileSync(path.join(repoRoot, 'mnknowledgebase', 'utils.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(repoRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

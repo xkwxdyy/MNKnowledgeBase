@@ -1,11 +1,11 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const path = require('node:path');
-const planCore = require('../KnowledgeBasePlanCore.js');
-const digest = require('../KnowledgeBasePlanDigest.js');
-const sharedTree = require('../scripts/proof-structure-workbench/core.js');
+const planCore = require(resolveRuntimePath('KnowledgeBasePlanCore.js'));
+const digest = require(resolveRuntimePath('KnowledgeBasePlanDigest.js'));
+const sharedTree = require('./support/proof-structure-core.js');
 
 function fixture() {
   const registry = new Map(), receipts = new Map(), controls = { undoGroups: 0 };
@@ -85,8 +85,8 @@ function fixture() {
       KnowledgeBasePlanCore:planCore, KnowledgeBasePlanDigest:digest,
       KnowledgeBasePlanRuntime:{paths:()=>({directory:'/synthetic'}),writeJSON:(p,r)=>receipts.set(p,structuredClone(r)),readJSON:p=>structuredClone(receipts.get(p)||null)},
       MNNote:{new:id=>registry.get(id)}, MNUtil:{dbFolder:'/db',undoGrouping(fn){ controls.undoGroups++; return fn(); }}, console});
-    vm.runInContext(fs.readFileSync(path.join(__dirname,'../KnowledgeBaseProofMergeRecord.js'),'utf8'),ctx);
-    vm.runInContext(fs.readFileSync(path.join(__dirname,'../KnowledgeBaseProofRestore.js'),'utf8'),ctx);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseProofMergeRecord.js'),'utf8'),ctx);
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseProofRestore.js'),'utf8'),ctx);
     return ctx.KnowledgeBaseProofRestore;
   }
   return {runtime,root,left,right,retained,controls,payload,spec};

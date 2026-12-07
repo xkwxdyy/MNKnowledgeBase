@@ -1,11 +1,11 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const addonRoot = path.resolve(__dirname, '..');
-const utilsSource = fs.readFileSync(path.join(addonRoot, 'utils.js'), 'utf8');
-const mainSource = fs.readFileSync(path.join(addonRoot, 'main.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const configStart = utilsSource.indexOf('const kbOCRConfig = {');
 const configEnd = utilsSource.indexOf('\nclass KnowledgeBaseTemplate', configStart);
 const networkStart = utilsSource.indexOf('class KnowledgeBaseNetwork');
@@ -26,8 +26,8 @@ const context = {
   Number,
   Object,
   Promise,
-  KnowledgeBaseDefinitionConcept: require('../KnowledgeBaseDefinitionConcept'),
-  KnowledgeBaseOCRPostprocess: require('../KnowledgeBaseOCRPostprocess'),
+  KnowledgeBaseDefinitionConcept: require(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js')),
+  KnowledgeBaseOCRPostprocess: require(resolveRuntimePath('KnowledgeBaseOCRPostprocess.js')),
   MNUtil: { currentNotebookId: 'study' },
   RegExp,
   Set,
@@ -420,7 +420,7 @@ async function captureQuickReadingOCRRequest(needTranslation) {
     'quick reading must explicitly select the Unicode-only post-processing profile',
   );
   assert.match(mainSource, /processReadingFollowNote = async function\(note\) \{\s*return KnowledgeBaseResearchCore.getRuntime\(\).processExcerpt\(this, note\)/, 'Broad routing delegates to the shared guarded pipeline');
-  const core = fs.readFileSync(path.join(addonRoot, 'KnowledgeBaseResearchCore.js'), 'utf8');
+  const core = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js'), 'utf8');
   assert.match(core, /ocr: function \(instance, n, options\)[\s\S]*?instance.applyQuickReadingOCRToTitle/, 'Shared routing retains the dedicated OCR entry');
   assert.match(core, /await deps\.ocr[\s\S]*?deps\.convert[\s\S]*?await deps\.refresh/, 'Presentation follows OCR and conversion');
   assert.match(

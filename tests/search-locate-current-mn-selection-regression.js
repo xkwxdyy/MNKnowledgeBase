@@ -1,9 +1,10 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const read = (relativePath) => fs.readFileSync(resolveRuntimePath(relativePath, root), 'utf8');
 
 const html = read('search.html');
 const css = read('styles/search.css');

@@ -1,10 +1,9 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 let fixed = false;
 const copied = [], hud = [];
 const context = vm.createContext({
@@ -13,7 +12,7 @@ const context = vm.createContext({
   MNUtil: { getCurrentSelection: () => ({ image: 'fixture-image' }), copy: text => copied.push(text), showHUD: text => hud.push(text), stopHUD: async () => {} },
   MNNote: { getFocusNote: () => null },
 });
-vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
+vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
   source.slice(source.indexOf('const kbOCRConfig = {'), source.indexOf('\nclass KnowledgeBaseTemplate')) + '\n' +
   source.slice(source.indexOf('class KnowledgeBaseNetwork'), source.indexOf('\nclass KnowledgeBaseConfig')) + '\nthis.N = KnowledgeBaseNetwork;', context);
 const N = context.N, formatter = context.KnowledgeBaseOCRPostprocess;

@@ -1,112 +1,442 @@
 [
-  "KnowledgeBaseBridgeActionMessage.js",
-  "KnowledgeBaseBridgeResults.js",
-  "KnowledgeBaseBridgeExtractComments.js",
-  "KnowledgeBaseReviewDueQuery.js",
-  "KnowledgeBaseBridgeCardCommands.js",
-  "KnowledgeBaseCascadingMenu.js",
-  "KnowledgeBaseChapterPrep.js",
-  "KnowledgeBaseCommentMove.js",
-  "KnowledgeBaseExcerptRemoval.js",
-  "KnowledgeBaseSummaryCard.js",
-  "KnowledgeBaseSynonymPhrase.js",
-  "KnowledgeBaseDefinitionConcept.js",
-  "KnowledgeBaseHandwritingDecoder.js",
-  "KnowledgeBaseHandwritingOCR.js",
-  "KnowledgeBaseHandwritingPreview.js",
-  "KnowledgeBaseMergeHistory.js",
-  "KnowledgeBaseMergeTransaction.js",
-  "KnowledgeBaseNativeReferences.js",
-  "KnowledgeBaseOCRPostprocess.js",
-  "KnowledgeBaseOrganization.js",
-  "KnowledgeBaseOrganizationRuntime.js",
-  "KnowledgeBasePlanCore.js",
-  "KnowledgeBasePlanCreate.js",
-  "KnowledgeBasePlanDigest.js",
-  "KnowledgeBasePlanEntry.js",
-  "KnowledgeBasePlanIndexRecovery.js",
-  "KnowledgeBasePlanRuntime.js",
-  "KnowledgeBaseProofMergeRecord.js",
-  "KnowledgeBaseProofOrder.js",
-  "KnowledgeBaseProofRestore.js",
-  "KnowledgeBaseResearchAtoms.js",
-  "KnowledgeBaseResearchCore.js",
-  "KnowledgeBaseScopedPlan.js",
-  "KnowledgeBaseTitleRename.js",
-  "KnowledgeBaseUnifiedIndex.js",
-  "book-reading-library.html",
-  "scripts/book-reading-library.js",
-  "styles/book-reading-library.css",
-  "close.png",
-  "comment-manager.html",
-  "definition-merge-workbench.html",
-  "htmlmd-studio.html",
-  "knowledgebaseWebController.js",
-  "logo.png",
-  "main.js",
-  "mnaddon.json",
-  "proof-structure-workbench.html",
-  "question-research-workbench.html",
-  "resize.png",
-  "resources/search/math-term-corpus.runtime.js",
-  "resources/search/math-term-corpus.runtime.json",
-  "resources/search/mnkb-synonym-library.json",
-  "scripts/comment-manager/actions-danger.js",
-  "scripts/comment-manager/actions-edit.js",
-  "scripts/comment-manager/actions-merge.js",
-  "scripts/comment-manager/actions-move.js",
-  "scripts/comment-manager/actions-text-merge.js",
-  "scripts/comment-manager/boot.js",
-  "scripts/comment-manager/bridge-api.js",
-  "scripts/comment-manager/bridge-utils.js",
-  "scripts/comment-manager/core.js",
-  "scripts/comment-manager/data-fields.js",
-  "scripts/comment-manager/data-native.js",
-  "scripts/comment-manager/events-bind.js",
-  "scripts/comment-manager/events-list.js",
-  "scripts/comment-manager/interactions.js",
-  "scripts/comment-manager/render-cards.js",
-  "scripts/comment-manager/render-list.js",
-  "scripts/comment-manager/selection.js",
-  "scripts/definition-merge-workbench/app.js",
-  "scripts/definition-merge-workbench/core.js",
-  "scripts/htmlmd-studio/app.js",
-  "scripts/proof-structure-workbench/app.js",
-  "scripts/proof-structure-workbench/core.js",
-  "scripts/proof-structure-workbench/vendor/marked.js",
-  "scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js",
-  "scripts/question-research-workbench/app.js",
-  "scripts/question-research-workbench/core.js",
-  "scripts/search/app-ai-search.js",
-  "scripts/search/app-core.js",
-  "scripts/search/app-filters-presets.js",
-  "scripts/search/app-filters-query.js",
-  "scripts/search/app-filters-score.js",
-  "scripts/search/app-organization.js",
-  "scripts/search/app-runtime-data.js",
-  "scripts/search/app-runtime-events.js",
-  "scripts/search/app-runtime-layout.js",
-  "scripts/search/app-runtime-pagination.js",
-  "scripts/search/app-search-history.js",
-  "scripts/search/app-ui-bridge.js",
-  "scripts/search/app-ui-interactions.js",
-  "scripts/search/app-ui-results.js",
-  "scripts/search/app-ui.js",
-  "scripts/search/app.js",
-  "scripts/search/bridge.js",
-  "scripts/search/math-term-search-core.js",
-  "search.html",
-  "styles/comment-interactions.css",
-  "styles/comment-manager.css",
-  "styles/definition-merge-workbench.css",
-  "styles/htmlmd-studio.css",
-  "styles/organization.css",
-  "styles/proof-structure-workbench.css",
-  "styles/question-research-workbench.css",
-  "styles/search.css",
-  "styles/workbench-tokens.css",
-  "template-workbench.html",
-  "title-refactor-workbench.html",
-  "toolbarUsageExport.js",
-  "utils.js"
+  {
+    "source": "src/modules/KnowledgeBaseBridgeActionMessage.js",
+    "target": "KnowledgeBaseBridgeActionMessage.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBridgeCardCommands.js",
+    "target": "KnowledgeBaseBridgeCardCommands.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBridgeExtractComments.js",
+    "target": "KnowledgeBaseBridgeExtractComments.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBridgeResults.js",
+    "target": "KnowledgeBaseBridgeResults.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseCascadingMenu.js",
+    "target": "KnowledgeBaseCascadingMenu.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseChapterPrep.js",
+    "target": "KnowledgeBaseChapterPrep.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseCommentMove.js",
+    "target": "KnowledgeBaseCommentMove.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseDefinitionConcept.js",
+    "target": "KnowledgeBaseDefinitionConcept.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseExcerptRemoval.js",
+    "target": "KnowledgeBaseExcerptRemoval.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseHandwritingDecoder.js",
+    "target": "KnowledgeBaseHandwritingDecoder.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseHandwritingOCR.js",
+    "target": "KnowledgeBaseHandwritingOCR.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseHandwritingPreview.js",
+    "target": "KnowledgeBaseHandwritingPreview.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseMergeHistory.js",
+    "target": "KnowledgeBaseMergeHistory.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseMergeTransaction.js",
+    "target": "KnowledgeBaseMergeTransaction.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseNativeReferences.js",
+    "target": "KnowledgeBaseNativeReferences.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseOCRPostprocess.js",
+    "target": "KnowledgeBaseOCRPostprocess.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseOrganization.js",
+    "target": "KnowledgeBaseOrganization.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseOrganizationRuntime.js",
+    "target": "KnowledgeBaseOrganizationRuntime.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanCore.js",
+    "target": "KnowledgeBasePlanCore.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanCreate.js",
+    "target": "KnowledgeBasePlanCreate.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanDigest.js",
+    "target": "KnowledgeBasePlanDigest.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanEntry.js",
+    "target": "KnowledgeBasePlanEntry.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanIndexRecovery.js",
+    "target": "KnowledgeBasePlanIndexRecovery.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePlanRuntime.js",
+    "target": "KnowledgeBasePlanRuntime.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofMergeRecord.js",
+    "target": "KnowledgeBaseProofMergeRecord.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofOrder.js",
+    "target": "KnowledgeBaseProofOrder.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofRestore.js",
+    "target": "KnowledgeBaseProofRestore.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseResearchAtoms.js",
+    "target": "KnowledgeBaseResearchAtoms.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseResearchCore.js",
+    "target": "KnowledgeBaseResearchCore.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseReviewDueQuery.js",
+    "target": "KnowledgeBaseReviewDueQuery.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseScopedPlan.js",
+    "target": "KnowledgeBaseScopedPlan.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSummaryCard.js",
+    "target": "KnowledgeBaseSummaryCard.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSynonymPhrase.js",
+    "target": "KnowledgeBaseSynonymPhrase.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseTitleRename.js",
+    "target": "KnowledgeBaseTitleRename.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseUnifiedIndex.js",
+    "target": "KnowledgeBaseUnifiedIndex.js"
+  },
+  {
+    "source": "src/web/book-reading-library.html",
+    "target": "book-reading-library.html"
+  },
+  {
+    "source": "src/assets/close.png",
+    "target": "close.png"
+  },
+  {
+    "source": "src/web/comment-manager.html",
+    "target": "comment-manager.html"
+  },
+  {
+    "source": "src/web/definition-merge-workbench.html",
+    "target": "definition-merge-workbench.html"
+  },
+  {
+    "source": "src/web/htmlmd-studio.html",
+    "target": "htmlmd-studio.html"
+  },
+  {
+    "source": "src/knowledgebaseWebController.js",
+    "target": "knowledgebaseWebController.js"
+  },
+  {
+    "source": "src/assets/logo.png",
+    "target": "logo.png"
+  },
+  {
+    "source": "src/main.js",
+    "target": "main.js"
+  },
+  {
+    "source": "src/mnaddon.json",
+    "target": "mnaddon.json"
+  },
+  {
+    "source": "src/web/proof-structure-workbench.html",
+    "target": "proof-structure-workbench.html"
+  },
+  {
+    "source": "src/web/question-research-workbench.html",
+    "target": "question-research-workbench.html"
+  },
+  {
+    "source": "src/assets/resize.png",
+    "target": "resize.png"
+  },
+  {
+    "source": "src/resources/search/math-term-corpus.runtime.js",
+    "target": "resources/search/math-term-corpus.runtime.js"
+  },
+  {
+    "source": "src/resources/search/math-term-corpus.runtime.json",
+    "target": "resources/search/math-term-corpus.runtime.json"
+  },
+  {
+    "source": "src/resources/search/mnkb-synonym-library.json",
+    "target": "resources/search/mnkb-synonym-library.json"
+  },
+  {
+    "source": "src/web/scripts/book-reading-library.js",
+    "target": "scripts/book-reading-library.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/actions-danger.js",
+    "target": "scripts/comment-manager/actions-danger.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/actions-edit.js",
+    "target": "scripts/comment-manager/actions-edit.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/actions-merge.js",
+    "target": "scripts/comment-manager/actions-merge.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/actions-move.js",
+    "target": "scripts/comment-manager/actions-move.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/actions-text-merge.js",
+    "target": "scripts/comment-manager/actions-text-merge.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/boot.js",
+    "target": "scripts/comment-manager/boot.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/bridge-api.js",
+    "target": "scripts/comment-manager/bridge-api.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/bridge-utils.js",
+    "target": "scripts/comment-manager/bridge-utils.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/core.js",
+    "target": "scripts/comment-manager/core.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/data-fields.js",
+    "target": "scripts/comment-manager/data-fields.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/data-native.js",
+    "target": "scripts/comment-manager/data-native.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/events-bind.js",
+    "target": "scripts/comment-manager/events-bind.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/events-list.js",
+    "target": "scripts/comment-manager/events-list.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/interactions.js",
+    "target": "scripts/comment-manager/interactions.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/render-cards.js",
+    "target": "scripts/comment-manager/render-cards.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/render-list.js",
+    "target": "scripts/comment-manager/render-list.js"
+  },
+  {
+    "source": "src/web/scripts/comment-manager/selection.js",
+    "target": "scripts/comment-manager/selection.js"
+  },
+  {
+    "source": "src/web/scripts/definition-merge-workbench/app.js",
+    "target": "scripts/definition-merge-workbench/app.js"
+  },
+  {
+    "source": "src/web/scripts/definition-merge-workbench/core.js",
+    "target": "scripts/definition-merge-workbench/core.js"
+  },
+  {
+    "source": "src/web/scripts/htmlmd-studio/app.js",
+    "target": "scripts/htmlmd-studio/app.js"
+  },
+  {
+    "source": "src/web/scripts/proof-structure-workbench/app.js",
+    "target": "scripts/proof-structure-workbench/app.js"
+  },
+  {
+    "source": "src/web/scripts/proof-structure-workbench/core.js",
+    "target": "scripts/proof-structure-workbench/core.js"
+  },
+  {
+    "source": "src/web/scripts/proof-structure-workbench/vendor/marked.js",
+    "target": "scripts/proof-structure-workbench/vendor/marked.js"
+  },
+  {
+    "source": "src/web/scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js",
+    "target": "scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js"
+  },
+  {
+    "source": "src/web/scripts/question-research-workbench/app.js",
+    "target": "scripts/question-research-workbench/app.js"
+  },
+  {
+    "source": "src/web/scripts/question-research-workbench/core.js",
+    "target": "scripts/question-research-workbench/core.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-ai-search.js",
+    "target": "scripts/search/app-ai-search.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-core.js",
+    "target": "scripts/search/app-core.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-filters-presets.js",
+    "target": "scripts/search/app-filters-presets.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-filters-query.js",
+    "target": "scripts/search/app-filters-query.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-filters-score.js",
+    "target": "scripts/search/app-filters-score.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-organization.js",
+    "target": "scripts/search/app-organization.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-runtime-data.js",
+    "target": "scripts/search/app-runtime-data.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-runtime-events.js",
+    "target": "scripts/search/app-runtime-events.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-runtime-layout.js",
+    "target": "scripts/search/app-runtime-layout.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-runtime-pagination.js",
+    "target": "scripts/search/app-runtime-pagination.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-search-history.js",
+    "target": "scripts/search/app-search-history.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-ui-bridge.js",
+    "target": "scripts/search/app-ui-bridge.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-ui-interactions.js",
+    "target": "scripts/search/app-ui-interactions.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-ui-results.js",
+    "target": "scripts/search/app-ui-results.js"
+  },
+  {
+    "source": "src/web/scripts/search/app-ui.js",
+    "target": "scripts/search/app-ui.js"
+  },
+  {
+    "source": "src/web/scripts/search/app.js",
+    "target": "scripts/search/app.js"
+  },
+  {
+    "source": "src/web/scripts/search/bridge.js",
+    "target": "scripts/search/bridge.js"
+  },
+  {
+    "source": "src/web/scripts/search/math-term-search-core.js",
+    "target": "scripts/search/math-term-search-core.js"
+  },
+  {
+    "source": "src/web/search.html",
+    "target": "search.html"
+  },
+  {
+    "source": "src/web/styles/book-reading-library.css",
+    "target": "styles/book-reading-library.css"
+  },
+  {
+    "source": "src/web/styles/comment-interactions.css",
+    "target": "styles/comment-interactions.css"
+  },
+  {
+    "source": "src/web/styles/comment-manager.css",
+    "target": "styles/comment-manager.css"
+  },
+  {
+    "source": "src/web/styles/definition-merge-workbench.css",
+    "target": "styles/definition-merge-workbench.css"
+  },
+  {
+    "source": "src/web/styles/htmlmd-studio.css",
+    "target": "styles/htmlmd-studio.css"
+  },
+  {
+    "source": "src/web/styles/organization.css",
+    "target": "styles/organization.css"
+  },
+  {
+    "source": "src/web/styles/proof-structure-workbench.css",
+    "target": "styles/proof-structure-workbench.css"
+  },
+  {
+    "source": "src/web/styles/question-research-workbench.css",
+    "target": "styles/question-research-workbench.css"
+  },
+  {
+    "source": "src/web/styles/search.css",
+    "target": "styles/search.css"
+  },
+  {
+    "source": "src/web/styles/workbench-tokens.css",
+    "target": "styles/workbench-tokens.css"
+  },
+  {
+    "source": "src/web/template-workbench.html",
+    "target": "template-workbench.html"
+  },
+  {
+    "source": "src/web/title-refactor-workbench.html",
+    "target": "title-refactor-workbench.html"
+  },
+  {
+    "source": "src/modules/toolbarUsageExport.js",
+    "target": "toolbarUsageExport.js"
+  },
+  {
+    "source": "src/utils.js",
+    "target": "utils.js"
+  }
 ]

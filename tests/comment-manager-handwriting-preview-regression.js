@@ -1,21 +1,22 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
-const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-const controllerSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
-const dataSource = fs.readFileSync(path.join(root, 'scripts/comment-manager/data-native.js'), 'utf8');
-const rendererSource = fs.readFileSync(path.join(root, 'scripts/comment-manager/render-cards.js'), 'utf8');
-const cssSource = fs.readFileSync(path.join(root, 'styles/comment-manager.css'), 'utf8');
+const mainSource = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js', root), 'utf8');
+const dataSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/data-native.js', root), 'utf8');
+const rendererSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/render-cards.js', root), 'utf8');
+const cssSource = fs.readFileSync(resolveRuntimePath('styles/comment-manager.css', root), 'utf8');
 
 assert.match(mainSource, /getCommentManagerDrawingPreview/);
 assert.match(mainSource, /KnowledgeBaseHandwritingPreview\.renderMediaDataURI\(normalizedHash\)/);
 assert.match(mainSource, /rawComment\.drawing[\s\S]*?drawingPreviewDataURI/);
 assert.match(mainSource, /rawComment\.q_hpic\.drawing[\s\S]*?drawingPreviewDataURI/);
 assert.match(mainSource, /JSB.require\('KnowledgeBaseHandwritingPreview'\)/);
-assert(JSON.parse(fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8')).includes('KnowledgeBaseHandwritingPreview.js'));
+assert(require('../build/build.js').loadPayload().includes('KnowledgeBaseHandwritingPreview.js'));
 assert.match(controllerSource, /drawingHash:/);
 assert.match(controllerSource, /drawingPreview:/);
 assert.match(controllerSource, /coordinateHandwritingPreviewRefresh/);
@@ -152,7 +153,7 @@ const nativeContext = vm.createContext({
   KnowledgeBaseTemplate: { parseNoteComments() { return {htmlCommentsObjArr: []}; } },
 });
 for (const file of ['KnowledgeBaseHandwritingDecoder.js', 'KnowledgeBaseHandwritingPreview.js']) {
-  vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), nativeContext, {filename: file});
+  vm.runInContext(fs.readFileSync(resolveRuntimePath(file, root), 'utf8'), nativeContext, {filename: file});
 }
 const nativeStart = mainSource.indexOf('  MNKnowledgeBaseClass.prototype.getCommentRevisionForManager');
 const nativeEnd = mainSource.indexOf('\n  /**', mainSource.indexOf('  MNKnowledgeBaseClass.prototype.prepareCommentDataForManager', nativeStart));

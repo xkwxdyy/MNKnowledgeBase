@@ -1,10 +1,11 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8')
 const start = source.indexOf('  MNKnowledgeBaseClass.prototype.getReadingDateStr = function()')
 const end = source.indexOf('  MNKnowledgeBaseClass.prototype.getManagedAutomationModeKeys = function()', start)
 assert(start >= 0 && end > start)

@@ -1,13 +1,12 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.resolve(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'htmlmd-studio.html'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'scripts/htmlmd-studio/app.js'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'styles/htmlmd-studio.css'), 'utf8');
-const utils = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
+const html = fs.readFileSync(resolveRuntimePath('htmlmd-studio.html'), 'utf8');
+const app = fs.readFileSync(resolveRuntimePath('scripts/htmlmd-studio/app.js'), 'utf8');
+const css = fs.readFileSync(resolveRuntimePath('styles/htmlmd-studio.css'), 'utf8');
+const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 
 function extractStyleMap(source, markerRegex) {
   const match = source.match(markerRegex);
@@ -120,7 +119,7 @@ assert.match(app, /data-role="candidate-select"/);
 assert.match(app, /aria-pressed=/);
 assert.doesNotMatch(app, /\bcurrentMode\s*\(/, '快捷键提交不应调用未定义的 currentMode()');
 assert.match(html, /styles\/workbench-tokens\.css/);
-assert.match(fs.readFileSync(path.join(root, 'styles/workbench-tokens.css'), 'utf8'), /@media \(prefers-color-scheme: dark\)/);
+assert.match(fs.readFileSync(resolveRuntimePath('styles/workbench-tokens.css'), 'utf8'), /@media \(prefers-color-scheme: dark\)/);
 assert.match(css, /--page:\s*var\(--color-canvas\)/);
 assert.match(css, /min-height:\s*44px/);
 assert.match(css, /\.appearance-details:not\(\[open\]\) > \.appearance-panel/);

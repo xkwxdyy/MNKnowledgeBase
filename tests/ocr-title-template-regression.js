@@ -1,14 +1,13 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const path = require('node:path')
 const vm = require('node:vm')
-const root = path.resolve(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
 const logs = []
 const context = vm.createContext({ console: { log() {} }, Promise, Date, JSON })
-vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseDefinitionConcept.js'), 'utf8') + '\n' +
-  fs.readFileSync(path.join(root, 'KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
+vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseDefinitionConcept.js'), 'utf8') + '\n' +
+  fs.readFileSync(resolveRuntimePath('KnowledgeBaseOCRPostprocess.js'), 'utf8') + '\n' +
   source.slice(source.indexOf('const kbOCRConfig = {'), source.indexOf('\nclass KnowledgeBaseTemplate')) + '\n' +
   source.slice(source.indexOf('class KnowledgeBaseNetwork'), source.indexOf('\nclass KnowledgeBaseConfig')) + '\n' +
   'this.Network = KnowledgeBaseNetwork; this.Definition = KnowledgeBaseDefinitionConcept;', context)

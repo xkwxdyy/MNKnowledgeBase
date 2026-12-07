@@ -1,7 +1,8 @@
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
-const Core=require('../KnowledgeBasePlanCore'),copy=v=>JSON.parse(JSON.stringify(v));
-const source=fs.readFileSync('KnowledgeBaseScopedPlan.js','utf8'); let checks=0;
+const Core=require(resolveRuntimePath('KnowledgeBasePlanCore.js')),copy=v=>JSON.parse(JSON.stringify(v));
+const source=fs.readFileSync(resolveRuntimePath('KnowledgeBaseScopedPlan.js'),'utf8'); let checks=0;
 function fixture(options={}) {
  const window={},owner={window},files=new Map(),calls=[],nodes=new Map();
  for(const id of ['ROOT','A','B','C']) nodes.set(id,{noteId:id,notebookId:'STUDY',noteTitle:id,parentNote:null,childNotes:[],comments:[{type:'TextNote',text:'body-'+id}],excerptPic:id==='C'?'image-C':null});
@@ -14,7 +15,7 @@ function fixture(options={}) {
   MNUtil:{currentWindow:window,currentNotebookId:'STUDY',dbFolder:'/db',getNoteById:id=>nodes.get(id),undoGrouping(fn){calls.push(['group']);fn();},delay:async()=>{await new Promise(r=>setImmediate(r));}},MNNote:{new:n=>n},Application:{sharedInstance:()=>({refreshAfterDBChanged(){if(options.refreshFailure)throw Error('refresh-failed');}})}});
  owner.refreshSearchCardIndex=async(id,opts)=>{calls.push(['index',id,opts]);if(options.indexFailure)return {success:false};return {success:true};};
  const localRuntime=c.KnowledgeBasePlanRuntime;
- vm.runInContext(fs.readFileSync('KnowledgeBasePlanRuntime.js','utf8'),c);
+ vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBasePlanRuntime.js'),'utf8'),c);
  Object.assign(c.KnowledgeBasePlanRuntime,localRuntime);
  vm.runInContext(source,c);const api=c.KnowledgeBaseScopedPlan;
  const plan={schema:'mnkb.scoped-plan.v1',requestId:'scope-1',relationMode:'preserve-fields',indexSources:['intermediate'],operations:[{op:'move',noteId:'C',expectedTitle:'C',targetParentId:'B',expectedTargetTitle:'B'},{op:'rename',noteId:'C',expectedTitle:'C',title:'Measure space'}]};

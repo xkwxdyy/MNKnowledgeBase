@@ -1,11 +1,10 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const root = path.join(__dirname, '..');
-const utilsSource = fs.readFileSync(path.join(root, 'utils.js'), 'utf8');
-const nativeSource = fs.readFileSync(path.join(root, 'knowledgebaseWebController.js'), 'utf8');
+const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const nativeSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 
 function loadMNAI(scenario = {}) {
   const events = [];

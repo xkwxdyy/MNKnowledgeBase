@@ -1,9 +1,9 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'utils.js'), 'utf8');
+const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
 const configStart = source.indexOf('const kbOCRConfig = {');
 const configEnd = source.indexOf('\n\nclass KnowledgeBaseTemplate', configStart);
 

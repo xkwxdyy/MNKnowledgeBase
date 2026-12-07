@@ -1,11 +1,10 @@
 // Also runs against the exact unpacked candidate using MNKB_TEST_ROOT.
 'use strict';
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..');
-const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const a = main.indexOf('  MNKnowledgeBaseClass.prototype.openReadingSettingsMenuInternal =');
 const b = main.indexOf('  MNKnowledgeBaseClass.prototype.openMaintenanceMenu', a);
 assert(a > 0 && b > a);

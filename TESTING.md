@@ -10,7 +10,9 @@ npm test
 
 该入口要求 Node.js 24，依次运行离线清单中的脚本。测试不读取兄弟仓库或本机凭证文件。测试辅助数据使用合成卡片标识；基准测试辅助模块仅保留离线评分与候选构造函数。
 
-公开持续集成执行离线回归和本地打包。包体清单包括本地数学渲染资源，排除测试、审查资料和独立卡片盒项目。
+公开持续集成执行离线回归和本地打包。`build/payload.json` 将 `src/` 下的文件路径映射到包内路径。测试通过 `tests/support/runtime-paths.js` 按包内路径读取源码。支持外部路径或解包输入的测试可用 `MNKB_TEST_ROOT` 指定输入目录。构建清单包含本地数学渲染资源。
+
+使用 `npm run check:docs-hygiene` 运行 `tools/check-docs-hygiene.js` 检查现行文档。
 
 `tests/proof-merge-check-fold-regression.js` 直接加载生产合并与折叠代码，覆盖多层父子、同级卡片、主摘录差异、重复内容、标题和后续评论保留、字段移动、链接清理、原生空值及来源字段变更，并检查异常中止和原生折叠读回。模拟测试不能替代宿主显示、展开和撤销验收。
 
@@ -24,7 +26,7 @@ npm test
 npm run test:integration
 ```
 
-运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。定制项目路径沿用内部目录布局。
+运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`mntoolbar` 可指向包含 `xdyy_custom_actions_registry.js` 的插件目录或它的父目录。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。
 
 该入口仅验证已配置源码的互操作契约。缺少路径配置时，测试明确失败；公开持续集成不运行该套件，不要求访问私有源码。
 
@@ -34,7 +36,7 @@ npm run test:integration
 
 普通制卡修复须先在 Mac 验收候选包，覆盖与改动相关的常见卡尾排列，再交付 iPad 安装包。使用隔离卡片，先回读输入的原生评论类型和顺序，再用普通制卡入口核对字段归属、评论顺序、媒体标识及重复执行。记录 Mac 宿主版本、候选包摘要和验收结果。
 
-浏览器脚本保留在 `tests/*.browser.mjs`。运行环境需另外提供 Playwright 或 Playwright Core，以及可用浏览器。脚本顶部记录对应环境变量。浏览器测试使用模拟原生接口，不能替代 MarginNote 的实际运行验收。
+浏览器脚本保留在 `tests/*.browser.mjs`。运行环境需另外提供 Playwright 或 Playwright Core，以及可用浏览器。脚本顶部记录对应环境变量。浏览器测试按包内路径加载网页及资源，并使用模拟原生接口，不能替代 MarginNote 的实际运行验收。
 
 `definition-merge.browser.mjs` 通过 `DEFINITION_MERGE_PLAYWRIGHT` 指定 Playwright 模块，检查桌面与窄屏配对、预演、执行期间的操作限制、失败后刷新、回执匹配和交换限制。
 

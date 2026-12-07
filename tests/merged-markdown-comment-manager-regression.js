@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8')
+const read = (relativePath) => fs.readFileSync(resolveRuntimePath(relativePath, root), 'utf8')
 
 const actionsMerge = read('scripts/comment-manager/actions-merge.js')
 const actionsTextMerge = read('scripts/comment-manager/actions-text-merge.js')

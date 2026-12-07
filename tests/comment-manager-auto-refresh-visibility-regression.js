@@ -1,13 +1,12 @@
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
 
-const addonRoot = path.resolve(__dirname, '..');
-const bootSource = fs.readFileSync(path.join(addonRoot, 'scripts/comment-manager/boot.js'), 'utf8');
-const bridgeSource = fs.readFileSync(path.join(addonRoot, 'scripts/comment-manager/bridge-api.js'), 'utf8');
-const bridgeUtilsSource = fs.readFileSync(path.join(addonRoot, 'scripts/comment-manager/bridge-utils.js'), 'utf8');
-const controllerSource = fs.readFileSync(path.join(addonRoot, 'knowledgebaseWebController.js'), 'utf8');
+const bootSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/boot.js'), 'utf8');
+const bridgeSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/bridge-api.js'), 'utf8');
+const bridgeUtilsSource = fs.readFileSync(resolveRuntimePath('scripts/comment-manager/bridge-utils.js'), 'utf8');
+const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 
 function loadRefreshTimerHarness() {
   const start = bootSource.indexOf('const MANAGED_COMMENT_AUTO_REFRESH_INTERVAL = 2500;');

@@ -1,4 +1,5 @@
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const { harness } = require('./research-core-regression')
 async function run() {
@@ -66,7 +67,7 @@ async function testResearchMarkdownReceiver() {
   }
   const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
   const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
-  const core = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8')
+  const core = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', root), 'utf8')
   const start = core.indexOf('      ocr: function (instance, n, options) {')
   const end = core.indexOf('\n      convert:', start)
   assert(start >= 0 && end > start)
@@ -91,13 +92,13 @@ async function testResearchMarkdownReceiver() {
       assert.equal(context.KnowledgeBaseConfig.config.excerptOCRMode, globalMode, 'Never persist the automatic override')
     }
   }
-  const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+  const source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8')
   const recovery = fs.readFileSync(path.join(__dirname, 'research-ocr-recovery-regression.js'), 'utf8')
-  const fixtureContext = vm.createContext({ vm, fs, path, root, source, Core: require(path.join(root, 'KnowledgeBaseResearchCore')), Promise, JSON })
+  const fixtureContext = vm.createContext({ vm, fs, path, root, source, Core: require(resolveRuntimePath('KnowledgeBaseResearchCore.js', root)), Promise, JSON, resolveRuntimePath })
   vm.runInContext(recovery.slice(recovery.indexOf('function fixture()'), recovery.indexOf('\n;(async () =>')), fixtureContext)
   const h = fixtureContext.fixture(), Network = h.context.Network
   Object.assign(h.context.KnowledgeBaseConfig, { getResearchOCRModel: () => 'fixture-model', RESEARCH_OCR_FALLBACK: 'fixture-fallback' })
-  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
+  const main = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8')
   h.context.MNKnowledgeBaseClass = function () {}
   for (const method of ['applyOCRToTitleWithMode', 'applyQuickReadingOCRToTitle']) {
     const begin = main.indexOf('  MNKnowledgeBaseClass.prototype.' + method + ' =')
@@ -186,7 +187,7 @@ async function testReceiverChoice() {
 async function testReceiverTitleAndColor() {
   const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
   const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
-  const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+  const source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8')
   const start = source.indexOf('  static getNoteType(note, directly = false, bycolor = true) {')
   const end = source.indexOf('\n  /**', start)
   const colors = source.indexOf('  static getNoteTypeByColor(colorIndex) {')
@@ -221,7 +222,7 @@ async function testReceiverTitleAndColor() {
 async function testReceiverNotificationProtocol() {
   const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
   const root = process.env.MNKB_TEST_ROOT || path.join(__dirname, '..')
-  const source = fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8')
+  const source = fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', root), 'utf8')
   assert.equal(source.split('  var runtime\n').length, 2)
   const dictionary = fields => ({ objectForKey: key => fields[key] })
   for (const encoding of ['json', 'native']) for (const mode of [1, 2]) {

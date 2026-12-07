@@ -1,11 +1,12 @@
 // The same test runs against canonical sources and the exact unpacked scene payload.
 'use strict'
+const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const root = process.env.MNKB_TEST_ROOT || path.resolve(__dirname, '..')
-const source = fs.readFileSync(path.join(root, 'utils.js'), 'utf8')
+const source = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8')
 function fixture() {
   const calls = [], notes = new Map(), stored = new Map(), reviewed = new Set(), window = {}, instance = { window }
   let converted, made, deferred, applying = false, makeError, active = true
@@ -47,7 +48,7 @@ function fixture() {
       focusInMindMap: seconds => calls.push(['focus', id, seconds]) }
     notes.set(id, note); return note
   }
-  vm.runInContext(fs.readFileSync(path.join(root, 'KnowledgeBaseResearchCore.js'), 'utf8'), context)
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseResearchCore.js', root), 'utf8'), context)
   const core = context.module.exports.getRuntime()
   return { calls, T, context, add, core,
     command: note => core.dispatch(instance, { version: 1, requestId: 'make', command: 'makeCard', notebookId: 'study', payload: { noteId: note.noteId } }),

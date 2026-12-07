@@ -6,8 +6,8 @@ Before working in this repository, search upward from its Git root for a directo
 
 ## Source layout
 
-- Preserve `mnaddon.json` identity and version unless the requested change requires a release.
-- Runtime code is in root JavaScript files; root HTML panels use `scripts/`, `styles/`, and `resources/`.
+- Preserve `src/mnaddon.json` identity and version unless the requested change requires a release.
+- Runtime entry points live in `src/` and native modules in `src/modules/`. Web panels and their scripts and styles live in `src/web/`, icons in `src/assets/`, and search data in `src/resources/`. Maintenance scripts live in `tools/`.
 - This repository owns MN KnowledgeBase. The independent card-box addon and sibling plugin implementations belong to separate repositories.
 - Do not add credentials, local notebook identifiers, private review reports, build outputs, or machine-specific configuration to the public source.
 
@@ -16,7 +16,7 @@ Before working in this repository, search upward from its Git root for a directo
 - 快测：`node tests/{target}`、`npm run check:docs-hygiene`
 - 重测：`npm test`、`npm run test:integration`
 - 门禁：`npm test`、`npm run check:docs-hygiene`、`node build/build.js --public`（公开包）
-- 高风险：`build/payload.json`、`KnowledgeBaseUnifiedIndex.js`、`KnowledgeBaseOrganization*.js`、`KnowledgeBaseMerge*.js`、`KnowledgeBaseHandwritingOCR.js`
+- 高风险：`build/payload.json`、`src/modules/KnowledgeBaseUnifiedIndex.js`、`src/modules/KnowledgeBaseOrganization*.js`、`src/modules/KnowledgeBaseMerge*.js`、`src/modules/KnowledgeBaseHandwritingOCR.js`
 - 禁改：`docs/archive/`
 - 文件上限：`800`
 
@@ -34,7 +34,7 @@ Before working in this repository, search upward from its Git root for a directo
 - Use Node.js 24. See [TESTING.md](TESTING.md) for focused, offline, integration and browser checks.
 - Use `npm run pack:personal` for a configured package. Provide `reference-note-ids.local.json` in each worktree before building. A missing profile stops the build. Run the pre-delivery package verifier on the artifact before handoff.
 - Use `node build/build.js --public` to build an unconfigured package for public CI or release verification.
-- Packaging checks ZIP integrity and exact parity with the runtime payload in `build/payload.json` for the selected configuration. It never uploads, deploys, installs, or changes the addon version.
+- Packaging maps each `source` under `src/` to its existing archive `target` in `build/payload.json`. It checks ZIP integrity and exact parity with the selected configuration.
 - Cross-repository tests require explicit `MNKB_PROJECT_ROOTS` values and are separate from public CI.
 - Keep syntax, offline tests, integration tests, browser checks, package checks, and MarginNote device acceptance distinct in reports.
 
