@@ -14,6 +14,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
+    ensureProofApplicationLinks: new Set(['action', 'noteId', 'id']),
     toNoExcerpt: new Set(['action', 'noteId', 'id']),
     ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor', 'repairExistingOnly']),
     setWidth: new Set(['action', 'noteId', 'id', 'width']),

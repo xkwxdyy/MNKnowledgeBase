@@ -14,6 +14,7 @@ description: 仅在开发 MNKnowledgeBase 运行时、修改 Bridge 卡片命令
 - 扩展命令时，从 `src/modules/KnowledgeBaseBridgeCardCommands.js` 检查动作与参数白名单，以及查询与执行路径。只消费本插件控制卡的请求。核对当前窗口、数据库、学习集、目标原生笔记与包装对象的身份，写前重新读取宿主状态。WebView 投影、传入的 JSON 和其他插件的回执均不能证明目标属于当前请求。
 - 按位置移动或删除评论时传入并校验原生评论数 `expectedCount`。定向摘录另核对 `noteId`、物理 `excerptId`、一基索引和 `expectedRevision`，先 preview，确认后用新 `rpcId` 提交。批量删除须保留 LinkNote。
 - `src/modules/KnowledgeBaseSummaryCard.js` 要求显式 `allowSummary=true`（也接受 1）。只执行已支持的原位动作，保留原卡 ID、原生 LinkNote、概要卡片 URL 及受保护前缀顺序，保存后回读比对。整卡迁移禁止，定向摘录仅可预览。
+- 通过普通控制卡执行 `kbDispatchBridgeBroadcast`，提交 `ensureProofApplicationLinks` 并指定源卡 `noteId` 或 `id`。直接广播仅支持源卡自身承载待执行请求。概要源卡通过独立普通控制卡提交，无需 `allowSummary`。Bridge 显式启用 `skipSummaryTargets: true`，普通制卡和界面保留原有行为。回滚未核验时立即停止并返回 `saved: false`，省略数据库保存和刷新，检查或撤销本次操作后再重试。计数及回执见仓库 `TESTING.md` 的 Bridge 制卡回执一节。
 - 在当前数据库按 `rpcId` 持久认领并回读回执，同一编号不重复执行。对账学习集、控制卡、目标与动作。只有 `completed` 且 `resultNoteId` 已核实才计完成，替换卡片应使用实际结果 ID。`skipped` 表示跳过，`deferred` 表示未排队，识别结束后另发新编号。`running` 或 `error` 先核对现场，避免重复写入。
 
 ## 数据完整性与验证

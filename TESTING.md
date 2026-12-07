@@ -46,7 +46,17 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 7 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+
+写入证明或反例并归位后，在普通控制卡上写入 Bridge 请求，消息为 `mnknowledgebase?action=ensureProofApplicationLinks&noteId=<SOURCE_ID>`。`id` 是 `noteId` 的别名，须且只能提供其中一个。对该控制卡发起 `POST /notes/<CONTROL_ID>/addon-command`，传入 `addon: "marginnote.extension.mnknowledgebase"`、`commandId: "kbDispatchBridgeBroadcast"` 和 `confirm: true`。直接广播只在源卡自身是普通控制卡且已写入同一待执行请求时生效。概要源卡须通过独立的普通控制卡和显式卡片命令提交，无需 `allowSummary`。
+
+命令扫描「证明」和「反例」栏中的原生、Markdown 和 HTML 链接。普通栏头和自定义栏头均结束当前栏位。HTML 评论含有真实的笔记锚点时按正文处理，`html` 和 `htmlText` 中的 HTML 注释均不计作引用。普通 URL 与带 `/summary/0` 等后缀的 URL 按同一卡片 ID 去重，比较时忽略大小写。「应用」栏已有任一形态的反链就会跳过。Bridge 命令始终跳过概要目标卡，包括请求带有 `allowSummary=true` 的情况。普通制卡和界面调用沿用既有的概要目标卡行为，只有显式传入 `skipSummaryTargets: true` 的调用才启用保护。
+
+成功回执的 `resultNoteId` 是源卡 ID。`checked` 统计已检查的目标，`added` 统计已核验移入「应用」栏的链接，`skipped` 统计无需修改或已核验恢复原状的目标。写入失败且已核验恢复原状时，命令继续处理其它目标，成功写入仍会保存并刷新对应学习集。失败回执保留计数和 `failures`，每项包含 `targetNoteId` 与 `errorCode`。新增操作共用一个原生撤销组。
+
+若无法核验回滚，命令立即停止，返回 `BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED` 和 `saved: false`，并省略数据库保存和刷新。此时 `checked` 包含未能恢复的目标，`skipped` 不包含该目标，先前的 `added` 只表示当时已核验写入，现场可能仍有未保存变更。先检查或撤销本次操作，再决定是否重试。宿主保存失败时返回 `BRIDGE_DATABASE_SAVE_FAILED` 和 `saved: false`。使用 `node tests/bridge-proof-application-links-regression.js` 验证栏位边界、概要槽位、回滚、回执和重放。
+
+控制卡上的 `bridgeRpcResultId` 与请求编号一致时，可读取 `bridgeRpcResult` 中的终态 JSON。同一回执也保存在本机的请求回执目录中。使用有效的普通控制卡提交时，缺失或无效参数返回 `BRIDGE_INVALID_PARAMS`，源卡不存在或不在当前学习集返回 `BRIDGE_TARGET_UNAVAILABLE`。
 
 概要卡片的 `ensureTemplateFields` 从配置模板复制原生 RTF 栏头，并替换由旧版生成的无 RTF 同名栏头。单卡仅升级已有栏头时，使用 `ensureTemplateFields&noteId=<ID>&noteType=命题&allowSummary=true&repairExistingOnly=true&setColor=false`。已是原生 RTF 的栏头会跳过。验收时核对三条 `/summary/0` 和摘录 `LinkNote` 的绝对槽位、原有正文和媒体，以及原生 RTF 字节。
 
