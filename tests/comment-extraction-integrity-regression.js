@@ -14,17 +14,22 @@ const link = id => text('marginnote4app://note/' + id)
 const data = value => JSON.parse(JSON.stringify(value))
 
 function fixture(rows) {
-  const notes = new Map(), dialogs = [], notices = [], errors = []
+  const notes = new Map(), dialogs = [], dialogOptions = [], notices = [], errors = []
   const metrics = { clones: 0, wrapped: 0, focus: 0, refreshes: 0 }
   const native = { dbFolder: '/first', currentNotebookId: 'BOOK', delay: async () => {},
-    undoGrouping: action => action(), showHUD: msg => notices.push(msg), focusNoteInMindMapById() { metrics.focus++ } }
+    undoGrouping: action => action(), showHUD: msg => notices.push(msg),
+    addErrorLog: error => errors.push(error.message), typeOf: value => typeof value,
+    focusNoteInMindMapById() { metrics.focus++ } }
   const host = { currentManagedNote: null }
   const context = vm.createContext({ MNUtil: native, MNNote: { new: id => notes.get(id) },
-    UIAlertView: { showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(...args) { dialogs.push(args.at(-1)) } },
+    UIAlertView: { showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(...args) {
+      dialogOptions.push(args.at(-2))
+      dialogs.push(args.at(-1))
+    } },
     global: { MNKnowledgeBaseInstance: host }, knowledgebaseWebController: function () {} })
   vm.runInContext(read('KnowledgeBaseProofMergeRecord.js'), context)
   vm.runInContext(read('KnowledgeBasePlanCore.js'), context)
-  vm.runInContext(utils + '\nObject.assign(this,{T:KnowledgeBaseTemplate,U:KnowledgeBaseUtils})', context)
+  vm.runInContext(utils + '\nObject.assign(this,{T:KnowledgeBaseTemplate,U:KnowledgeBaseUtils,H:HtmlMarkdownUtils})', context)
   const { T, U } = context
   Object.assign(U, { log() {}, addErrorLog: e => errors.push(e.message) })
   const from = web.indexOf('knowledgebaseWebController.prototype.extractComments =')
@@ -57,7 +62,8 @@ function fixture(rows) {
       return copy
     }
     setAddonValueForKey(value,key) {
-      if (!options.ignoreMetadataRemoval) delete this.options['addon.marginnote.extension.mnknowledgebase'][key]
+      const namespace = 'addon.marginnote.extension.' + (options.activeAddon || 'mnknowledgebase')
+      if (!options.ignoreMetadataRemoval) delete (this.options[namespace] ||= {})[key]
       return true
     }
     delete() {
@@ -69,7 +75,8 @@ function fixture(rows) {
   host.currentManagedNote = note
   Object.assign(T, { toNoExcerptVersion: n => n, handleExtractedNoteLinks() {},
     parseNoteComments: n => ({htmlCommentsObjArr: [{excludingFieldBlockIndexArr: n.comments.map((_,i) => i)}]}) })
-  return { notes, note, Note, noteApi: context.MNNote, native, host, dialogs, errors, notices, T, options, controller, metrics }
+  return { notes, note, Note, noteApi: context.MNNote, native, host, dialogs, dialogOptions, errors, notices, T, options, controller, metrics,
+    api: context.H, installMergeTransaction: () => vm.runInContext(read('KnowledgeBaseMergeTransaction.js'), context) }
 }
 
 async function confirmations() {
@@ -308,6 +315,147 @@ async function proofMetadataExtraction() {
     assert.deepEqual(h.note.options,before)
   }
 }
-async function run() { await proofMetadataExtraction(); bridgeExtraction(); inputAndReceipts(); copying(); backlinks(); splitting(); await confirmations() }
-run().then(()=>console.log('comment extraction, copy integrity, split rollback, backlinks and delayed confirmations passed'))
-  .catch(e=>{console.error(e);process.exitCode=1})
+const knowledgeBaseNamespace = 'addon.marginnote.extension.mnknowledgebase'
+function toolbarExtractionFixture(rows) {
+  const h = fixture(rows)
+  h.Note.prototype.notebookId = 'BOOK'
+  h.note.options = { [knowledgeBaseNamespace]: { proofTreeRecord:'inherited', proofTreeRecordChunka0:'chunk', unrelated:'keep' } }
+  h.options.activeAddon = 'mntoolbar'
+  h.native.currentWindow = {}
+  const origin = {sourceWindow:h.native.currentWindow, notebookId:'BOOK', db:'/first'}
+  const actions = []
+  h.native.postNotification = (name, info) => {
+    assert.equal(name, 'AddonBroadcast')
+    assert.equal(info.message, 'mnknowledgebase?action=runToolbarKnowledgeOperation')
+    actions.push(h.api.toolbarKnowledgeRequest.action)
+    h.options.activeAddon = 'mnknowledgebase'
+    try { h.api.runToolbarKnowledgeOperation(h.native.currentWindow) }
+    finally { h.options.activeAddon = 'mntoolbar' }
+  }
+  return {h, origin, actions}
+}
+async function toolbarOwnedExtraction() {
+  const ns = knowledgeBaseNamespace
+  const setup = toolbarExtractionFixture
+  {
+    const {h} = setup([text('selected')])
+    // The old direct path attempts to clear KB metadata under Toolbar identity.
+    await h.T.performExtract(h.note, [0])
+    assert.match(h.errors.join(' '), /回读失败/)
+    assert.equal(h.note.childNotes.length, 0)
+  }
+  {
+    const {h, origin, actions} = setup([text('selected')])
+    const before = data(h.note.options)
+    h.api.requestToolbarKnowledgeOperation('manageComments', origin, h.note)
+    h.dialogs[0](null, 4) // last comment
+    h.dialogs[1](null, 3) // extract after the Back option
+    await Promise.resolve()
+    const [copy] = h.note.childNotes
+    assert.deepEqual(actions, ['manageComments', 'extractComments'])
+    assert.deepEqual(copy.comments, [text('selected')])
+    assert.deepEqual(copy.options, {[ns]:{unrelated:'keep'}})
+    assert.deepEqual(h.note.options, before)
+    assert.deepEqual(h.errors, [])
+  }
+  for (const owned of [false, true]) {
+    const heading = {type:'HtmlNote',text:'核心总结'}
+    const {h, origin} = setup([heading, text('selected')])
+    h.installMergeTransaction()
+    const target = new h.Note(targetId, [heading])
+    target.addChild(h.note)
+    const before = data(h.note.options)
+    let copied
+    Object.assign(h.native, {copyJSON() {}})
+    Object.assign(h.T, {
+      getNoteType: () => '定义',
+      getExcerptBlockIndexArr: () => [],
+      parseNoteComments(note) {
+        const end = note.comments.length
+        return {htmlCommentsObjArr: note.comments[0]?.type === 'HtmlNote' ? [{index:0,text:'核心总结',
+          includingFieldBlockIndexArr:Array.from({length:end}, (_,i)=>i),
+          excludingFieldBlockIndexArr:Array.from({length:end-1}, (_,i)=>i+1)}] : []}
+      },
+      removeUnnecessaryComments() {}, mergeTitleLinkWords() {}, updateAllIncomingLinks() {},
+      autoMoveNewContentToField() {}, cleanupExtractedContentLinks() {},
+    })
+    Object.assign(h.Note.prototype, {
+      noteURL: 'marginnote4app://note/fixture',
+      convertLinksToNewVersion() {}, cleanupBrokenLinks() {}, fixMergeProblematicLinks() {},
+      mergeInto(parent) {
+        if (this.noteId.startsWith('COPY-')) copied=data(this.options)
+        parent.comments.push(...this.comments)
+        this.delete()
+      },
+    })
+    const result = owned ? h.api.requestToolbarKnowledgeOperation('renewDuplicate', origin, h.note, targetId)
+      : h.T.renewKnowledgeNotes(target, h.note, {showHUD:false})
+    assert.equal(result.success, owned, result.error)
+    assert.deepEqual(h.note.options, before)
+    assert.deepEqual(target.comments, owned ? [heading,text('selected')] : [heading])
+    if (owned) assert.deepEqual(copied, {[ns]:{unrelated:'keep'}})
+    else assert.match(result.error, /回读失败/)
+  }
+}
+
+async function toolbarMultiSelectExtraction(toolbar, route) {
+  const rows = [text('first'), text('second'), text('third')]
+  const {h, actions} = toolbarExtractionFixture(rows)
+  const otherNamespace = 'addon.marginnote.extension.mntoolbar'
+  h.note.options[knowledgeBaseNamespace].proofTreeRecordChunkb3 = 'other chunk'
+  h.note.options[otherNamespace] = {proofTreeRecord:'toolbar value', unrelated:'toolbar metadata'}
+  const before = data(h.note.options)
+  const title = h.note.title
+  const registry = vm.runInNewContext(toolbar + '\nthis.__xdyyToolbarGlobal', {
+    MNUtil:h.native, HtmlMarkdownUtils:h.api,
+  })
+  assert.equal(await registry.executeCustomAction('manageCommentsByPopup', {focusNote:h.note}), true)
+  function choose(value) {
+    const choices = h.dialogOptions.at(-1)
+    const index = typeof value === 'number' ? value : choices.indexOf(value) + 1
+    assert.ok(index > 0 && index <= choices.length, [value, ...h.errors].join(' · '))
+    assert.equal(h.options.activeAddon, 'mntoolbar')
+    h.dialogs.at(-1)(null, index)
+  }
+  choose('✅ 多选评论内容')
+  if (route === 'range') {
+    choose('📍 选择范围')
+    choose('⬅️ 返回多选')
+    choose('📍 选择范围')
+    choose(2)
+    choose('⬅️ 返回第1步')
+    choose(2)
+    choose(3)
+    choose('📍 选择范围')
+    choose(1)
+    choose('⬅️ 返回多选')
+  } else if (route === 'manual') {
+    choose(4)
+    choose(6)
+  } else {
+    choose('☑️ 全选所有内容')
+  }
+  assert.deepEqual(actions, ['manageComments'], route)
+  choose('📤 提取选中项')
+  await Promise.resolve()
+  assert.deepEqual(actions, ['manageComments', 'extractComments'], [route, ...h.errors].join(' · '))
+  assert.equal(h.note.childNotes.length, 1, route)
+  const [copy] = h.note.childNotes
+  const selected = route === 'range' ? rows.slice(1) : route === 'manual' ? [rows[0], rows[2]] : rows
+  assert.deepEqual(copy.comments, selected, route)
+  assert.deepEqual(copy.options, {
+    [knowledgeBaseNamespace]:{unrelated:'keep'},
+    [otherNamespace]:before[otherNamespace],
+  }, route)
+  assert.deepEqual(h.note.comments, rows, route)
+  assert.deepEqual(h.note.options, before, route)
+  assert.equal(h.note.title, title, route)
+  assert.deepEqual(h.errors, [], route)
+}
+
+async function run() { await toolbarOwnedExtraction(); await proofMetadataExtraction(); bridgeExtraction(); inputAndReceipts(); copying(); backlinks(); splitting(); await confirmations() }
+module.exports = {toolbarMultiSelectExtraction}
+if (require.main === module) {
+  run().then(()=>console.log('comment extraction, copy integrity, split rollback, backlinks and delayed confirmations passed'))
+    .catch(e=>{console.error(e);process.exitCode=1})
+}

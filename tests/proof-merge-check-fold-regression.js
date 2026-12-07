@@ -243,6 +243,7 @@ function harness(options = {}) {
   assert.equal(typeof context.HtmlMarkdownUtils.runProofMergeWithCheckFolding, 'function');
   return {
     Note, template: context.KnowledgeBaseTemplate, api: context.HtmlMarkdownUtils, record: context.KnowledgeBaseProofMergeRecord, nativeCalls, wrapperCalls, fresh,
+    MNUtil: context.MNUtil,
     pendingCompletionIds: context.KnowledgeBaseTemplate.pendingIntermediateCompletionIds,
     captureMethods(notes) {
       return notes.flatMap(note => methodNames.map(name => ({ note, name, value: note[name], descriptor: Object.getOwnPropertyDescriptor(note, name) })));

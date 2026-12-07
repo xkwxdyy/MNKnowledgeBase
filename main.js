@@ -1975,6 +1975,9 @@ JSB.newAddon = function(mainPath){
             return ''
           }
           switch (action) {
+            case 'runToolbarKnowledgeOperation':
+              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window)
+              break;
             case 'batchRegexRenameTitles': {
               const rawIds = config.params.noteIds
               const noteIds = typeof rawIds === 'string' ? JSON.parse(rawIds) : rawIds

@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const fs = require('./support/integration-fs');
 const { harness, comment, check } = require('./proof-merge-check-fold-regression');
+const { toolbarMultiSelectExtraction } = require('./comment-extraction-integrity-regression');
 const read = name => fs.readFileSync(path.resolve(__dirname, name), 'utf8');
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
 const utils = read('../utils.js');
@@ -13,9 +14,9 @@ const moveStart = mnutils.indexOf('MNNote.prototype.moveCommentsByIndexArr =');
 const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');
 assert.ok(moveStart >= 0 && classEnd > 0);
 
-function fixture(title, record = true, nativeProvenance = true) {
+function fixture(title, record = true, nativeProvenance = true, owned = true) {
   const h = harness({ proofRecord: record, nativeProvenance });
-  const hud = [], backlinks = [], events = [], delayed = [], refreshed = [];
+  const hud = [], logs = [], backlinks = [], events = [], delayed = [], refreshed = [];
   let popup, groups = 0, insideGroup = false;
   const host = vm.createContext({
     global: {}, MNNote: h.Note, HtmlMarkdownUtils: h.api,
@@ -26,11 +27,31 @@ function fixture(title, record = true, nativeProvenance = true) {
         groups++; insideGroup = true;
         try { assert.equal(fn(), undefined); } finally { insideGroup = false; }
       },
+      log(entry) { logs.push(entry); },
       delay() { return new Promise(resolve => delayed.push(resolve)); },
       showHUD(message) { hud.push(String(message)); },
     },
     UIAlertView: { showWithTitleMessageStyleCancelButtonTitleOtherButtonTitlesTapBlock(...args) { popup = args.at(-1); } },
   });
+  if (owned) {
+    h.Note.prototype.notebookId = 'DEV';
+    Object.assign(h.MNUtil, {
+      currentNotebookId: 'DEV',
+      currentWindow: {},
+      dbFolder: '/dev',
+      undoGrouping: host.MNUtil.undoGrouping,
+      postNotification(name, { message }) {
+        assert.equal(name, 'AddonBroadcast');
+        assert.equal(message, 'mnknowledgebase?action=runToolbarKnowledgeOperation');
+        host.currentAddon = 'mnknowledgebase';
+        try { h.api.runToolbarKnowledgeOperation(this.currentWindow); }
+        finally { host.currentAddon = 'mntoolbar'; }
+      },
+    });
+    Object.assign(host.MNUtil, {currentNotebookId: 'DEV', currentWindow: h.MNUtil.currentWindow, dbFolder: '/dev'});
+  } else {
+    h.api.requestToolbarKnowledgeOperation = undefined;
+  }
   vm.runInContext(mnutils.slice(moveStart, mnutils.indexOf('\n/**', moveStart)), host);
   const Template = vm.runInContext(utils.slice(0, classEnd) + '\nKnowledgeBaseTemplate', host);
   Object.setPrototypeOf(h.template, Template);
@@ -73,11 +94,101 @@ function fixture(title, record = true, nativeProvenance = true) {
     check('checked'),
   ], { title }));
   const action = host.global.customActions.upwardMergeWithStyledCommentsAndMove;
-  return { h, root, child, lemma, hud, events, backlinks, delayed, refreshed, Template, host, actions: host.global.customActions, groups: () => groups,
+  return { h, root, child, lemma, hud, logs, events, backlinks, delayed, refreshed, Template, host, actions: host.global.customActions, groups: () => groups,
     run: () => action({ focusNote: root }), select: index => popup(null, index) };
 }
 
 (async () => {
+  for (const route of ['all', 'manual', 'range']) await toolbarMultiSelectExtraction(toolbar, route);
+  {
+    const f = fixture('', true, true, true);
+    f.child.comments.splice(0, f.child.comments.length, comment('first-step', '第一步推导', { markdown: true }));
+    f.root.addChild(new f.h.Note('CHILD-2', [
+      comment('second-step', '第二步推导', { markdown: true }),
+    ], { title: '' }));
+    // Native metadata writes are scoped to the currently executing addon.
+    const options = f.root.note.options = {};
+    f.root.note.setAddonValueForKey = function(value, key) {
+      const addon = f.host.currentAddon || 'mntoolbar';
+      const values = options['addon.marginnote.extension.' + addon] ||= {};
+      if (value === null) delete values[key]; else values[key] = value;
+      return true;
+    };
+    f.h.api.runToolbarKnowledgeOperation(f.h.MNUtil.currentWindow);
+    assert.equal(f.groups(), 0, 'A broadcast without a local request cannot mutate cards');
+    assert.equal(f.root.childNotes.length, 2);
+    await f.run();
+    assert.deepEqual(f.hud, []);
+    assert.equal(f.root.childNotes.length, 0);
+    assert.equal(f.h.record.records(f.root).length, 1);
+    assert.equal(options['addon.marginnote.extension.mntoolbar'], undefined);
+  }
+  for (const name of ['upwardMergeWithStyledComments', 'mergeIntoParentNoteAndMoveToProofArea']) {
+    const f = fixture('', true, true, true);
+    const note = name === 'upwardMergeWithStyledComments' ? f.root : f.child;
+    await f.actions[name]({ focusNote: note });
+    assert.deepEqual(f.hud, []);
+    assert.deepEqual(f.events, []);
+    assert.equal(f.groups(), 1);
+    assert.equal(f.root.childNotes.length, 0);
+    assert.equal(f.h.record.records(f.root).length, 1);
+  }
+  {
+    const f = fixture('', true, true, true);
+    f.h.MNUtil.postNotification = () => f.h.api.runToolbarKnowledgeOperation({});
+    await f.run();
+    assert.match(f.hud.join(' '), /知识库未执行操作/);
+    assert.equal(f.groups(), 0);
+    assert.equal(f.root.childNotes.length, 1);
+  }
+  for (const missing of [false, undefined, null]) {
+    for (const action of ['upwardMergeWithStyledCommentsAndMove', 'upwardMergeWithStyledComments',
+      'mergeIntoParentNoteAndMoveToProofArea', 'manageCommentsByPopup', 'renewKnowledgeNoteIntoParentNote']) {
+      const f = fixture('', true, true, false);
+      if (missing !== false) f.host.HtmlMarkdownUtils = missing;
+      const context = {focusNote: action.includes('ParentNote') ? f.child : f.root};
+      assert.equal(await f.host.global.executeCustomAction(action, context), action !== 'renewKnowledgeNoteIntoParentNote');
+      assert.equal(f.groups(), 0);
+      assert.equal(f.root.childNotes.length, 1);
+      assert.match(f.hud.join(' '), /安装或更新.*MNKnowledgeBase/);
+      assert.equal(f.logs.length, 1);
+      assert.equal(f.logs[0].level, 'ERROR');
+    }
+  }
+  for (const action of ['upwardMergeWithStyledCommentsAndMove', 'upwardMergeWithStyledComments']) {
+    for (const key of ['currentWindow', 'currentNotebookId', 'dbFolder']) {
+      const f = fixture('分步证明');
+      await f.actions[action]({focusNote: f.root});
+      f.host.MNUtil[key] = f.h.MNUtil[key] = 'changed';
+      await f.select(3);
+      assert.equal(f.groups(), 0);
+      assert.equal(f.root.childNotes.length, 1);
+      assert.match(f.hud.join(' '), /已切换/);
+    }
+  }
+  {
+    const f = fixture('分步证明');
+    await f.run();
+    f.h.MNUtil.postNotification = () => {
+      f.h.MNUtil.dbFolder = '/other';
+      f.h.api.runToolbarKnowledgeOperation(f.h.MNUtil.currentWindow);
+    };
+    await f.select(3);
+    assert.match(f.hud.join(' '), /数据库已切换/);
+    assert.equal(f.groups(), 0);
+    assert.equal(f.root.childNotes.length, 1);
+  }
+  {
+    const f = fixture('');
+    let pending;
+    f.h.MNUtil.undoGrouping = fn => { pending = fn; };
+    await f.run();
+    assert.match(f.hud.join(' '), /撤销分组未同步执行/);
+    pending();
+    assert.equal(f.root.childNotes.length, 1);
+    assert.equal(f.h.record.records(f.root).length, 0);
+    assert.deepEqual(f.events, []);
+  }
   for (const title of ['', '分步证明']) for (const record of [true, false]) {
     const f = fixture(title, record);
     await f.run();
@@ -99,7 +210,7 @@ function fixture(title, record = true, nativeProvenance = true) {
     assert.deepEqual(tags.filter(t => ['tail', 'new', 'inline', 'checked'].includes(t)), ['tail', 'new', 'inline', 'checked']);
     assert.deepEqual(f.root.comments.filter(c => c.collapsed).map(c => c.testTag), ['new', 'inline', 'checked']);
     assert.equal(f.root.comments.some(c => c.text.includes('分步证明') && !c.text.includes('<!--') && c.text.includes('level1')), !!title);
-    if (record) assert.ok(f.root.comments.slice(0, application).some(c => f.h.record.isMarker(c.text)));
+    if (record) assert.equal(f.h.record.records(f.root).length, 1);
   }
   for (const operation of ['cancel', 'protect', 'fail-fold']) {
     const f = fixture('步骤'), before = f.root.comments.map(c => c.text);
@@ -215,14 +326,14 @@ function fixture(title, record = true, nativeProvenance = true) {
     const field = f.Template.findFieldObjectByNormalizedName(f.root, '证明');
     const indices = Array.from(field.excludingFieldBlockIndexArr);
     const tags = indices.map(i => f.root.comments[i].testTag);
-    assert.deepEqual(tags.slice(0, -1), hasExcerpt ? ['existing', 'excerpt:CHILD', 'new', 'inline', 'checked'] : ['existing', 'new']);
+    assert.deepEqual(tags, hasExcerpt ? ['existing', 'excerpt:CHILD', 'new', 'inline', 'checked'] : ['existing', 'new']);
     const record = f.h.record.resolve(f.root, f.root.MNComments.map((_, index) => ({ index })), indices, f.Template);
     assert.deepEqual(Array.from(record.warnings), []);
     assert.equal(record.groups.length, 1);
-    assert.deepEqual(Array.from(record.groups[0].consumeIndices, i => f.root.comments[i].testTag), tags.slice(1, -1));
+    assert.deepEqual(Array.from(record.groups[0].consumeIndices, i => f.root.comments[i].testTag), tags.slice(1));
     assert.equal(f.root.comments[0].testTag, 'parent-excerpt');
     assert.deepEqual(f.root.comments.slice(-3).map(c => c.testTag), ['application', 'tail', 'standalone']);
-    assert.deepEqual(f.root.comments.filter(c => c.collapsed).map(c => c.testTag), hasCheck ? tags.slice(1, -1) : []);
+    assert.deepEqual(f.root.comments.filter(c => c.collapsed).map(c => c.testTag), hasCheck ? tags.slice(1) : []);
   }
   {
     const f = fixture('', true, false);

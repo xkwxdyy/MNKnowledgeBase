@@ -345,3 +345,72 @@ assert.deepEqual(mixed.childNotes.map(n=>n.comments[0].text),['MIXED','DONOR']);
     assert.ok(copy.comments.some(c=>c.text==='子卡正文'));
   }
 }
+
+// An ordinary proposition with two untitled color-3 leaves, each
+// containing a single multi-line Markdown proof and no excerpt or field header.
+{
+  const root = new Note('PROPOSITION', [
+    comment('proof', '证明', { type: 'HtmlNote' }),
+    comment('existing-proof', '> **已知** 取值于可逆元群。\n\n母卡已有证明。', { markdown: true }),
+    comment('thoughts', '相关思考', { type: 'HtmlNote' }),
+    comment('keywords', '关键词', { type: 'HtmlNote' }),
+    comment('links', '相关链接', { type: 'HtmlNote' }),
+    link('related', 'RELATED'),
+    comment('application', '应用', { type: 'HtmlNote' }),
+    link('application-link', 'APPLICATION'),
+  ], { title: '【命题】取逆映射全纯', knowledge: true });
+  root.notebookId = 'DEV';
+  const createChildNote = root.createChildNote;
+  root.createChildNote = function(config) {
+    const child = createChildNote.call(this, config);
+    child.notebookId = this.notebookId;
+    return child;
+  };
+  const clone = root.clone;
+  root.clone = function() {
+    const child = clone.call(this);
+    child.notebookId = this.notebookId;
+    return child;
+  };
+  for (let index = 1; index <= 2; index++) {
+    const part = root.addChild(new Note('UNTITLED-' + index, [
+      comment('derivation-' + index, '> **已知** 复单位代数。\n\n**求证** 取逆映射全纯。\n\n推导 ' + index, { markdown: true }),
+    ], { title: '' }));
+    part.colorIndex = 3;
+  }
+  const wrongNamespace = { proofTreeRecord: '{"pending":true}' };
+  root.note.options = { 'addon.marginnote.extension.mntoolbar': wrongNamespace };
+  let addon = 'mntoolbar';
+  const previous = root.note.setAddonValueForKey;
+  root.note.setAddonValueForKey = function(value, key) {
+    if (addon === 'mnknowledgebase') return previous.call(this, value, key);
+    wrongNamespace[key] = value;
+    return true;
+  };
+  const originalTree = root.childNotes.map(childData);
+  const originalFields = root.comments.map(c => [c.type, c.text, c.markdown, c.noteid]);
+  Object.assign(host.MNUtil, {
+    currentNotebookId: 'DEV',
+    currentWindow: {},
+    dbFolder: '/dev',
+    postNotification(name, { message }) {
+      assert.equal(name, 'AddonBroadcast');
+      assert.equal(message, 'mnknowledgebase?action=runToolbarKnowledgeOperation');
+      addon = 'mnknowledgebase';
+      try { host.api.runToolbarKnowledgeOperation(this.currentWindow); }
+      finally { addon = 'mntoolbar'; }
+    },
+  });
+  const proofPayload = () => app.prepareProofStructureWorkbenchData(root, '证明');
+  assert.equal(host.api.requestToolbarKnowledgeOperation('moveProof', {sourceWindow:host.MNUtil.currentWindow, notebookId:'DEV', db:'/dev'}, root), true);
+  assert.equal(root.childNotes.length, 0);
+  assert.equal(host.record.records(root)[0].nodes.length, 2);
+  assert.deepEqual(wrongNamespace, { proofTreeRecord: '{"pending":true}' });
+  addon = 'mnknowledgebase';
+  const plan = runtime.prepare(root, proofPayload());
+  assert.equal(runtime.apply(root, plan, proofPayload).createdCount, 2);
+  assert.deepEqual(root.childNotes.map(childData), originalTree);
+  assert.deepEqual(root.comments.map(c => [c.type, c.text, c.markdown, c.noteid]), originalFields);
+  assert.equal(host.record.records(root).length, 0);
+  assert.deepEqual(wrongNamespace, { proofTreeRecord: '{"pending":true}' });
+}

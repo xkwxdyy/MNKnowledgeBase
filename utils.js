@@ -10304,6 +10304,7 @@ class KnowledgeBaseTemplate {
 
   static renewKnowledgeNotes(targetNote, sourceNote, options = {}) {
     try {
+      options.checkContext?.();
       let mergeOptions = options;
       let repairTargetTemplateRole = "";
       if (typeof KnowledgeBaseMergeTransaction !== "undefined" && typeof KnowledgeBaseMergeTransaction.prepareBeforeUndoGroup === "function") {
@@ -10333,6 +10334,7 @@ class KnowledgeBaseTemplate {
         if (!accepting || entered) return;
         entered = true;
         try {
+          options.checkContext?.();
           if (repairTargetTemplateRole) {
             this.ensureLegacyCardTemplate(targetNote, repairTargetTemplateRole, { preserveLinks: true });
           }
@@ -13420,9 +13422,11 @@ class KnowledgeBaseTemplate {
    * @param {Set} selectedIndices - 已选中的索引集合
    * @param {Function} callback - 回调函数，参数为选中的索引数组
    * @param {Function} previousDialog - 返回上一层的函数
+   * @param {Function} extract - 提取选中评论的函数
    */
-  static showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog = null) {
-    const redraw = () => this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog);
+  static showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog = null,
+    extract = (card, indices) => this.performExtract(card, indices)) {
+    const redraw = () => this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, callback, previousDialog, extract);
     const useSelection = action => {
       if (!selectedIndices.size) {
         MNUtil.showHUD("没有选中任何内容");
@@ -13442,7 +13446,7 @@ class KnowledgeBaseTemplate {
       else commentOptions.forEach(item => selectedIndices.add(item.index));
       redraw();
     });
-    add("📍 选择范围", () => this.showRangeSelectDialog(note, commentOptions, selectedIndices, previousDialog));
+    add("📍 选择范围", () => this.showRangeSelectDialog(note, commentOptions, selectedIndices, redraw));
     add("🔄 反选", () => {
       commentOptions.forEach(item => toggle(item.index));
       redraw();
@@ -13456,7 +13460,7 @@ class KnowledgeBaseTemplate {
     if (previousDialog) add("⬅️ 返回上一层", previousDialog);
     add("──────────────", redraw);
     add("➡️ 移动选中项", () => useSelection(indices => this.showMoveTargetSelectionDialog(note, indices, redraw)));
-    add("📤 提取选中项", () => useSelection(indices => this.performExtract(note, indices)));
+    add("📤 提取选中项", () => useSelection(indices => extract(note, indices)));
     add("🗑️ 删除选中项", () => useSelection(indices => this.showDeleteConfirmDialog(note, indices, redraw)));
     this.showCommentManagementDialog(note, "选择要移动的内容", `已选中 ${selectedIndices.size}/${commentOptions.length} 项`,
       0, "取消", entries.map(entry => entry.label), (_, index) => {
@@ -13472,18 +13476,18 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} note - 笔记对象
    * @param {Array} commentOptions - 所有评论选项
    * @param {Set} selectedIndices - 当前已选中的索引集合
-   * @param {Function} previousDialog - 返回上一层的函数
+   * @param {Function} redraw - 重绘原多选对话框
    */
-  static showRangeSelectDialog(note, commentOptions, selectedIndices, previousDialog) {
+  static showRangeSelectDialog(note, commentOptions, selectedIndices, redraw) {
     // 检查是否有足够的评论进行范围选择
     if (commentOptions.length < 2) {
       MNUtil.showHUD("评论数量不足，至少需要 2 条评论才能进行范围选择");
-      this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
+      redraw();
       return;
     }
     
     // 第一阶段：选择起始位置
-    this.showStartPositionDialog(note, commentOptions, selectedIndices, previousDialog);
+    this.showStartPositionDialog(note, commentOptions, selectedIndices, redraw);
   }
 
   /**
@@ -13492,9 +13496,9 @@ class KnowledgeBaseTemplate {
    * @param {MNNote} note - 笔记对象
    * @param {Array} commentOptions - 所有评论选项
    * @param {Set} selectedIndices - 当前已选中的索引集合
-   * @param {Function} previousDialog - 返回上一层的函数
+   * @param {Function} redraw - 重绘原多选对话框
    */
-  static showStartPositionDialog(note, commentOptions, selectedIndices, previousDialog) {
+  static showStartPositionDialog(note, commentOptions, selectedIndices, redraw) {
     // 构建显示选项
     let displayOptions = commentOptions.map((item) => {
       return item.display;
@@ -13510,16 +13514,8 @@ class KnowledgeBaseTemplate {
       "取消",
       displayOptions,
       (alert, buttonIndex) => {
-        if (buttonIndex === 0) {
-          // 取消，返回多选对话框
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          return;
-        }
-        
-        if (buttonIndex === displayOptions.length) {
-          // 返回多选
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          return;
+        if (buttonIndex === 0 || buttonIndex === displayOptions.length) {
+          return redraw();
         }
         
         // 用户选择了起始位置
@@ -13527,7 +13523,7 @@ class KnowledgeBaseTemplate {
         const startComment = commentOptions[startIndex];
         
         // 进入第二阶段：选择结束位置
-        this.showEndPositionDialog(note, commentOptions, selectedIndices, startComment, previousDialog);
+        this.showEndPositionDialog(note, commentOptions, selectedIndices, startComment, redraw);
       }
     );
   }
@@ -13539,9 +13535,9 @@ class KnowledgeBaseTemplate {
    * @param {Array} commentOptions - 所有评论选项
    * @param {Set} selectedIndices - 当前已选中的索引集合
    * @param {Object} startComment - 起始评论对象
-   * @param {Function} previousDialog - 返回上一层的函数
+   * @param {Function} redraw - 重绘原多选对话框
    */
-  static showEndPositionDialog(note, commentOptions, selectedIndices, startComment, previousDialog) {
+  static showEndPositionDialog(note, commentOptions, selectedIndices, startComment, redraw) {
     // 构建显示选项，高亮起始位置和提供范围预览
     let displayOptions = commentOptions.map((item) => {
       let prefix = "";
@@ -13570,21 +13566,13 @@ class KnowledgeBaseTemplate {
       "取消",
       displayOptions,
       (alert, buttonIndex) => {
-        if (buttonIndex === 0) {
-          // 取消，返回多选对话框
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          return;
-        }
-        
-        if (buttonIndex === displayOptions.length) {
-          // 返回多选
-          this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
-          return;
+        if (buttonIndex === 0 || buttonIndex === displayOptions.length) {
+          return redraw();
         }
         
         if (buttonIndex === displayOptions.length - 1) {
           // 返回第1步
-          this.showStartPositionDialog(note, commentOptions, selectedIndices, previousDialog);
+          this.showStartPositionDialog(note, commentOptions, selectedIndices, redraw);
           return;
         }
         
@@ -13599,7 +13587,7 @@ class KnowledgeBaseTemplate {
         const rangeSize = Math.abs(endComment.index - startComment.index) + 1;
         MNUtil.showHUD(`已选择范围：#${Math.min(startComment.index, endComment.index) + 1} 到 #${Math.max(startComment.index, endComment.index) + 1}，共 ${rangeSize} 条评论`);
         
-        this.showCommentMultiSelectDialog(note, commentOptions, selectedIndices, null, previousDialog);
+        redraw();
       }
     );
   }
@@ -13699,19 +13687,19 @@ class KnowledgeBaseTemplate {
   /**
    * 通过弹窗管理评论（移动或删除）
    */
-  static manageCommentsByPopup(note) {
+  static manageCommentsByPopup(note, extract = (card, indices) => this.performExtract(card, indices)) {
     const count = note?.comments?.length;
     if (!count) {
       MNUtil.showHUD("当前卡片没有评论");
       return;
     }
-    const back = () => this.manageCommentsByPopup(note);
+    const back = () => this.manageCommentsByPopup(note, extract);
     const select = indices => {
-      if (indices && indices.length) this.showActionSelectionDialog(note, indices, back);
+      if (indices && indices.length) this.showActionSelectionDialog(note, indices, back, extract);
     };
     const optionHandlers = {
       "📝 手动输入 Index": () => this.showCommentIndexInputDialog(note, select, back),
-      "✅ 多选评论内容": () => this.showCommentMultiSelectDialog(note, this.getAllCommentOptionsForMove(note), new Set(), null, back),
+      "✅ 多选评论内容": () => this.showCommentMultiSelectDialog(note, this.getAllCommentOptionsForMove(note), new Set(), null, back, extract),
       "🔄 自动获取新内容": () => {
         const indices = this.autoGetNewContentToMoveIndexArr(note);
         if (indices.length) select(indices);
@@ -13847,7 +13835,8 @@ class KnowledgeBaseTemplate {
   /**
    * 显示操作选择对话框（移动、提取或删除）
    */
-  static showActionSelectionDialog(note, moveCommentIndexArr, previousDialog = null) {
+  static showActionSelectionDialog(note, moveCommentIndexArr, previousDialog = null,
+    extract = (card, indices) => this.performExtract(card, indices)) {
     // 先让用户选择操作类型
     const actionOptions = [
       "➡️ 移动评论",
@@ -13882,16 +13871,16 @@ class KnowledgeBaseTemplate {
           // 移动评论
           this.showMoveTargetSelectionDialog(note, moveCommentIndexArr, () => {
             // 返回函数：重新显示当前对话框
-            this.showActionSelectionDialog(note, moveCommentIndexArr, previousDialog);
+            this.showActionSelectionDialog(note, moveCommentIndexArr, previousDialog, extract);
           });
         } else if (buttonIndex === 2 + offset) {
           // 提取评论
-          this.performExtract(note, moveCommentIndexArr);
+          extract(note, moveCommentIndexArr);
         } else if (buttonIndex === 3 + offset) {
           // 删除评论
           this.showDeleteConfirmDialog(note, moveCommentIndexArr, () => {
             // 返回函数：重新显示当前对话框
-            this.showActionSelectionDialog(note, moveCommentIndexArr, previousDialog);
+            this.showActionSelectionDialog(note, moveCommentIndexArr, previousDialog, extract);
           });
         }
       }
@@ -34445,6 +34434,116 @@ class ProofMergeCheckFoldSession {
 }
 
 class HtmlMarkdownUtils {
+  // The native callback's executing addon owns the note's addonValues namespace.
+  static isToolbarKnowledgeContextCurrent({ sourceWindow, notebookId, db }) {
+    return !!sourceWindow && !!notebookId && !!db && sourceWindow === MNUtil.currentWindow &&
+      notebookId === String(MNUtil.currentNotebookId || "") && db === MNUtil.dbFolder;
+  }
+
+  static requestToolbarKnowledgeOperation(action, origin, note, option) {
+    if (this.toolbarKnowledgeRequest) throw new Error("知识库正在处理其他操作，请稍后再试");
+    if (!this.isToolbarKnowledgeContextCurrent(origin)) {
+      throw new Error("窗口、学习集或数据库已切换，请重新打开菜单");
+    }
+    if (!note?.noteId || String(note.notebookId || "") !== origin.notebookId) {
+      throw new Error("请选择当前学习集中的卡片");
+    }
+    const request = { action, origin, note, option };
+    this.toolbarKnowledgeRequest = request;
+    try {
+      MNUtil.postNotification("AddonBroadcast", { message: "mnknowledgebase?action=runToolbarKnowledgeOperation" });
+    } finally {
+      this.toolbarKnowledgeRequest = null;
+    }
+    if (request.failure) throw request.failure.error;
+    if (!request.completed) {
+      if (!this.isToolbarKnowledgeContextCurrent(origin)) {
+        throw new Error("窗口、学习集或数据库已切换，请重新打开菜单");
+      }
+      throw new Error("知识库未执行操作，请安装或更新并启用 MNKnowledgeBase");
+    }
+    return request.result;
+  }
+
+  static runToolbarKnowledgeOperation(window) {
+    const request = this.toolbarKnowledgeRequest;
+    if (!request || request.started) return;
+    const { action, origin, note, option } = request;
+    if (origin.sourceWindow !== window) return;
+    request.started = true;
+    const checkContext = () => {
+      if (!this.isToolbarKnowledgeContextCurrent(origin) || String(note.notebookId || "") !== origin.notebookId) {
+        throw new Error("窗口、学习集或数据库已切换，请重新打开菜单");
+      }
+    };
+    try {
+      checkContext();
+      switch (action) {
+        case "moveProof":
+        case "keepProof":
+        case "mergeProofChild":
+          request.result = this.runToolbarProofWrite(request, checkContext);
+          break;
+        case "manageComments":
+          KnowledgeBaseTemplate.manageCommentsByPopup(note, (card, indices) => {
+            this.requestToolbarKnowledgeOperation("extractComments", origin, card, indices);
+          });
+          break;
+        case "extractComments":
+          request.result = KnowledgeBaseTemplate.performExtract(note, option);
+          break;
+        case "renewDuplicate": {
+          const parent = note.parentNote;
+          if (!parent || String(parent.noteId) !== option || String(parent.notebookId || "") !== origin.notebookId) {
+            throw new Error("父卡片已变化或不在当前学习集，尚未合并");
+          }
+          request.result = KnowledgeBaseTemplate.renewKnowledgeNotes(parent, note, { showHUD: false, checkContext });
+          break;
+        }
+        default:
+          throw new Error("知识库操作不受支持");
+      }
+      request.completed = true;
+    } catch (error) {
+      request.failure = { error };
+    }
+  }
+
+  static runToolbarProofWrite({ action, note, option, origin }, checkContext) {
+    let accepting = true, entered = false, result, failure;
+    try {
+      MNUtil.undoGrouping(() => {
+        if (!accepting || entered) return;
+        entered = true;
+        try {
+          checkContext();
+          if (action === "mergeProofChild") {
+            const parent = note.parentNote;
+            if (!parent || String(parent.noteId) !== option || String(parent.notebookId || "") !== origin.notebookId) {
+              throw new Error("父卡片已变化或不在当前学习集，尚未合并");
+            }
+            if (!KnowledgeBaseTemplate.getNoteType(note, true, false)) result = this.mergeChildIntoProof(parent, note);
+          } else if (action === "keepProof") {
+            const sources = this.getProofMergeCandidates(note);
+            result = sources.length > 0 && this.runProofMergeWithCheckFolding(note, sources, () => {
+              this.upwardMergeWithStyledComments(note, option);
+              return true;
+            });
+          } else {
+            result = this.mergeDescendantsIntoProof(note, option);
+          }
+        } catch (error) {
+          failure = { error };
+        }
+      }, origin.notebookId);
+    } finally {
+      accepting = false;
+    }
+    if (failure) throw failure.error;
+    if (!entered) throw new Error("撤销分组未同步执行，尚未合并证明");
+    return result;
+  }
+
   static getProofMergeCandidates(rootNote, explicitSources) {
     if (!rootNote) return [];
     const tree = rootNote.descendantNodes;
