@@ -3,7 +3,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const URL_PREFIX = 'marginnote4app://addon/';
   const BOOLEAN_PARAMS = new Set([
     'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
-    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew',
+    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly',
   ]);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
@@ -15,7 +15,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
     toNoExcerpt: new Set(['action', 'noteId', 'id']),
-    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor']),
+    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor', 'repairExistingOnly']),
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
   for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) if (action !== 'queryReviewDue') schema.add('allowSummary');

@@ -509,6 +509,7 @@
       return processedNote || note;
     }
     if (params.action === 'ensureTemplateFields') {
+      if (params.repairExistingOnly === true) throw new Error('BRIDGE_SUMMARY_REPAIR_TARGET_REQUIRED');
       if (!template.types || !Object.prototype.hasOwnProperty.call(template.types, params.noteType)) {
         if (requireSynchronous) return null;
         throw new Error(`BRIDGE_UNKNOWN_NOTE_TYPE: ${params.noteType}`);
@@ -616,6 +617,7 @@
       if (!wrapped || String(wrapped.noteId) !== params.noteId) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
       const actionDeps = {
         getNote: deps.getNote,
+        deleteNote: deps.deleteNote,
         getStudyController: deps.getStudyController,
         currentNotebookId: context.studySetId,
       };
@@ -638,7 +640,9 @@
         throw new Error('BRIDGE_RESULT_UNVERIFIED');
       }
       if (links !== null && (saved.summary !== true || saved.noteId !== target.noteId || summaryCard().snapshot(saved) !== links)) throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
-      if (params.action === 'removeExcerptComment') result.verifySaved?.(saved);
+      if (params.action === 'removeExcerptComment' || (links !== null && params.action === 'ensureTemplateFields')) {
+        result.verifySaved?.(saved);
+      }
       const excerptDetails = params.action === 'removeExcerptComment' ? { excerptRemoval: result.excerptRemoval } : {};
       saveReceipt(file, { ...receipt, state: 'completed', resultNoteId, ...setWidthDetails, ...excerptDetails }, deps);
       return true;
