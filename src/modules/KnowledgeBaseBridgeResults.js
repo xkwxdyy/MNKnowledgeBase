@@ -77,6 +77,7 @@ var KnowledgeBaseBridgeResults = (() => {
     }
     base.requestMessage = message;
     let receipt;
+    let detail;
     let claimed = false;
     try {
       save(file,{...base,state:'running'},deps);
@@ -87,7 +88,7 @@ var KnowledgeBaseBridgeResults = (() => {
       if (params.invalid) throw new Error('BRIDGE_INVALID_PARAMS');
       const target = getTarget(params.noteId,context.studySetId,deps);
       if (!target) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
-      let detail, resultNoteId;
+      let resultNoteId;
       if (params.action === 'queryReviewDue') {
         if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
         detail = deps.queryReviewDue(params);
@@ -104,19 +105,30 @@ var KnowledgeBaseBridgeResults = (() => {
             ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard'));
           const links = summaryCard && summaryCard.snapshot(target);
           detail = deps.runAction(wrapped, params, deps);
-          if (detail.added > 0 && deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
+          if (detail.added > 0) {
+            detail.saved = false;
+            try {
+              detail.saved = deps.saveDatabase() !== false;
+            } catch (error) {
+              throw new Error('BRIDGE_DATABASE_SAVE_FAILED', { cause: error });
+            }
+            if (!detail.saved) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
+          }
           const saved = getTarget(params.noteId, context.studySetId, deps);
           if (!saved) throw new Error('BRIDGE_RESULT_UNVERIFIED');
           if (summaryCard && (saved.summary !== true || summaryCard.snapshot(saved) !== links)) {
             throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
           }
+          if (detail.finalizationFailed) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FINALIZATION_FAILED');
+          if (detail.failures.length) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FAILED');
           resultNoteId = params.noteId;
         }
       }
       receipt = {...base,state:'completed',resultNoteId,...detail};
     } catch (error) {
       const message = String(error?.message || error);
-      receipt = {...base,state:'error',resultNoteId:null,errorCode:error.code || (/^BRIDGE_[A-Z_]+/.exec(message)?.[0]) || 'BRIDGE_ACTION_FAILED',error:message};
+      const actionDetail = params.action === 'ensureProofApplicationLinks' ? detail : null;
+      receipt = {...base,...actionDetail,state:'error',resultNoteId:null,errorCode:error.code || (/^BRIDGE_[A-Z_]+/.exec(message)?.[0]) || 'BRIDGE_ACTION_FAILED',error:message};
       deps.logError(error);
     }
     if (claimed) {

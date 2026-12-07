@@ -377,14 +377,24 @@
         const wrapped = actionDeps.wrapNote(target);
         return wrapped?.noteId === target.noteId && wrapped.notebookId === target.notebookId ? wrapped : null;
       };
-      return template.runUndoGroupingWithoutGlobalDBRefresh(() =>
-        template.ensureProofLinkedNotesApplicationLinks(note, {
-          fields: ['证明', '反例'], resolveTarget, refreshAfterWrite: true, strict: true, reportError: false,
-        }), {
-        feature: 'mnknowledgebase.broadcast.ensureProofApplicationLinks',
-        finalRefreshAfterDBChanged: true,
-        refreshRequestedNotebooksOnly: true,
-      });
+      const changedNotes = new Set();
+      let result;
+      try {
+        template.runUndoGroupingWithoutGlobalDBRefresh(() => {
+          result = template.ensureProofLinkedNotesApplicationLinks(note, {
+            fields: ['证明', '反例'], resolveTarget, collectFailures: true, changedNotes,
+          });
+          for (const target of changedNotes) template.refreshNote(target);
+        }, {
+          feature: 'mnknowledgebase.broadcast.ensureProofApplicationLinks',
+          finalRefreshAfterDBChanged: true,
+          refreshRequestedNotebooksOnly: true,
+        });
+      } catch (error) {
+        if (!result) throw error;
+        result.finalizationFailed = true;
+      }
+      return result;
     }
     if ((note.note || note).summary) {
       return summaryCard().run(note, params, template, actionDeps,
@@ -689,6 +699,7 @@
     try {
       const params = parseBridgeActionMessage(message);
       if (!params || !resultChannel().supported(params.action)) return false;
+      // A broadcast only identifies its source. A separate control card uses the explicit card command.
       const request = getRequest(owner, params.noteId, deps);
       const strip = s => s.replace(/^marginnote4app:\/\/addon\//i,'');
       if (!request?.message || strip(request.message) !== strip(message)) return false;

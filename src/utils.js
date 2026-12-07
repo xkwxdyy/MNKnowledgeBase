@@ -4568,7 +4568,7 @@ class KnowledgeBaseTemplate {
    * @returns {boolean} - 是否是 MarginNote 链接
    */
   static isMarginNoteLink(url) {
-    return /^marginnote[34]app:\/\/note\//.test(url);
+    return /^marginnote[34]app:\/\/note\//i.test(url);
   }
 
   static getHtmlFieldObjectByName(note, fieldName) {
@@ -4587,82 +4587,73 @@ class KnowledgeBaseTemplate {
 
   static extractNoteLinkUrlsFromField(note, fieldName, options = {}) {
     if (!note || !fieldName) return [];
-    let fieldObj;
-    let safeComments;
     if (options.rawComments === true) {
       // Read-only traversal avoids MNComment.new's reverse-link and comment-state lookups.
-      safeComments = [];
-      const normalizeField = text => this.normalizeFieldName(String(text || "")
-        .replace(/\s+/g, " ").trim().replace(/[：:；;，,。.!！?？]/g, ""));
-      const target = this.normalizeFieldName(fieldName);
-      let inField = false;
-      for (const comment of this.getSafeComments(note, false)) {
-        const rawType = this.getSafeCommentType(comment);
-        if (rawType === "HtmlNote" || rawType === "HtmlComment") {
-          const fieldText = normalizeField(this.getSafeCommentText(comment));
-          if (!fieldText) continue;
-          if (inField) break;
-          inField = fieldText === target;
-          continue;
-        }
-        if (!inField) continue;
-        if (!["TextNote", "LinkNote", "linkComment", "markdownComment", "mergedMarkdownComment"].includes(rawType)) continue;
-        if (rawType === "LinkNote" && (!comment.markdown || comment.q_hblank || comment.draft || comment.q_hpic)) continue;
-        const type = typeof MNComment !== "undefined" && typeof MNComment.getCommentType === "function"
-          ? (MNComment.getCommentType(comment) || rawType) : rawType;
-        if (!["linkComment", "markdownComment", "mergedMarkdownComment"].includes(type)) continue;
-        let text = this.getSafeCommentText(comment);
-        if (!text && type === "mergedMarkdownComment" && !this.isNSNullLike(comment.q_htext)) {
-          text = String(comment.q_htext);
-        }
-        safeComments.push({ type, text });
-      }
-      fieldObj = { excludingFieldBlockIndexArr: safeComments.map((_, index) => index) };
-    } else {
-      fieldObj = this.getHtmlFieldObjectByName(note, fieldName);
-      if (fieldObj) safeComments = this.getSafeComments(note, true);
+      const comments = this.getSafeComments(note, false);
+      const range = this.getRawNoteLinkFieldRange(comments, fieldName);
+      if (!range) return [];
+      return this.collectCommentNoteLinkUrls(comments.slice(range.start, range.end));
     }
-    if (!fieldObj || !Array.isArray(fieldObj.excludingFieldBlockIndexArr)) return [];
+    const indices = this.getHtmlFieldObjectByName(note, fieldName)?.excludingFieldBlockIndexArr;
+    if (!Array.isArray(indices)) return [];
+    const comments = this.getSafeComments(note, true);
+    return this.collectCommentNoteLinkUrls(indices.map(index => comments[index]));
+  }
 
-    const seenNoteIds = new Set();
-    const linkUrls = [];
+  static getRawNoteLinkFieldRange(comments, fieldName) {
+    const target = this.normalizeFieldName(fieldName);
+    const labels = new Set([target, "题干", ...Object.values(this.types).flatMap(type => type.fields || [])]);
+    let start = -1;
+    for (const [index, row] of comments.entries()) {
+      if (!["HtmlNote", "HtmlComment"].includes(this.getSafeCommentType(row))) continue;
+      const text = this.getSafeCommentText(row).trim();
+      const html = String(row.html || row.detail?.html || "");
+      if (!text || /<(?:[a-z!])/i.test(text) || /<(?:a|img|table|audio|video|iframe)\b/i.test(html)) continue;
+      const body = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html)?.[1] || html;
+      const visible = body.replace(/<!--[\s\S]*?-->|<[^>]+>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim();
+      if (visible && visible !== text.replace(/\s+/g, " ")) continue;
+      const label = text.replace(/[：:；;，,。.!！?？]+$/, "").trim();
+      const heading = labels.has(label) ? label : this.legacyFieldName({ type: "HtmlComment", text }, true);
+      if (!heading) continue;
+      if (start >= 0) return { start, end: index };
+      if (heading === target) start = index + 1;
+    }
+    return start < 0 ? null : { start, end: comments.length };
+  }
 
-    fieldObj.excludingFieldBlockIndexArr.forEach(index => {
-      const comment = safeComments[index];
-      const commentType = this.getSafeCommentType(comment);
-      const commentText = this.getSafeCommentText(comment).trim();
-      if (!commentText) return;
-
-      if (commentType === "linkComment") {
-        if (!this.isMarginNoteLink(commentText)) return;
-
-        const noteId = this.extractNoteIdFromLinkUrl(commentText);
-        if (!noteId || seenNoteIds.has(noteId)) return;
-
-        seenNoteIds.add(noteId);
-        linkUrls.push(commentText);
-        return;
+  static collectCommentNoteLinkUrls(comments) {
+    const urls = new Map();
+    for (const row of comments) {
+      for (const url of this.getCommentNoteLinkUrls(row)) {
+        const id = this.extractNoteIdFromLinkUrl(url);
+        if (id && !urls.has(id.toUpperCase())) urls.set(id.toUpperCase(), url);
       }
+    }
+    return [...urls.values()];
+  }
 
-      if (!["markdownComment", "mergedMarkdownComment"].includes(commentType)) return;
-
-      this.extractMarginNoteLinkUrlsFromText(commentText).forEach(linkUrl => {
-        const noteId = this.extractNoteIdFromLinkUrl(linkUrl);
-        if (!noteId || seenNoteIds.has(noteId)) return;
-
-        seenNoteIds.add(noteId);
-        linkUrls.push(linkUrl);
-      });
-    });
-
-    return linkUrls;
+  static getCommentNoteLinkUrls(row) {
+    const type = this.getSafeCommentType(row);
+    const text = this.getSafeCommentText(row).trim();
+    if (["TextNote", "linkComment", "summaryComment"].includes(type) && this.isMarginNoteLink(text)) return [text];
+    if (type === "HtmlNote" || type === "HtmlComment" || type === "htmlMarkdownComment") {
+      const html = String(row.html || row.detail?.html || text);
+      const anchors = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>/gi;
+      return Array.from(html.matchAll(anchors), match => (match[1] || match[2] || match[3] || "").trim())
+        .filter(url => this.isMarginNoteLink(url));
+    }
+    const mergedMarkdown = type === "LinkNote" && row.markdown && !row.q_hblank && !row.draft && !row.q_hpic;
+    if (mergedMarkdown || (type === "TextNote" && row.markdown) || ["markdownComment", "mergedMarkdownComment"].includes(type)) {
+      return this.extractMarginNoteLinkUrlsFromText(text || (this.isNSNullLike(row.q_htext) ? "" : row.q_htext));
+    }
+    return [];
   }
 
   static extractMarginNoteLinkUrlsFromText(text) {
     if (!text) return [];
     const linkUrls = [];
     const seen = new Set();
-    const regex = /marginnote[34]app:\/\/note\/[A-Z0-9-]+/gi;
+    const regex = /marginnote[34]app:\/\/note\/[A-Z0-9_-]+/gi;
     let match;
 
     while ((match = regex.exec(String(text))) !== null) {
@@ -4685,34 +4676,17 @@ class KnowledgeBaseTemplate {
 
   static hasNoteLinkInField(note, fieldName, sourceNoteId) {
     if (!note || !fieldName || !sourceNoteId) return false;
-    const fieldObj = this.getHtmlFieldObjectByName(note, fieldName);
-    if (!fieldObj || !Array.isArray(fieldObj.excludingFieldBlockIndexArr)) return false;
-
-    const safeComments = this.getSafeComments(note, true);
-    return fieldObj.excludingFieldBlockIndexArr.some(index => {
-      const comment = safeComments[index];
-      const commentType = this.getSafeCommentType(comment);
-      const linkText = this.getSafeCommentText(comment).trim();
-      if (!linkText) return false;
-
-      if (["markdownComment", "mergedMarkdownComment"].includes(commentType)) {
-        return this.extractMarginNoteLinkUrlsFromText(linkText).some(url => {
-          const linkedNoteId = this.extractNoteIdFromLinkUrl(url);
-          return this.normalizeNoteIdForCompare(linkedNoteId) === this.normalizeNoteIdForCompare(sourceNoteId);
-        });
-      }
-
-      if (commentType !== "linkComment") return false;
-
-      const linkedNoteId = this.extractNoteIdFromLinkUrl(linkText);
-      return this.normalizeNoteIdForCompare(linkedNoteId) === this.normalizeNoteIdForCompare(sourceNoteId);
-    });
+    const sourceId = this.normalizeNoteIdForCompare(sourceNoteId);
+    return this.extractNoteLinkUrlsFromField(note, fieldName).some(url => this.normalizeNoteIdForCompare(url) === sourceId);
   }
 
   static addApplicationFieldLinkIfFieldExists(targetNote, sourceNote, options = {}) {
     const targetMNNote = MNNote.new(targetNote);
     const sourceMNNote = MNNote.new(sourceNote);
     if (!targetMNNote || !sourceMNNote || !sourceMNNote.noteId) return false;
+    if ((targetMNNote.note || targetMNNote).summary) return false;
+
+    if (options.collectFailures) return this.addVerifiedProofApplicationLink(targetMNNote, sourceMNNote);
 
     const applicationField = this.getHtmlFieldObjectByName(targetMNNote, "应用");
     if (!applicationField) return false;
@@ -4721,7 +4695,7 @@ class KnowledgeBaseTemplate {
       return false;
     }
 
-    if (!options.refreshAfterWrite && targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
+    if (targetMNNote.notebookId !== sourceMNNote.notebookId) this.refreshNote(targetMNNote);
     const before = this.getSafeComments(targetMNNote, false).length;
     targetMNNote.appendNoteLink(sourceMNNote, "To");
     const comments = this.getSafeComments(targetMNNote, true);
@@ -4730,21 +4704,67 @@ class KnowledgeBaseTemplate {
         this.normalizeNoteIdForCompare(this.getSafeCommentText(added)) !== this.normalizeNoteIdForCompare(sourceMNNote.noteId)) {
       throw new Error("无法确认应用回链已追加，已停止移动评论");
     }
-    const appendedRows = options.refreshAfterWrite ? this.getSafeComments(targetMNNote, false) : null;
-    try {
-      if (this.moveCommentsArrToField(targetMNNote, [before], "应用", true) === false ||
-          !this.hasNoteLinkInField(targetMNNote, "应用", sourceMNNote.noteId)) {
-        throw new Error("无法确认回链已移入应用字段");
-      }
-    } catch (error) {
-      // Remove only the witnessed append, provided the native move left the rows intact.
-      if (appendedRows) this.removeVerifiedSourceCommentRows(targetMNNote, appendedRows, [before]);
-      throw error;
+    if (this.moveCommentsArrToField(targetMNNote, [before], "应用", true) === false ||
+        !this.hasNoteLinkInField(targetMNNote, "应用", sourceMNNote.noteId)) {
+      throw new Error("无法确认回链已移入应用字段");
     }
-    if (options.refreshAfterWrite) this.refreshNote(targetMNNote);
-    else this.removeDuplicateLinksInField(targetMNNote, "应用");
+    this.removeDuplicateLinksInField(targetMNNote, "应用");
 
     return true;
+  }
+
+  static addVerifiedProofApplicationLink(target, source) {
+    const rows = this.getSafeComments(target, false);
+    const range = this.getRawNoteLinkFieldRange(rows, "应用");
+    if (!range) return false;
+    const sourceId = this.normalizeNoteIdForCompare(source.noteId);
+    const citesSource = url => this.normalizeNoteIdForCompare(url) === sourceId;
+    if (this.collectCommentNoteLinkUrls(rows.slice(range.start, range.end)).some(citesSource)) return false;
+
+    const snapshot = rows => this.extractionRowsSnapshot(rows);
+    const before = snapshot(rows);
+    const tail = rows.length;
+    let appended;
+    let errorCode = "BRIDGE_PROOF_BACKLINK_APPEND_UNVERIFIED";
+    try {
+      target.appendNoteLink(source, "To");
+      const after = this.getSafeComments(target, false);
+      const row = after[tail];
+      if (after.length !== tail + 1 || snapshot(after.slice(0, tail)) !== before ||
+          !["TextNote", "linkComment", "summaryComment"].includes(this.getSafeCommentType(row)) ||
+          !this.isMarginNoteLink(this.getSafeCommentText(row).trim()) ||
+          !this.getCommentNoteLinkUrls(row).some(citesSource)) throw new Error(errorCode);
+      appended = snapshot([row]);
+      errorCode = "BRIDGE_PROOF_BACKLINK_MOVE_UNVERIFIED";
+      const expected = snapshot([...after.slice(0, range.end), row, ...after.slice(range.end, tail)]);
+      if (this.moveCommentsToInsertionIndex(target, [tail], range.end) !== true) throw new Error(errorCode);
+      const actual = this.getSafeComments(target, false);
+      if (snapshot(actual) !== expected) throw new Error(errorCode);
+    } catch (_) {
+      try {
+        this.rollbackProofApplicationLink(target, rows.length, before, appended);
+      } catch (_) {
+        throw new Error("BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED");
+      }
+      throw new Error(errorCode);
+    }
+    return true;
+  }
+
+  static rollbackProofApplicationLink(target, count, before, appended) {
+    const current = this.getSafeComments(target, false);
+    const snapshot = rows => this.extractionRowsSnapshot(rows);
+    if (snapshot(current) === before) return;
+    if (current.length === count + 1) {
+      // Delete only a row whose removal restores the exact pre-write content and order.
+      for (let i = current.length - 1; i >= 0; i--) {
+        if (appended && snapshot([current[i]]) !== appended) continue;
+        if (snapshot(current.slice(0, i).concat(current.slice(i + 1))) !== before) continue;
+        this.removeVerifiedSourceCommentRows(target, current, [i]);
+        return;
+      }
+    }
+    throw new Error("BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED");
   }
 
   static ensureProofLinkedNotesApplicationLinks(note, options = {}) {
@@ -4773,10 +4793,11 @@ class KnowledgeBaseTemplate {
       added: 0,
       skipped: 0,
     };
+    if (options.collectFailures) result.failures = [];
 
     proofLinkUrls.forEach(linkUrl => {
+      const targetNoteId = this.extractNoteIdFromLinkUrl(linkUrl);
       try {
-        const targetNoteId = this.extractNoteIdFromLinkUrl(linkUrl);
         if (!targetNoteId || this.normalizeNoteIdForCompare(targetNoteId) === this.normalizeNoteIdForCompare(note.noteId)) {
           result.skipped++;
           return;
@@ -4791,12 +4812,15 @@ class KnowledgeBaseTemplate {
         const added = this.addApplicationFieldLinkIfFieldExists(targetNote, note, options);
         if (added) {
           result.added++;
+          if (options.collectFailures) options.changedNotes.add(targetNote);
         } else {
           result.skipped++;
         }
       } catch (error) {
         result.skipped++;
-        if (options.reportError !== false) {
+        if (options.collectFailures) {
+          result.failures.push({ targetNoteId, errorCode: /^BRIDGE_[A-Z_]+$/.test(error?.message) ? error.message : "BRIDGE_PROOF_TARGET_FAILED" });
+        } else {
           KnowledgeBaseUtils.addErrorLog(error, "ensureProofLinkedNotesApplicationLinks", { noteId: note.noteId, linkUrl });
         }
         if (options.strict) throw error;
@@ -12757,7 +12781,7 @@ class KnowledgeBaseTemplate {
     const trimmed = linkUrl.trim();
     if (!trimmed) return '';
 
-    const match = trimmed.match(/marginnote[34]app:\/\/note\/([A-Z0-9-]+)/i);
+    const match = trimmed.match(/marginnote[34]app:\/\/note\/([A-Z0-9_-]+)/i);
     if (match && match[1]) {
       return match[1];
     }

@@ -73,6 +73,7 @@ vm.createContext(context);
 
 const templateMethods = [
   'isMarginNoteLink', 'getHtmlFieldObjectByName', 'extractNoteLinkUrlsFromField',
+  'collectCommentNoteLinkUrls', 'getCommentNoteLinkUrls', 'isNSNullLike',
   'extractMarginNoteLinkUrlsFromText', 'extractNoteIdFromLinkUrl',
 ].map(extractStaticMethod);
 vm.runInContext(`
