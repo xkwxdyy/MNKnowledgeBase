@@ -110,6 +110,25 @@ function readRuntimeContent({ source, target }, references, entries) {
   const { mathTermSourceNoteIds, ...runtimeReferences } = references;
   return Buffer.from(script.replace(referenceMarker, () => `const kbBundledReferenceNoteIds = ${JSON.stringify(runtimeReferences)};`));
 }
+function parseAddonManifest(bytes, origin) {
+  const error = `Invalid ${origin} mnaddon.json`;
+  let manifest;
+  try {
+    manifest = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw new Error(`${error}: expected valid JSON`);
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`${error}: expected a JSON object`);
+  }
+  if (typeof manifest.addonid !== 'string' || !manifest.addonid.trim()) {
+    throw new Error(`${error}: expected a nonempty addonid`);
+  }
+  if (typeof manifest.version !== 'string' || !/^[A-Za-z0-9._-]+$/.test(manifest.version)) {
+    throw new Error(`${error}: expected a valid version`);
+  }
+  return manifest;
+}
 function verify(artifact, references = null) {
   const payloadEntries = loadPayloadEntries();
   const files = payloadEntries.map(entry => entry.target);
@@ -119,14 +138,23 @@ function verify(artifact, references = null) {
   if (JSON.stringify(entries.slice().sort()) !== JSON.stringify(files.slice().sort())) throw new Error('Archive entries differ from the runtime payload');
   for (const entry of payloadEntries) {
     const packed = run('unzip', ['-p', artifact, entry.target], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
-    if (!packed.equals(readRuntimeContent(entry, references, payloadEntries))) throw new Error(`Archive differs from source: ${entry.target}`);
+    const expected = readRuntimeContent(entry, references, payloadEntries);
+    if (entry.target === 'mnaddon.json') {
+      const sourceManifest = parseAddonManifest(expected, 'source');
+      const archiveManifest = parseAddonManifest(packed, 'archive');
+      if (archiveManifest.addonid !== sourceManifest.addonid || archiveManifest.version !== sourceManifest.version) {
+        throw new Error('Archive mnaddon.json identity or version differs from source');
+      }
+    }
+    if (!packed.equals(expected)) throw new Error(`Archive differs from source: ${entry.target}`);
   }
   return { files: files.length, sourceParity: !references, configuredPayloadParity: true, personalReferences: !!references, archiveIntegrity: true };
 }
 function pack(references = null) {
   const entries = loadPayloadEntries();
-  const manifest = JSON.parse(fs.readFileSync(resolvePayloadSource('src/mnaddon.json'), 'utf8'));
-  if (!/^[A-Za-z0-9._-]+$/.test(manifest.version)) throw new Error('Invalid package version');
+  const manifestEntry = entries.find(entry => entry.target === 'mnaddon.json');
+  const manifestBytes = readRuntimeContent(manifestEntry, null, entries);
+  const manifest = parseAddonManifest(manifestBytes, 'source');
   const destination = path.join(root, 'dist');
   fs.mkdirSync(destination, { recursive: true });
   const suffix = references ? '_personal' : '';
@@ -138,7 +166,8 @@ function pack(references = null) {
     for (const entry of entries) {
       const target = path.join(payload, entry.target);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, readRuntimeContent(entry, references, entries));
+      const content = entry === manifestEntry ? manifestBytes : readRuntimeContent(entry, references, entries);
+      fs.writeFileSync(target, content);
     }
     run('zip', ['-q', '-X', candidate, ...entries.map(entry => entry.target)], { cwd: payload });
     const result = verify(candidate, references);

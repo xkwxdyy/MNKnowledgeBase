@@ -10,7 +10,7 @@ npm test
 
 该入口要求 Node.js 24，依次运行离线清单中的脚本。测试不读取兄弟仓库或本机凭证文件。测试辅助数据使用合成卡片标识；基准测试辅助模块仅保留离线评分与候选构造函数。
 
-公开持续集成执行离线回归和本地打包。`build/payload.json` 将 `src/` 下的文件路径映射到包内路径。测试通过 `tests/support/runtime-paths.js` 按包内路径读取源码，也可用 `MNKB_TEST_ROOT` 指向解包目录。构建清单包含本地数学渲染资源。
+公开持续集成执行离线回归和本地打包。`build/payload.json` 将 `src/` 下的文件路径映射到包内路径。测试通过 `tests/support/runtime-paths.js` 按包内路径读取源码。支持外部路径或解包输入的测试可用 `MNKB_TEST_ROOT` 指定输入目录。构建清单包含本地数学渲染资源。
 
 使用 `npm run check:docs-hygiene` 运行 `tools/check-docs-hygiene.js` 检查现行文档。
 

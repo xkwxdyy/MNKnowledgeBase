@@ -111,6 +111,55 @@ try {
   assert.equal(publicVerify.status, 0, publicVerify.stderr);
   assert.equal(JSON.parse(publicVerify.stdout).sourceParity, true);
 
+  const archiveWithManifest = (name, manifestBytes, mainBytes) => {
+    const candidate = path.join(temporary, name);
+    fs.copyFileSync(path.join(copy, artifact), candidate);
+    const changed = ['mnaddon.json'];
+    fs.writeFileSync(path.join(unpackedRoot, 'mnaddon.json'), manifestBytes);
+    if (mainBytes) {
+      changed.push('main.js');
+      fs.writeFileSync(path.join(unpackedRoot, 'main.js'), mainBytes);
+    }
+    const zip = spawnSync('zip', ['-q', '-X', candidate, ...changed], { cwd: unpackedRoot, encoding: 'utf8' });
+    assert.ifError(zip.error);
+    assert.equal(zip.status, 0, zip.stderr);
+    return candidate;
+  };
+  const manifestSource = sourceByTarget.get('mnaddon.json');
+  const mainSource = sourceByTarget.get('main.js');
+  const manifestBytes = originals.get(manifestSource);
+  const mainBytes = originals.get(mainSource);
+  const swapped = entries.map(entry => {
+    if (entry.target === 'main.js') return { ...entry, source: manifestSource };
+    if (entry.target === 'mnaddon.json') return { ...entry, source: mainSource };
+    return entry;
+  });
+  // Give the verifier an archive that matches every byte of the incorrect mapping.
+  const swappedArtifact = archiveWithManifest('swapped.mnaddon', mainBytes, manifestBytes);
+  fs.writeFileSync(payloadManifest, JSON.stringify(swapped));
+  const swappedBuild = build('--public');
+  const swappedVerify = build('--public', '--verify', swappedArtifact);
+  assert.deepEqual([swappedBuild.status, swappedVerify.status], [1, 1], 'Build and verify must reject the swapped manifest');
+  assert.match(swappedBuild.stderr, /Invalid source mnaddon\.json: expected valid JSON/);
+  assert.match(swappedVerify.stderr, /Invalid source mnaddon\.json: expected valid JSON/);
+  fs.copyFileSync(path.join(repository, 'build/payload.json'), payloadManifest);
+
+  const validManifest = JSON.parse(manifestBytes);
+  for (const [contents, error] of [
+    [mainBytes, /Invalid archive mnaddon\.json: expected valid JSON/],
+    [JSON.stringify([]), /Invalid archive mnaddon\.json: expected a JSON object/],
+    [JSON.stringify({ ...validManifest, addonid: '  ' }), /Invalid archive mnaddon\.json: expected a nonempty addonid/],
+    [JSON.stringify({ ...validManifest, version: 1 }), /Invalid archive mnaddon\.json: expected a valid version/],
+    [JSON.stringify({ ...validManifest, version: '1/2' }), /Invalid archive mnaddon\.json: expected a valid version/],
+    [JSON.stringify({ ...validManifest, addonid: 'fixture.different-addon' }), /Archive mnaddon\.json identity or version differs from source/],
+    [JSON.stringify({ ...validManifest, version: '0.0.0' }), /Archive mnaddon\.json identity or version differs from source/],
+  ]) {
+    const candidate = archiveWithManifest('invalid-manifest.mnaddon', contents);
+    const invalidVerify = build('--public', '--verify', candidate);
+    assert.equal(invalidVerify.status, 1, invalidVerify.stdout || invalidVerify.stderr);
+    assert.match(invalidVerify.stderr, error);
+  }
+
   const corpusJSON = 'resources/search/math-term-corpus.runtime.json';
   const corpusJS = 'resources/search/math-term-corpus.runtime.js';
   const sense = JSON.parse(originals.get(sourceByTarget.get(corpusJSON))).concepts[0].senses[0].id;
