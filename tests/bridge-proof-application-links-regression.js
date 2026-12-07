@@ -103,7 +103,11 @@ function fixture() {
     receiptPath: (_, id) => id,
     readReceipt: id => journal.get(id) || null,
     writeReceipt: (id, value) => journal.set(id, structuredClone(value)),
-    saveDatabase() { state.saves++; return !state.failSave; },
+    saveDatabase() {
+      state.saves++;
+      if (state.failSave === 'throw') throw new Error('save failed');
+      return !state.failSave;
+    },
     logError(error) { errors.push(error); },
   };
   return { src, note, control, options, events, errors, state, template,
@@ -219,8 +223,6 @@ test('summary sources are read and cited summary targets are skipped with protec
   assert.equal(snapshot(f.src), beforeSource);
   assert.equal(snapshot(target), beforeTarget);
   assert.deepEqual(target.comments, [...prefix, field('应用'), md('OTHER')]);
-  assert.equal(f.template.addApplicationFieldLinkIfFieldExists(target, f.src), false);
-  assert.equal(snapshot(target), beforeTarget);
   f.control.summary = true;
   f.stage('&id=SOURCE');
   assert.deepEqual(f.query(), []);
@@ -251,13 +253,66 @@ test('rich HTML is scanned as body and does not end the proof field', () => {
   const fromHtml = f.note('FROM-HTML', [field('应用'), rich, field('相关链接')]);
   const later = f.note('LATER', [field('应用')]);
   const ignored = f.note('IGNORED', [field('应用')]);
-  f.src.comments = [field('证明'), rich, field('正文段落'), link('LATER'), field('题干'), link('IGNORED')];
+  f.src.comments = [field('证明'), rich, link('LATER'), field('题干'), link('IGNORED')];
   f.stage('&id=SOURCE');
   assert.equal(f.run(), true);
   assertCounts(f.receipt(), 2, 2, 0);
   assert.deepEqual(fromHtml.comments, [field('应用'), rich, link('SOURCE'), field('相关链接')]);
   assert.deepEqual(later.comments, [field('应用'), link('SOURCE')]);
   assert.deepEqual(ignored.comments, [field('应用')]);
+});
+
+test('custom HTML headings terminate proof and application fields', () => {
+  const f = fixture();
+  const heading = { ...field('补充讨论'), html: '<p>补充讨论</p>' };
+  const target = f.note('TARGET', [field('应用'), heading, link('SOURCE')]);
+  const ignored = f.note('IGNORED', [field('应用')]);
+  f.src.comments = [field('证明'), link('TARGET'), heading, link('IGNORED')];
+  f.stage('&id=SOURCE');
+  assert.equal(f.run(), true);
+  assertCounts(f.receipt(), 1, 1, 0);
+  assert.deepEqual(target.comments, [field('应用'), link('SOURCE'), heading, link('SOURCE')]);
+  assert.deepEqual(ignored.comments, [field('应用')]);
+});
+
+test('HTML text anchors count and commented anchors do not affect links or field boundaries', () => {
+  const f = fixture();
+  const anchor = id => `<a href="${url(id)}">引用</a>`;
+  const target = f.note('ACTIVE', [field('应用'), { ...field('回链正文'), htmlText: anchor('SOURCE') }]);
+  const hidden = f.note('HIDDEN', [field('应用')]);
+  const ignored = f.note('IGNORED', [field('应用')]);
+  const following = f.note('FOLLOWING', [field('应用')]);
+  f.src.comments = [field('证明'), { ...field(anchor('HIDDEN')), html: `<p data-sample='${anchor('HIDDEN')}'>正文</p>`,
+    htmlText: `<!-- ${anchor('HIDDEN')} -->${anchor('ACTIVE')}` },
+    { ...md('FOLLOWING'), text: `${md('FOLLOWING').text} <!-- ${anchor('HIDDEN')} -->` },
+    { ...field('补充讨论'), html: `<!-- ${anchor('HIDDEN')} --><p>补充讨论</p>` }, link('IGNORED')];
+  f.stage('&id=SOURCE');
+  assert.equal(f.run(), true);
+  assertCounts(f.receipt(), 2, 1, 1);
+  assert.equal(target.comments.length, 2);
+  assert.deepEqual(following.comments, [field('应用'), link('SOURCE')]);
+  assert.deepEqual(hidden.comments, [field('应用')]);
+  assert.deepEqual(ignored.comments, [field('应用')]);
+});
+
+test('legacy callers may link to summary targets and the Bridge opts out', () => {
+  const f = fixture();
+  const prefix = [link('PROTECTED/summary/0')];
+  const target = f.note('SUMMARY', [...prefix, field('应用')]);
+  target.summary = true;
+  f.src.comments = [field('证明'), link('SUMMARY')];
+  f.stage('&id=SOURCE');
+  assert.equal(f.run(), true);
+  assertCounts(f.receipt(), 1, 0, 1);
+  assert.deepEqual(target.comments, [...prefix, field('应用')]);
+
+  f.template.runUndoGroupingWithoutGlobalDBRefresh(() => {
+    const guarded = f.template.ensureProofLinkedNotesApplicationLinks(f.src, { skipSummaryTargets: true });
+    assert.deepEqual({ ...guarded }, { checked: 1, added: 0, skipped: 1 });
+    const legacy = f.template.ensureProofLinkedNotesApplicationLinks(f.src);
+    assert.deepEqual({ ...legacy }, { checked: 1, added: 1, skipped: 0 });
+  });
+  assert.deepEqual(target.comments, [...prefix, field('应用'), link('SOURCE')]);
 });
 
 test('a failed append readback rolls back its new row and preserves other successful writes and counts', () => {
@@ -291,6 +346,40 @@ test('a failed append readback rolls back its new row and preserves other succes
   assert.equal(f.run(), true);
   assertCounts(f.receipt(), 3, 1, 2);
   assert.deepEqual(broken.comments, [field('应用'), link('SOURCE'), field('相关链接'), link('SOURCE')]);
+});
+
+test('an unverified rollback stops the batch before refresh or database save', () => {
+  for (const failBy of ['wrong-order', 'ignored-removal']) {
+    const f = fixture();
+    const first = f.note('FIRST', [field('应用')]);
+    const broken = f.note('BROKEN', [field('应用'), field('题干'), link('OTHER')]);
+    const last = f.note('LAST', [field('应用')]);
+    if (failBy === 'wrong-order') {
+      broken.sortCommentsByNewIndices = () => {
+        [broken.comments[0], broken.comments[1]] = [broken.comments[1], broken.comments[0]];
+      };
+    } else {
+      broken.sortCommentsByNewIndices = () => {};
+      broken.removeCommentsByIndexArr = () => {};
+    }
+    f.src.comments = [field('证明'), md('FIRST', 'BROKEN', 'LAST')];
+    f.stage('&id=SOURCE');
+    assert.equal(f.run(), false);
+    const receipt = f.receipt();
+    assert.equal(receipt.state, 'error');
+    assert.equal(receipt.errorCode, 'BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED');
+    assert.deepEqual([receipt.checked, receipt.added, receipt.skipped], [2, 1, 0]);
+    assert.equal(receipt.saved, false);
+    assert.deepEqual(receipt.failures, [{ targetNoteId: 'BROKEN', errorCode: receipt.errorCode }]);
+    assert.deepEqual(first.comments, [field('应用'), link('SOURCE')]);
+    assert.deepEqual(last.comments, [field('应用')]);
+    assert.deepEqual(f.events, ['undo', 'append:FIRST', 'append:BROKEN']);
+    assert.equal(f.state.saves, 0);
+    f.stage('&id=SOURCE', receipt.rpcId);
+    assert.equal(f.run(), false);
+    assert.deepEqual(f.receipt(), receipt);
+    assert.equal(f.state.saves, 0);
+  }
 });
 
 test('native append failure becomes an error with no save or refresh', () => {
@@ -352,7 +441,7 @@ test('failures after the native append or move leave the original rows in order'
 });
 
 test('save and refresh errors keep the verified counts and distinguish persistence', () => {
-  for (const failSave of [false, true]) {
+  for (const failSave of [false, true, 'throw']) {
     const f = fixture();
     const a = f.note('FIRST', [field('应用')]);
     const b = f.note('SECOND', [field('应用')], 'UPSTREAM');

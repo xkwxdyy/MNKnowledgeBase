@@ -373,7 +373,7 @@
         const canonicalId = id.toUpperCase();
         const target = getWritableTarget(id, null, actionDeps) ||
           (canonicalId !== id && getWritableTarget(canonicalId, null, actionDeps));
-        if (!target || target.summary) return null;
+        if (!target) return null;
         const wrapped = actionDeps.wrapNote(target);
         return wrapped?.noteId === target.noteId && wrapped.notebookId === target.notebookId ? wrapped : null;
       };
@@ -382,9 +382,11 @@
       try {
         template.runUndoGroupingWithoutGlobalDBRefresh(() => {
           result = template.ensureProofLinkedNotesApplicationLinks(note, {
-            fields: ['证明', '反例'], resolveTarget, collectFailures: true, changedNotes,
+            fields: ['证明', '反例'], resolveTarget, skipSummaryTargets: true, collectFailures: true, changedNotes,
           });
-          for (const target of changedNotes) template.refreshNote(target);
+          if (!result.rollbackUnverified) {
+            for (const target of changedNotes) template.refreshNote(target);
+          }
         }, {
           feature: 'mnknowledgebase.broadcast.ensureProofApplicationLinks',
           finalRefreshAfterDBChanged: true,

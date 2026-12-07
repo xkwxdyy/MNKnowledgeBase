@@ -4602,18 +4602,13 @@ class KnowledgeBaseTemplate {
 
   static getRawNoteLinkFieldRange(comments, fieldName) {
     const target = this.normalizeFieldName(fieldName);
-    const labels = new Set([target, "题干", ...Object.values(this.types).flatMap(type => type.fields || [])]);
     let start = -1;
     for (const [index, row] of comments.entries()) {
       if (!["HtmlNote", "HtmlComment"].includes(this.getSafeCommentType(row))) continue;
-      const text = this.getSafeCommentText(row).trim();
-      const html = String(row.html || row.detail?.html || "");
-      if (!text || /<(?:[a-z!])/i.test(text) || /<(?:a|img|table|audio|video|iframe)\b/i.test(html)) continue;
-      const body = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html)?.[1] || html;
-      const visible = body.replace(/<!--[\s\S]*?-->|<[^>]+>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim();
-      if (visible && visible !== text.replace(/\s+/g, " ")) continue;
-      const label = text.replace(/[：:；;，,。.!！?？]+$/, "").trim();
-      const heading = labels.has(label) ? label : this.legacyFieldName({ type: "HtmlComment", text }, true);
+      // Native HTML headings can have custom labels. Only a real note anchor proves this row is content.
+      if (this.getCommentNoteLinkUrls(row).length) continue;
+      const heading = this.normalizeFieldName(this.getSafeCommentText(row).replace(/\s+/g, " ").trim()
+        .replace(/[：:；;，,。.!！?？]/g, ""));
       if (!heading) continue;
       if (start >= 0) return { start, end: index };
       if (heading === target) start = index + 1;
@@ -4636,15 +4631,28 @@ class KnowledgeBaseTemplate {
     const type = this.getSafeCommentType(row);
     const text = this.getSafeCommentText(row).trim();
     if (["TextNote", "linkComment", "summaryComment"].includes(type) && this.isMarginNoteLink(text)) return [text];
+    const withoutHtmlComments = value => String(value).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
     if (type === "HtmlNote" || type === "HtmlComment" || type === "htmlMarkdownComment") {
-      const html = String(row.html || row.detail?.html || text);
-      const anchors = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>/gi;
-      return Array.from(html.matchAll(anchors), match => (match[1] || match[2] || match[3] || "").trim())
-        .filter(url => this.isMarginNoteLink(url));
+      const markup = [row.html, row.htmlText, row.detail?.html, row.detail?.htmlText]
+        .filter(value => !this.isNSNullLike(value) && String(value).trim());
+      const values = new Set(markup.length ? markup : [text]);
+      const urls = [];
+      const tags = /<([a-z][\w:-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
+      const attributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g;
+      for (const value of values) {
+        const html = withoutHtmlComments(value).replace(/<(script|style|textarea|title)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+        for (const tag of html.matchAll(tags)) {
+          if (tag[1].toLowerCase() !== "a") continue;
+          const href = Array.from(tag[2].matchAll(attributes)).find(attribute => attribute[1].toLowerCase() === "href");
+          const url = href && (href[2] || href[3] || href[4] || "").trim();
+          if (url && /^marginnote[34]app:\/\/note\/[A-Z0-9_-]+(?:[/?#]\S*)?$/i.test(url)) urls.push(url);
+        }
+      }
+      return urls;
     }
     const mergedMarkdown = type === "LinkNote" && row.markdown && !row.q_hblank && !row.draft && !row.q_hpic;
     if (mergedMarkdown || (type === "TextNote" && row.markdown) || ["markdownComment", "mergedMarkdownComment"].includes(type)) {
-      return this.extractMarginNoteLinkUrlsFromText(text || (this.isNSNullLike(row.q_htext) ? "" : row.q_htext));
+      return this.extractMarginNoteLinkUrlsFromText(withoutHtmlComments(text || (this.isNSNullLike(row.q_htext) ? "" : row.q_htext)));
     }
     return [];
   }
@@ -4684,7 +4692,7 @@ class KnowledgeBaseTemplate {
     const targetMNNote = MNNote.new(targetNote);
     const sourceMNNote = MNNote.new(sourceNote);
     if (!targetMNNote || !sourceMNNote || !sourceMNNote.noteId) return false;
-    if ((targetMNNote.note || targetMNNote).summary) return false;
+    if (options.skipSummaryTargets === true && (targetMNNote.note || targetMNNote).summary) return false;
 
     if (options.collectFailures) return this.addVerifiedProofApplicationLink(targetMNNote, sourceMNNote);
 
@@ -4789,24 +4797,25 @@ class KnowledgeBaseTemplate {
 
   static ensureApplicationLinksForUrls(note, proofLinkUrls, options = {}) {
     const result = {
-      checked: proofLinkUrls.length,
+      checked: 0,
       added: 0,
       skipped: 0,
     };
     if (options.collectFailures) result.failures = [];
 
-    proofLinkUrls.forEach(linkUrl => {
+    for (const linkUrl of proofLinkUrls) {
+      result.checked++;
       const targetNoteId = this.extractNoteIdFromLinkUrl(linkUrl);
       try {
         if (!targetNoteId || this.normalizeNoteIdForCompare(targetNoteId) === this.normalizeNoteIdForCompare(note.noteId)) {
           result.skipped++;
-          return;
+          continue;
         }
 
         const targetNote = options.resolveTarget ? options.resolveTarget(targetNoteId) : MNNote.new(targetNoteId, false);
         if (!targetNote) {
           result.skipped++;
-          return;
+          continue;
         }
 
         const added = this.addApplicationFieldLinkIfFieldExists(targetNote, note, options);
@@ -4817,15 +4826,20 @@ class KnowledgeBaseTemplate {
           result.skipped++;
         }
       } catch (error) {
-        result.skipped++;
         if (options.collectFailures) {
-          result.failures.push({ targetNoteId, errorCode: /^BRIDGE_[A-Z_]+$/.test(error?.message) ? error.message : "BRIDGE_PROOF_TARGET_FAILED" });
+          const errorCode = /^BRIDGE_[A-Z_]+$/.test(error?.message) ? error.message : "BRIDGE_PROOF_TARGET_FAILED";
+          result.failures.push({ targetNoteId, errorCode });
+          if (errorCode === "BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED") {
+            result.rollbackUnverified = true;
+            break;
+          }
         } else {
           KnowledgeBaseUtils.addErrorLog(error, "ensureProofLinkedNotesApplicationLinks", { noteId: note.noteId, linkUrl });
         }
+        result.skipped++;
         if (options.strict) throw error;
       }
-    });
+    }
 
     if (options.showHUD && result.checked > 0) {
       MNUtil.showHUD(`已检查 ${result.checked} 个证明链接，补齐 ${result.added} 个应用反链`);

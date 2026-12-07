@@ -105,6 +105,10 @@ var KnowledgeBaseBridgeResults = (() => {
             ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard'));
           const links = summaryCard && summaryCard.snapshot(target);
           detail = deps.runAction(wrapped, params, deps);
+          if (detail.rollbackUnverified) {
+            detail.saved = false;
+            throw new Error('BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED');
+          }
           if (detail.added > 0) {
             detail.saved = false;
             try {
