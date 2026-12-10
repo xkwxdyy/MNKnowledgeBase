@@ -319,10 +319,14 @@
       if (!id || seen.has(key) || seen.size >= 5000) throw new Error('BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
       seen.add(key);
       const children = childrenOf(current);
-      result.push([key, children.map(child => string(child.noteId).toUpperCase())]);
+      const childIds = children.map(child => string(child.noteId));
+      result.push([key, childIds.map(childId => childId.toUpperCase()), {
+        noteId:id, studySetId:string(current.notebookId), parentId:string(current.parentNote?.noteId), childIds,
+      }]);
       for (let index = children.length - 1; index >= 0; index--) {
-        const child = read(string(children[index].noteId));
-        if (!child || string(child.parentNote?.noteId) !== id) throw new Error('BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+        const child = read(childIds[index]);
+        if (!child || string(child.noteId) !== childIds[index] || string(child.parentNote?.noteId) !== id)
+          throw new Error('BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
         pending.push(child);
       }
     }

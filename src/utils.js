@@ -3116,7 +3116,6 @@ class KnowledgeBaseTemplate {
     const noteType = options.noteType || this.getNoteType(note, true) || this.getNoteTypeByColor(note.colorIndex)
     const type = this.types[noteType]
     if (!type) throw new Error("无法确定异常字段所属的制卡类型，未修补")
-    options.bridgeEvidence?.prepare(note, noteType, "preserve")
     const rawTemplate = this.requireMakeCardTemplate(type.templateNoteId, noteType)
     const template = rawTemplate.MNComments ? rawTemplate : MNNote.new(rawTemplate, false)
     const templateComments = this.getSafeComments(template, false)
@@ -3130,6 +3129,8 @@ class KnowledgeBaseTemplate {
       return positions[0]
     })
     if (new Set(replacementIndices).size !== replacementIndices.length) throw new Error("异常字段重复，未自动删除；请先核对字段内容")
+    options.bridgeEvidence?.prepare(note, noteType, "preserve",
+      bad.map(index => this.normalizeFieldName(this.getSafeCommentText(original[index]))))
     const signature = comment => this.getLegacyCommentContentSignature(comment)
     const originalSignatures = original.map(signature)
     const selected = replacementIndices.slice().sort((a, b) => a - b)

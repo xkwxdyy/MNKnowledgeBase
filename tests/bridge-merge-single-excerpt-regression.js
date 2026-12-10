@@ -47,7 +47,7 @@ function fixture() {
   const recordsBefore = () => [...objects.values()].filter(n=>n!==control).map(n =>
     [n,{...n,comments:structuredClone(n.comments),childNotes:n.childNotes.slice()}]);
   let before, hasUndo = false, serial = 0;
-  const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata};
+  const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata,note};
   host.merge = item => {
     assert.equal(item,source);
     stats.merges++; event.push('merge');
@@ -59,6 +59,7 @@ function fixture() {
     if (f.badChild) proof.childNotes = [];
     if (f.badPosition) source.endPos = 'changed';
     if (f.badEmptyPrimary) host.excerptText = 'unexpected';
+    f.onMerge?.();
   };
   const deps = {
     context:()=>({studySetId:'BOOK',database:'/fixture'}),getNote:id=>objects.get(id),wrapNote:x=>x,digest,
@@ -66,7 +67,8 @@ function fixture() {
     writeReceipt:(path,value)=>files.set(path,structuredClone(value)),
     getApplication:()=>app,undoDepth:()=>f.nested ? 1 : 0,getMedia:id=>id==='image-id' ? {length:8} : null,
     getTopic:()=>({topicId:'BOOK',notes:[...objects.values()]}),
-    getMindMapNodes:()=>[...objects.values()].filter(n=>!n.parentNote&&!n.groupNoteId).map(note=>({note})),
+    getMindMapNodes:()=>[...objects.values()].filter(n=>!n.parentNote&&!n.groupNoteId)
+      .sort((left,right)=>(left.rootOrder || 0) - (right.rootOrder || 0)).map(note=>({note})),
     getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
       assert.equal(note,host); assert.equal(field,'摘录'); assert.equal(bottom,false);
       stats.moves++; event.push('move');
@@ -92,9 +94,14 @@ function fixture() {
           for (const k of Object.keys(item)) if (!(k in old)) delete item[k];
           Object.assign(item,old);
         }
+        f.afterUndo?.();
       },
     }),
-    saveDatabase() { stats.saves++;event.push('save'); return !(f.failSaveOnce && stats.saves === 1); },
+    saveDatabase() {
+      stats.saves++;event.push('save');
+      if (stats.saves === 1) f.afterFirstSave?.();
+      return !(f.failSaveOnce && stats.saves === 1);
+    },
     refreshStudySet() { stats.refreshes++;event.push('refresh'); },
     logError:()=>{},
   };
@@ -209,4 +216,52 @@ test('late grouping does not write and unverifiable undo blocks a new request',(
   assert.equal(failure.requiresUndo,true); assert.equal(failure.changed,null);
   assert.equal(f.execute(pending).receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
   assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
+});
+function changeExistingExcerptOwner(f) {
+  const old=f.note('PREVIOUS-EXCERPT');
+  Object.assign(old,{groupNoteId:'HOST',docMd5:'book-version',excerptText:'Old text',startPage:8,endPage:8,startPos:'a',endPos:'b'});
+  f.host.comments.unshift({type:'LinkNote',noteid:old.noteId,q_htext:'Old text',commentId:'original'});
+  return ()=>{old.groupNoteId='THIRD';};
+}
+const protectionCases = [
+  ['old parent location',f=>{
+    const a=f.note('CONTAINER-A'),b=f.note('CONTAINER-B');
+    f.oldParent.parentNote=a;a.childNotes.push(f.oldParent);
+    return ()=>{a.childNotes=[];f.oldParent.parentNote=b;b.childNotes.push(f.oldParent);};
+  }],
+  ['native outline position of a top-level old parent',f=>()=>{f.oldParent.rootOrder=1;}],
+  ['ownership of an existing physical excerpt',changeExistingExcerptOwner],
+  ['study set of a proof grandchild',f=>{
+    const grandchild=f.proof.childNotes[0];
+    return ()=>{grandchild.notebookId='OTHER-BOOK';};
+  }],
+];
+for (const [label,arrange] of protectionCases) for (const phase of ['inGroup','onMerge','afterFirstSave']) {
+  test(`${label} is protected at ${phase}`,()=>{
+    const f=fixture(), mutate=arrange(f), preview=f.preview();
+    assert(preview.ok);
+    f[phase]=mutate;
+    const receipt=f.execute(preview).receipt;
+    assert.equal(receipt.state,'error');
+    assert.equal(f.stats.refreshes,0);
+    if(phase==='inGroup') {
+      assert.equal(f.stats.merges,0);
+      assert.equal(f.stats.saves,0);
+    } else {
+      assert.equal(receipt.changed,false);
+      assert.equal(receipt.requiresUndo,false);
+      assert.equal(f.stats.undo,1);
+      assert.equal(f.stats.saves,phase==='onMerge'?1:2);
+    }
+  });
+}
+test('rollback cannot close the intent if the old excerpt owner still differs after undo',()=>{
+  const f=fixture(), mutate=changeExistingExcerptOwner(f), preview=f.preview();
+  f.onMerge=mutate; f.afterUndo=mutate;
+  const {receipt}=f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(receipt.requiresUndo,true);
+  assert.equal(f.stats.undo,1);
+  assert.equal(f.stats.saves,0);
+  assert.equal(f.stats.refreshes,0);
 });

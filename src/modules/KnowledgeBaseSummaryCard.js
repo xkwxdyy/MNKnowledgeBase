@@ -381,6 +381,8 @@ var KnowledgeBaseSummaryCard = (() => {
         const slot = old ?? (i === 0 ? start : next < 0 ? current.length : next);
         return [{ ...field, old, slot, name: names[i] }];
       });
+      params.bridgeEvidence?.prepare(note, typeName, 'preserve',
+        plan.filter(field => field.old !== undefined).map(field => field.name));
       if (!plan.length) return false;
       const db = typeof Database !== 'undefined' && typeof Database.sharedInstance === 'function'
         ? Database.sharedInstance() : null;
@@ -551,7 +553,6 @@ var KnowledgeBaseSummaryCard = (() => {
           const name = params.noteType || template.getNoteType(note, true) || template.getNoteTypeByColor(note.colorIndex);
           const type = Object.prototype.hasOwnProperty.call(template.types, name) && template.types[name];
           if (!type) throw new Error('BRIDGE_UNKNOWN_NOTE_TYPE');
-          params.bridgeEvidence?.prepare(note, name, 'preserve');
           const fieldsChanged = ensureFields(type, name);
           const colorChanged = (making || params.setColor !== false) && Number.isFinite(Number(type.colorIndex)) &&
             note.colorIndex !== Number(type.colorIndex);

@@ -46,6 +46,8 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 普通 `makeCard` 和 `ensureTemplateFields` 可使用同学习集的独立普通控制卡，并在消息中加入 `resultMode=terminal`。例如 `mnknowledgebase?action=makeCard&noteId=<SOURCE>&resultMode=terminal`。通过卡片命令执行，保持控制卡独占。从同一次 `batch-get` 的 MNKB addon-values 读取匹配的请求原文、`bridgeRpcResultId` 与 JSON 终态。必须等 `bridgeRpcPending` 清除。普通直接广播和省略此参数的磁盘回执入口保持原用法。
 
+同一次批读须确认已找到请求中的控制卡，且实际控制卡 ID 和学习集与请求一致。若 `bridgeRpcResultChunkCount="0"`，解析 `bridgeRpcResult`。若计数为 `"2"`，按下标拼接 `bridgeRpcResultChunk0` 与 `bridgeRpcResultChunk1` 后再解析 JSON。其他正数同样从下标 `0` 起读取，任一块缺失或类型异常时停止核验。确认 `bridgeRpcResultId` 和回执 `rpcId` 均等于提交编号，再核对 `requestMessage` 或 `requestDigest`、`action`、`targetNoteId`、`anchorNoteId` 和 `studySetId`。迁移后的 `resultNoteId` 可以不同于请求的 `targetNoteId`。
+
 | 回执状态 | 核对依据 |
 | --- | --- |
 | `completed` | 核对实际 `resultNoteId`、学习集、`changed` 和 `fieldVerification`。换卡时只使用回执核实的新 ID。 |
@@ -59,7 +61,7 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment`、`mergeSingleExcerpt` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
 
 写入证明或反例并归位后，在普通控制卡上写入 Bridge 请求，消息为 `mnknowledgebase?action=ensureProofApplicationLinks&noteId=<SOURCE_ID>`。`id` 是 `noteId` 的别名，须且只能提供其中一个。对该控制卡发起 `POST /notes/<CONTROL_ID>/addon-command`，传入 `addon: "marginnote.extension.mnknowledgebase"`、`commandId: "kbDispatchBridgeBroadcast"` 和 `confirm: true`。直接广播只在源卡自身是普通控制卡且已写入同一待执行请求时生效。概要源卡须通过独立的普通控制卡和显式卡片命令提交，无需 `allowSummary`。
 

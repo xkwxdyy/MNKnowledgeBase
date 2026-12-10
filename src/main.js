@@ -1939,13 +1939,14 @@ JSB.newAddon = function(mainPath){
         if (self.window !== MNUtil.currentWindow) return;
 
         let message = "marginnote4app://addon/" + sender.userInfo.message
-        if (typeof KnowledgeBaseBridgeActionMessage !== 'undefined' &&
-            KnowledgeBaseBridgeActionMessage.terminalAction(message)) return false
+        const actionMessage = typeof KnowledgeBaseBridgeActionMessage !== 'undefined' && KnowledgeBaseBridgeActionMessage
+        const queryMessage = actionMessage ? actionMessage.withoutFragment(message) : message
+        if (actionMessage && actionMessage.terminalAction(queryMessage)) return false
         // These RPCs require the same claimed anchor envelope even on a local broadcast.
         if (typeof KnowledgeBaseBridgeResults !== 'undefined' && KnowledgeBaseBridgeResults.validMessageAction(message)) {
           return KnowledgeBaseBridgeCardCommands.runPendingBroadcast(self, message)
         }
-        let config = MNUtil.parseURL(message)
+        let config = MNUtil.parseURL(queryMessage)
         let addon = config.pathComponents[0]
 
         if (addon === "mnknowledgebase") {

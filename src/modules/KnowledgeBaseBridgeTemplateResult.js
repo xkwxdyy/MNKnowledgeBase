@@ -9,11 +9,49 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
   const children = note => Array.from(raw(note).childNotes, id);
   const primary = note => KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(raw(note));
 
-  function ownerIs(note, owner, studySet) {
-    const direct = String(note.groupNoteId || '');
-    const resolved = String(note.realGroupNoteIdForTopicId?.(studySet) || '');
-    return (direct === owner || resolved === owner) &&
-      [direct, resolved].every(value => !value || value === owner || value === id(note));
+  function requirePhysicalOwner(note, physicalId, owner, studySet, phase) {
+    let direct, resolved;
+    try {
+      direct = String(note.groupNoteId || '');
+      resolved = String(note.realGroupNoteIdForTopicId?.(studySet) || '');
+    } catch (_) {
+      throw physicalError(physicalId, owner, phase);
+    }
+    if (id(note) !== physicalId || !(direct || resolved) ||
+        [direct,resolved].some(value => value && value !== owner)) {
+      throw physicalError(physicalId, owner, phase);
+    }
+  }
+
+  function physicalError(physicalNoteId, expectedOwnerNoteId, physicalVerificationPhase) {
+    const error = new Error('BRIDGE_RESULT_UNVERIFIED');
+    error.receipt = {physicalNoteId, expectedOwnerNoteId, physicalVerificationPhase};
+    return error;
+  }
+
+  function ownedExcerpts(owner, deps, studySet, phase) {
+    const ownId = id(owner);
+    const result = new Map();
+    for (const row of rows(owner)) {
+      if (row.type !== 'LinkNote') continue;
+      const noteId = member(row);
+      let item, excerpt;
+      try {
+        item = noteId && deps.getNote(noteId);
+        if (item && id(item) === noteId) excerpt = primary(item);
+      } catch (_) { /* An unreadable native link cannot prove its physical source. */ }
+      if (!excerpt) throw physicalError(noteId || null, ownId, phase);
+      // An ordinary association carries no document-highlight payload and
+      // resolves to a note without a native main excerpt.
+      if (excerpt[0] === null && !row.q_htext && !row.q_hpic) continue;
+      if (excerpt[0] === null || result.has(noteId) || noteId === ownId ||
+          (row.noteid && row.noteId && String(row.noteid) !== String(row.noteId))) {
+        throw physicalError(noteId, ownId, phase);
+      }
+      requirePhysicalOwner(item, noteId, ownId, studySet, phase);
+      result.set(noteId, excerpt);
+    }
+    return result;
   }
 
   function run(params, env) {
@@ -45,16 +83,9 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
     const sourcePosition = position(source);
     if (!sourcePosition.siblings.includes(id(source))) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
     const protectedLinks = source.summary ? reading.snapshot(source) : null;
-    const physical = new Map();
-    if (primary(source)[0] !== null) physical.set(id(source), primary(source));
-    for (const row of rows(source)) {
-      if (row.type !== 'LinkNote' || !member(row)) continue;
-      const item = deps.getNote(member(row));
-      if (!item) throw new Error('BRIDGE_RESULT_UNVERIFIED');
-      if (primary(item)[0] !== null && ownerIs(item, id(source), context.studySetId)) {
-        physical.set(id(item), primary(item));
-      }
-    }
+    const physical = ownedExcerpts(source,deps,context.studySetId,'before');
+    const sourcePrimary = primary(source);
+    if (sourcePrimary[0] !== null) physical.set(id(source),sourcePrimary);
     const summary = source.summary === true;
     const migrations = new Map();
     let expected;
@@ -68,7 +99,7 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
         rich: reading.richBytes(row),
       }));
     const evidence = {
-      prepare(item, name, mode) {
+      prepare(item, name, mode, replaceFields = []) {
         if (expected) {
           if (expected.name !== name) throw new Error('BRIDGE_TEMPLATE_FIELDS_UNVERIFIED');
           return;
@@ -81,10 +112,12 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
         const configured = fields(donor, names);
         const prior = fields(item, names);
         if (names.some(field => !field) || new Set(names).size !== names.length ||
+            new Set(prior.map(field => field.name)).size !== prior.length ||
+            replaceFields.some(name => !prior.some(field => field.name === name)) ||
             !same(configured.map(field => field.name), names) || configured.some(field => field.placeholder)) {
           throw new Error('BRIDGE_TEMPLATE_FIELDS_UNVERIFIED');
         }
-        expected = {name, names, configured, prior, mode};
+        expected = {name, names, configured, prior, mode, replaceFields:new Set(replaceFields)};
         attempted = true;
       },
       migrate(from, to) {
@@ -112,19 +145,17 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
             current.siblings.indexOf(recorded) !== sourcePosition.siblings.indexOf(id(source)) ||
             !same(current.siblings.filter(value => value !== recorded), expectedSiblings) ||
             !same(current.children, sourcePosition.children)) throw new Error('BRIDGE_RESULT_UNVERIFIED');
-        for (const [physicalId, original] of physical) {
-          const item = deps.getNote(physicalId);
-          if (!item || !same(primary(item), original) || !ownerIs(item, recorded, context.studySetId) ||
-              rows(saved).filter(row => row.type === 'LinkNote' && member(row) === physicalId).length !== 1) {
-            throw new Error('BRIDGE_RESULT_UNVERIFIED');
-          }
-        }
+      }
+      const currentPhysical = ownedExcerpts(saved,deps,context.studySetId,'after');
+      for (const [physicalId, original] of physical) {
+        const current = physicalId === recorded ? primary(saved) : currentPhysical.get(physicalId);
+        if (!same(current,original)) throw physicalError(physicalId,recorded,'after');
       }
       return saved;
     }
     function checkFields(saved) {
       if (!expected) throw new Error('BRIDGE_TEMPLATE_FIELDS_UNVERIFIED');
-      const {name,names,configured,prior,mode} = expected;
+      const {name,names,configured,prior,mode,replaceFields} = expected;
       const actual = fields(saved,names);
       const actualNames = actual.map(field => field.name);
       const missingFields = names.filter(label => !actualNames.includes(label));
@@ -136,9 +167,12 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
       const valid = new Set(actualNames).size === actual.length &&
         (repairOnly ? same(priorNames, actualNames) : !missingFields.length) &&
         (preserveOrder ? same(previousOrder, currentOrder) : same(names, actualNames)) &&
-        actual.every(field => !field.placeholder && (!summary || field.rich !== null) &&
-          (configured.find(item => item.name === field.name)?.content === field.content ||
-           prior.some(item => item.name === field.name && !item.placeholder && item.content === field.content)));
+        actual.every(field => {
+          const old = prior.find(item => item.name === field.name);
+          const canonical = configured.find(item => item.name === field.name);
+          const required = preserveOrder && old && !replaceFields.has(field.name) ? old : canonical;
+          return !field.placeholder && (!summary || field.rich !== null) && required?.content === field.content;
+        });
       return {status:valid ? 'verified' : 'failed',noteType:name,missingFields};
     }
     let resultNoteId = null;
@@ -155,6 +189,7 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
           throw new Error('BRIDGE_RESULT_UNVERIFIED');
         return {state:'skipped',changed:false};
       }
+      readResult(String(result.noteId));
       if (result.changed !== false && deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       const saved = readResult(String(result.noteId));
       resultNoteId = id(saved);
@@ -181,7 +216,7 @@ var KnowledgeBaseBridgeTemplateResult = (() => {
       if (attempted && migrations.size && !resultNoteId) {
         try { observedResultNoteId = id(readResult()); } catch (_) { /* Identity remains unknown. */ }
       }
-      error.receipt = {resultNoteId,changed:attempted ? changed : false,fieldVerification,
+      error.receipt = {...error.receipt,resultNoteId,changed:attempted ? changed : false,fieldVerification,
         ...(observedResultNoteId && {observedResultNoteId})};
       throw error;
     }

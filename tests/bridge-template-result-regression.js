@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const { test } = require('node:test');
 const { resolveRuntimePath } = require('./support/runtime-paths');
 const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
@@ -50,12 +52,18 @@ function fixture() {
       if (f.skip) return null;
       options.bridgeEvidence?.prepare(current,f.noteType || '命题',f.preserve?'preserve':'ordered');
       if (f.migrate) {
-        const replacement={...current,noteId:'NEW',comments:donor.comments.slice()};
+        const replacement={...current,noteId:'NEW',comments:[
+          ...current.comments.filter(row=>row.type==='LinkNote'),...donor.comments,
+        ]};
         options.bridgeEvidence.migrate('NOTE','NEW');
-        notes.delete('NOTE');
-        notes.set('NEW',replacement);
+        const siblings=[...notes];
+        notes.clear();
+        for (const [id,card] of siblings) {
+          if (id==='NOTE') notes.set('NEW',replacement);
+          else notes.set(id,card);
+        }
         if (f.physical && !f.badOwner) f.physical.groupNoteId='NEW';
-        if (f.physical) replacement.comments.unshift({type:'LinkNote',noteid:'EXCERPT'});
+        if (f.postResolvedOwner) f.physical.realGroupNoteIdForTopicId=()=>f.postResolvedOwner;
         if (f.laterError) throw new Error('BRIDGE_INDEX_UPDATE_FAILED');
         return replacement;
       }
@@ -63,11 +71,6 @@ function fixture() {
       if (f.badRtf) current.comments[1]=header('证明','different bytes');
       if (f.duplicate) current.comments.push(header('证明'));
       return current;
-    },
-    convertNoteToClassificationNote(current,_direct,linkParent,_prepare,options) {
-      assert.equal(linkParent,false);
-      options.bridgeEvidence.prepare(current,'归类','ordered');
-      current.comments=donor.comments.slice(); runs++; return current;
     },
   };
   global.KnowledgeBaseTemplate=template;
@@ -79,7 +82,7 @@ function fixture() {
       if (f.failClaim && value.state==='running' || f.failTerminal && value.state!=='running') return false;
       files.set(id,structuredClone(value)); return true;
     },
-    saveDatabase:()=>{saves++;return !f.failSave;},logError:()=>{},
+    saveDatabase:()=>{saves++;f.onSave?.();return !f.failSave;},logError:()=>{},
   };
   return Object.assign(f,{
     run(raw=make,rpcId='rpc-'+ ++sequence) {
@@ -90,6 +93,7 @@ function fixture() {
         JSON.parse(values.bridgeRpcResult) : null;
       return {ok,received,offered,rpcId};
     },
+    template,
     addPhysical() {
       f.physical={noteId:'EXCERPT',notebookId:'BOOK',groupNoteId:'NOTE',docMd5:'book',startPage:1,endPage:1,
         startPos:'a',endPos:'b',excerptText:'quoted',childNotes:[],comments:[]};
@@ -109,16 +113,121 @@ test('opt-in make and ensure report durable verified fields while old calls reta
   assert.equal(result.received,null);
   assert.equal(f.files.get(result.rpcId).requestMessage,undefined);
 });
+test('production preservation branches reject replacing a legal old RTF with current template bytes',()=>{
+  const utils=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
+  const start=utils.indexOf('  static getExistingDefinitionPropositionParent(');
+  const end=utils.indexOf('  static templateMergedCardMake(',start);
+  assert(start >= 0 && end > start);
+  const production=vm.runInNewContext('class Card {\n'+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
+  for (const branch of ['legacy','definition']) for (const corrupt of [false,true]) {
+    const f=fixture();
+    const prior=header('陈述','older legal style');
+    f.note.comments=[header('证明','other legal style'),prior];
+    f.note.title='【定义】原卡';
+    f.note.kind='定义';
+    const parent={noteId:'PARENT',notebookId:'BOOK',kind:'命题',title:'【命题】父卡',comments:[],childNotes:[f.note]};
+    if (branch==='definition') {
+      f.note.parentNote=parent;
+      f.notes.set(parent.noteId,parent);
+    }
+    function replaceOldHeader(note) {
+      if (corrupt) note.comments[note.comments.indexOf(prior)]=f.donor.comments[0];
+    }
+    Object.assign(f.template,{
+      makeCard:production.makeCard,
+      getExistingDefinitionPropositionParent:production.getExistingDefinitionPropositionParent,
+      updateExistingDefinitionUnderProposition:production.updateExistingDefinitionUnderProposition,
+      withImportedTemplateRepair:()=>({handled:false}),shouldAutoAddToReview:()=>false,
+      checkExcerptShellLocation(){},assertMakeCardTemplateAvailable(){},
+      _beginMakeCardPerf:()=>({}),_finishMakeCardPerf(){},_recordMakeCardPerf(){},_makeCardPerfNow:()=>0,
+      getQuickReadingMakeCardPolicy:()=>({mode:'full'}),getNoteType:note=>note.kind,
+      isIntermediateKnowledge:()=>false,isOldTemplateCard:()=>branch==='legacy',hasCompleteMakeCardFields:()=>false,
+      refreshNotes(){},sanitizeNoteCommentsForMake(){},renewNote:note=>note,templateMergedCardMake(){},
+      mergeTemplateAndAutoMoveNoteContent:replaceOldHeader,
+      queueIntermediateKnowledgeCompletion(){},syncFinalMakeCardIndex(){},completeIntermediateKnowledge(){},
+      shouldSuppressQuickReadingDefinitionIndexHUD:()=>false,
+      findFieldObjectByNormalizedName:()=>true,createDefinitionChildTitle:()=>f.note.title,
+      splitTitleLinkWords:text=>[text],
+      noteTypeCache:new Map(),classificationParentCache:new Map(),
+      upsertNoteNativeLinkInField(note){ replaceOldHeader(note); return {}; },upsertNoteInlineLinkInField:()=>({}),
+    });
+    const {received,ok}=f.run();
+    assert.equal(ok,!corrupt,`${branch} ${corrupt}: ${JSON.stringify(received)}`);
+    assert.equal(received.fieldVerification.status,corrupt?'failed':'verified');
+    assert.equal(received.fieldVerification.noteType,'定义');
+  }
+});
+test('physical links with pre-write conflicts or unknown ownership never enter the make executor',()=>{
+  for (const [direct,resolved] of [['OTHER','OTHER'],['NOTE','OTHER'],['','']]) {
+    const f=fixture();f.migrate=true;f.addPhysical();
+    f.physical.groupNoteId=direct;
+    f.physical.realGroupNoteIdForTopicId=()=>resolved;
+    const {received}=f.run();
+    assert.equal(received.errorCode,'BRIDGE_RESULT_UNVERIFIED');
+    assert.equal(received.physicalNoteId,'EXCERPT');
+    assert.equal(received.expectedOwnerNoteId,'NOTE');
+    assert.equal(received.physicalVerificationPhase,'before');
+    assert.deepEqual(f.counts(),{runs:0,saves:0});
+  }
+});
+test('a conflicting resolved owner after migration is reported even when the direct owner is correct',()=>{
+  for (const afterSave of [false,true]) {
+    const f=fixture();f.migrate=true;f.addPhysical();
+    if (afterSave) f.onSave=()=>{f.physical.realGroupNoteIdForTopicId=()=> 'THIRD';};
+    else f.postResolvedOwner='THIRD';
+    const {received}=f.run();
+    assert.equal(received.errorCode,'BRIDGE_RESULT_UNVERIFIED');
+    assert.equal(received.physicalNoteId,'EXCERPT');
+    assert.equal(received.expectedOwnerNoteId,'NEW');
+    assert.equal(received.physicalVerificationPhase,'after');
+    assert.equal(received.resultNoteId,null);
+    assert.equal(f.counts().saves,Number(afterSave));
+  }
+});
+test('ordinary native association is not required to become an owned excerpt on migration',()=>{
+  const f=fixture();f.migrate=true;
+  f.notes.set('REFERENCE',{noteId:'REFERENCE',notebookId:'BOOK',comments:[],childNotes:[]});
+  f.note.comments.push({type:'LinkNote',noteid:'REFERENCE'});
+  assert.equal(f.run().received.resultNoteId,'NEW');
+  assert.equal(f.notes.get('NEW').comments[0].noteid,'REFERENCE');
+});
 test('preserved fields retain their non-template order and report card-scoped change',()=>{
   const f=fixture(); f.preserve=true; f.noteType='定义'; f.note.comments=f.donor.comments.slice().reverse();
   const result=f.run();
   assert(result.ok);assert.equal(result.received.fieldVerification.noteType,'定义');assert.equal(result.received.changed,false);
   assert.deepEqual(f.note.comments.map(row=>row.text),['证明','陈述']);
 });
-test('classification without linking the parent checks actual classification fields',()=>{
-  const f=fixture(); f.note.colorIndex=0;
-  const result=f.run(make+'&linkParentNote=false');
-  assert(result.ok);assert.equal(result.received.fieldVerification.noteType,'归类');
+test('the production classification branch verifies its own template and preserves existing headers',()=>{
+  const utils=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
+  const start=utils.indexOf('  static convertNoteToClassificationNote(');
+  const end=utils.indexOf('\n  /**',start);
+  assert(start >= 0 && end > start);
+  const production=vm.runInNewContext('class Card {\n'+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
+  for (const hasFields of [false,true]) for (const corrupt of [false,true]) {
+    const f=fixture();f.note.colorIndex=0;
+    if (hasFields) f.note.comments=[header('证明','previous style'),header('陈述','previous style')];
+    Object.assign(f.template,{
+      convertNoteToClassificationNote:production.convertNoteToClassificationNote,
+      _resolveClassificationConversionTarget:note=>note,_hasClassificationTemplate:()=>hasFields,
+      isClassificationNote:()=>hasFields,
+      _maintainClassificationNote(note, linkParent) {
+        assert.equal(linkParent,false);
+        if (corrupt) note.comments[0]=f.donor.comments[1];
+        return note;
+      },
+      _prepareClassificationConversion:note=>({note}),
+      _finishClassificationConversion({note}, _title, linkParent) {
+        assert.equal(linkParent,false);
+        note.comments=f.donor.comments.slice();
+        if (corrupt) note.comments[0]=header('陈述','incorrect new field');
+        return note;
+      },
+    });
+    const {ok,received}=f.run(make+'&linkParentNote=false');
+    assert.equal(ok,!corrupt,`${hasFields} ${corrupt}: ${JSON.stringify(received)}`);
+    assert.equal(received.fieldVerification.noteType,'归类');
+    assert.equal(received.fieldVerification.status,corrupt?'failed':'verified');
+  }
 });
 test('summary opt-in preserves protected absolute slots and scopes certification to existing fields',()=>{
   const f=fixture();

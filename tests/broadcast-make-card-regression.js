@@ -78,11 +78,17 @@ const context = vm.createContext({
     parseURL(urlString) {
       const url = new URL(urlString);
       const params = {};
-      for (const [k, v] of url.searchParams.entries()) {
-        params[k] = v;
+      // Match MNUtil.parseURL: NSURL supplies query and fragment separately.
+      // Decode each original key/value, then interpret JSON-valued parameters.
+      for (const pair of url.search.slice(1).split('&').filter(Boolean)) {
+        const separator = pair.indexOf('=');
+        const key = decodeURIComponent(separator < 0 ? pair : pair.slice(0,separator));
+        const value = separator < 0 ? '' : decodeURIComponent(pair.slice(separator+1));
+        try { params[key] = JSON.parse(value); } catch (_) { params[key] = value; }
       }
       const pathComponents = url.pathname.split('/').filter(Boolean);
-      return { scheme: url.protocol.slice(0, -1), pathComponents, params };
+      return { scheme: url.protocol.slice(0, -1), pathComponents, params,
+        query:url.search.slice(1), fragment:url.hash.slice(1) };
     },
     showHUD(msg) {
       hudMessages.push(msg);
@@ -216,9 +222,27 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   assert.equal(widthCalls.length, 3);
   assert.equal(hudMessages.length, hudBeforeSetWidth);
 
+  currentFocus = notes['FOCUS-1'];
+  const beforeMode = makeCalls.length;
+  for (const query of [
+    'resultMode=terminal&action=makeCard#anchor',
+    'action=makeCard&resultMode=terminal#anchor',
+    'resultMode=term%23inal&action=makeCard#anchor',
+    'resultMode=terminal&action=%22makeCard%22#anchor',
+  ]) {
+    assert.equal(await context.receiver.onAddonBroadcast({userInfo:{message:'mnknowledgebase?'+query}}),false,query);
+    assert.equal(makeCalls.length,beforeMode,query);
+  }
+  await context.receiver.onAddonBroadcast({
+    userInfo:{message:'mnknowledgebase?action=makeCard&noteType=tag%23literal#resultMode=terminal'},
+  });
+  assert.equal(makeCalls.length,beforeMode+1);
+  assert.equal(makeCalls.at(-1).noteId,'FOCUS-1');
+  assert.equal(makeCalls.at(-1).opts.noteType,'tag#literal');
+
   assert.deepEqual(errors, []);
 
-  console.log('broadcast-make-card-regression passed: 8/8 cases verified');
+  console.log('broadcast-make-card-regression passed: legacy focus and reserved parameters, including URL fragments');
 })().catch((err) => {
   console.error(err);
   process.exitCode = 1;

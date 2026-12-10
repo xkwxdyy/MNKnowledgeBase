@@ -25,18 +25,27 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     if (!['queryReviewDue', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
   }
 
+  const withoutFragment = message => message.split('#', 1)[0];
+
   // Detect reserved actions before the old URL parser folds duplicate keys or values.
   function terminalAction(raw) {
-    const prefix = /^(?:marginnote4app:\/\/addon\/)?mnknowledgebase\?/i.exec(typeof raw === 'string' ? raw.trim() : '');
+    if (typeof raw !== 'string') return null;
+    const message = withoutFragment(raw.trim());
+    const prefix = /^(?:marginnote4app:\/\/addon\/)?mnknowledgebase\?/i.exec(message);
     if (!prefix) return null;
     let hasResultMode = false;
     const actions = new Set();
-    for (const pair of raw.trim().slice(prefix[0].length).split('&')) {
+    for (const pair of message.slice(prefix[0].length).split('&')) {
       const separator = pair.indexOf('=');
       try {
         const key = decodeURIComponent(separator < 0 ? pair : pair.slice(0, separator));
         if (key === 'resultMode') hasResultMode = true;
-        if (key === 'action' && separator >= 0) actions.add(decodeURIComponent(pair.slice(separator + 1)));
+        if (key === 'action' && separator >= 0) {
+          const value = decodeURIComponent(pair.slice(separator + 1));
+          // MNUtil.parseURL also accepts JSON strings as parameter values.
+          actions.add(value);
+          if (value.startsWith('"')) actions.add(JSON.parse(value));
+        }
       } catch (_) { /* Invalid values do not hide other reserved parameters. */ }
     }
     if (actions.has('mergeSingleExcerpt')) return 'mergeSingleExcerpt';
@@ -218,6 +227,6 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     return params;
   }
 
-  return {parse:parseBridgeActionMessage, terminalAction};
+  return {parse:parseBridgeActionMessage, terminalAction, withoutFragment};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeActionMessage;
