@@ -30,12 +30,19 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   // Detect reserved actions before the old URL parser folds duplicate keys or values.
   function terminalAction(raw) {
     if (typeof raw !== 'string') return null;
-    const message = withoutFragment(raw.trim());
-    const prefix = /^(?:marginnote4app:\/\/addon\/)?mnknowledgebase\?/i.exec(message);
-    if (!prefix) return null;
+    let message = withoutFragment(raw.trim());
+    if (message.toLowerCase().startsWith(URL_PREFIX)) message = message.slice(URL_PREFIX.length);
+    const queryOffset = message.indexOf('?');
+    if (queryOffset < 0) return null;
+    // NSURL.pathComponents splits on literal and percent-encoded slashes.
+    const firstSegment = message.slice(0, queryOffset).split(/\/|%2f/i).find(Boolean);
+    if (!firstSegment) return null;
+    try {
+      if (decodeURIComponent(firstSegment).toLowerCase() !== 'mnknowledgebase') return null;
+    } catch (_) { return null; }
     let hasResultMode = false;
     const actions = new Set();
-    for (const pair of message.slice(prefix[0].length).split('&')) {
+    for (const pair of message.slice(queryOffset + 1).split('&')) {
       const separator = pair.indexOf('=');
       try {
         const key = decodeURIComponent(separator < 0 ? pair : pair.slice(0, separator));
