@@ -12,8 +12,16 @@
     "target": "KnowledgeBaseBridgeExtractComments.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js",
+    "target": "KnowledgeBaseBridgeMergeSingleExcerpt.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeResults.js",
     "target": "KnowledgeBaseBridgeResults.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBridgeTemplateResult.js",
+    "target": "KnowledgeBaseBridgeTemplateResult.js"
   },
   {
     "source": "src/modules/KnowledgeBaseCascadingMenu.js",

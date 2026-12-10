@@ -90,6 +90,10 @@ var KnowledgeBaseMergeTransaction = (() => {
     return JSON.stringify(canonical([excerptPictureSnapshot(note.excerptPic),
       ...['excerptText', 'excerptTextMarkdown', 'textFirst', 'docMd5', 'startPage', 'endPage'].map(field => note[field])]));
   }
+  function bridgeExcerptSnapshot(note) {
+    return [primaryExcerptSnapshot(note),
+      ...['docMd5', 'startPage', 'endPage', 'startPos', 'endPos'].map(field => text(note[field]))];
+  }
   function assertPrimaryExcerpt(sourceId, expected) {
     if (expected === null) return;
     const source = nativeNote(sourceId);
@@ -759,7 +763,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     return receipt;
   }
   return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt,
-    captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt,
+    captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt, bridgeExcerptSnapshot,
     hasUndoReceipts: () => receiptsByContext.has(currentMergeContext()),
     getUndoReceipts: () => Array.from(receiptsByContext.get(currentMergeContext())?.values() || []), forgetUndoReceipt };
 })();

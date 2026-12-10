@@ -1,0 +1,212 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const { resolveRuntimePath } = require('./support/runtime-paths');
+const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
+global.KnowledgeBaseSummaryCard = require(resolveRuntimePath('KnowledgeBaseSummaryCard.js'));
+global.KnowledgeBaseMergeTransaction = require(resolveRuntimePath('KnowledgeBaseMergeTransaction.js'));
+require(resolveRuntimePath('KnowledgeBaseOrganizationRuntime.js'));
+const moduleSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeMergeSingleExcerpt.js'), 'utf8');
+const fingerprint = 'a'.repeat(64);
+function loadMerge(value) {
+  vm.runInThisContext(moduleSource.replace(/const candidateStamp = [^\n]+;/,
+    `const candidateStamp = ${JSON.stringify({fingerprint:value})};`));
+}
+const digest = value => createHash('sha256').update(value).digest('hex');
+
+function fixture() {
+  loadMerge(fingerprint);
+  const metadata = {}, files = new Map(), objects = new Map(), event = [];
+  const control = {noteId:'CONTROL',notebookId:'BOOK',options:{[bridge.ADDON_OPTIONS_KEY]:metadata},
+    setAddonValueForKey(value,k) { if (value === null) delete metadata[k]; else metadata[k] = value; return true; }};
+  objects.set(control.noteId,control);
+  function note(noteId, parentNote = null) {
+    const record = { noteId,notebookId:'BOOK',parentNote,comments:[],childNotes:[],tags:[],fillIndex:2,noteTitle:noteId,
+      realGroupNoteIdForTopicId() { return this.groupNoteId || this.noteId; },
+      commentState() { return {ok:true,noteid:noteId,revision:'opaque/+ @:' + digest(JSON.stringify(this.comments)).slice(0,8),
+        comments:this.comments.map((row,index) => ({index:index+1,commentId:row.commentId}))}; }};
+    objects.set(noteId,record);
+    if (parentNote) parentNote.childNotes.push(record);
+    return record;
+  }
+  const oldParent = note('OLD-PARENT');
+  const host = note('HOST'), source = note('EXCERPT',oldParent);
+  const siblings = [note('BROTHER1',oldParent),note('BROTHER2',oldParent)];
+  const proof = note('PROOF-A',host); note('DEEP',proof); note('PROOF-B',host);
+  Object.assign(source,{docMd5:'book-version',startPage:7,endPage:7,startPos:'start',endPos:'end',excerptText:'Physical text'});
+  host.comments = [{type:'HtmlNote',text:'陈述',html:'<p>陈述</p>',commentId:'statement'},
+    {type:'TextNote',text:'old',commentId:'content'}];
+  const stats = {groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0};
+  const app = {appVersion:'5.1.0',build:'51007',osType:2};
+  const permit = '/fixture/data/mnkb-organization/bridge-rpc/merge-single-excerpt-allow.json';
+  files.set(permit,{entries:[{studySetId:'BOOK',scope:'isolated',appVersion:'5.1.0',appBuild:'51007',
+    platform:'macOS',candidateFingerprint:fingerprint}]});
+  const recordsBefore = () => [...objects.values()].filter(n=>n!==control).map(n =>
+    [n,{...n,comments:structuredClone(n.comments),childNotes:n.childNotes.slice()}]);
+  let before, hasUndo = false, serial = 0;
+  const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata};
+  host.merge = item => {
+    assert.equal(item,source);
+    stats.merges++; event.push('merge');
+    if (f.noMerge) return;
+    hasUndo = !f.unknownUndo;
+    item.groupNoteId = host.noteId;
+    const row = {type:'LinkNote',noteid:item.noteId,commentId:'physical'};
+    host.comments.push(row);
+    if (f.badChild) proof.childNotes = [];
+    if (f.badPosition) source.endPos = 'changed';
+    if (f.badEmptyPrimary) host.excerptText = 'unexpected';
+  };
+  const deps = {
+    context:()=>({studySetId:'BOOK',database:'/fixture'}),getNote:id=>objects.get(id),wrapNote:x=>x,digest,
+    receiptPath:(_,id)=>id,readReceipt:path=>files.get(path) ?? null,
+    writeReceipt:(path,value)=>files.set(path,structuredClone(value)),
+    getApplication:()=>app,undoDepth:()=>f.nested ? 1 : 0,getMedia:id=>id==='image-id' ? {length:8} : null,
+    getTopic:()=>({topicId:'BOOK',notes:[...objects.values()]}),
+    getMindMapNodes:()=>[...objects.values()].filter(n=>!n.parentNote&&!n.groupNoteId).map(note=>({note})),
+    getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
+      assert.equal(note,host); assert.equal(field,'摘录'); assert.equal(bottom,false);
+      stats.moves++; event.push('move');
+      if (f.failMove) return false;
+      note.comments.unshift(note.comments.splice(index,1)[0]); return true;
+    }}),
+    detachSource(item,_target,parent) {
+      assert.equal(item.parentNote,parent);
+      parent.childNotes = parent.childNotes.filter(n=>n!==item);
+      item.parentNote = null; return true;
+    },
+    undoManager:()=>({
+      canUndo:()=>hasUndo || !!f.oldUndo,canRedo:()=>false,
+      undoGrouping(_label,_study,fn) {
+        stats.groups++; before = recordsBefore();
+        if (f.inGroup) f.inGroup();
+        if (f.late) { f.lateCallback = fn; return; }
+        fn(); if(f.twice) fn();
+      },
+      undo() {
+        stats.undo++; hasUndo = false;
+        for (const [item,old] of before) {
+          for (const k of Object.keys(item)) if (!(k in old)) delete item[k];
+          Object.assign(item,old);
+        }
+      },
+    }),
+    saveDatabase() { stats.saves++;event.push('save'); return !(f.failSaveOnce && stats.saves === 1); },
+    refreshStudySet() { stats.refreshes++;event.push('refresh'); },
+    logError:()=>{},
+  };
+  return Object.assign(f,{
+    run(message, requested = 'rpc-' + ++serial) {
+      Object.assign(metadata,{bridgeRpcId:requested,bridgeRpcMessage:message,bridgeRpcPending:'1'});
+      const result = bridge.runCardCommandForNote({},bridge.COMMAND_ID,control.noteId,deps);
+      assert.equal(metadata.bridgeRpcResultId,requested);
+      assert.equal(metadata.bridgeRpcPending,undefined);
+      return {ok:result,receipt:JSON.parse(metadata.bridgeRpcResult),message,requested};
+    },
+    preview(target = 'HOST',physical = 'EXCERPT') {
+      return f.run(`mnknowledgebase?action=mergeSingleExcerpt&noteId=${target}&sourceNoteId=${physical}&mode=preview`);
+    },
+    execute(preview) {
+      const r = preview.receipt;
+      return f.run(preview.message.replace('mode=preview','mode=merge')+
+        `&previewRpcId=${r.rpcId}&expectedTargetRevision=${encodeURIComponent(r.targetRevision)}`+
+        `&expectedTargetCommentCount=${r.targetCommentCount}&expectedChildIdsHash=${r.targetChildIdsHash}`+
+        `&expectedTargetSubtreeHash=${r.targetSubtreeHash}`);
+    },
+  });
+}
+const zeroBusinessWrites = f => assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0});
+test('previews native revision and merges only the specified excerpt before the header',()=>{
+  const f=fixture(), preview=f.preview('host','excerpt');
+  assert(preview.ok); assert.match(preview.receipt.targetRevision,/opaque\/\+/); zeroBusinessWrites(f);
+  const merged=f.execute(preview); assert(merged.ok);
+  assert.deepEqual(f.event,['merge','move','save','refresh']);
+  assert.equal(f.host.comments[0].noteid,'EXCERPT');
+  assert.equal(merged.receipt.sourceOwnerNoteId,'HOST');
+  assert.deepEqual(f.host.childNotes.map(n=>n.noteId),['PROOF-A','PROOF-B']);
+  assert.deepEqual(f.proof.childNotes.map(n=>n.noteId),['DEEP']);
+  assert.deepEqual(f.oldParent.childNotes,f.siblings);
+  assert.deepEqual(f.run(merged.message,merged.requested).receipt,merged.receipt);
+  assert.equal(f.execute(preview).receipt.mergeStatus,'alreadyMerged');
+  f.host.comments.push(f.host.comments.shift());
+  assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
+  assert.equal(f.stats.merges,1);
+});
+for (const [label,change,code] of [
+  ['same version different build',f=>f.app.build='51008','WRITE_DISABLED'],
+  ['missing build',f=>delete f.app.build,'WRITE_DISABLED'],
+  ['same protocol replacement package',()=>loadMerge('b'.repeat(64)),'WRITE_DISABLED'],
+  ['different platform',f=>f.app.osType=0,'WRITE_DISABLED'],
+  ['existing undo stack',f=>f.oldUndo=true,'UNDO_UNAVAILABLE'],
+  ['nested undo',f=>f.nested=true,'UNDO_UNAVAILABLE'],
+  ['same count edit',f=>f.host.comments[1].text='new','TARGET_CHANGED'],
+  ['same children different order',f=>f.host.childNotes.reverse(),'TARGET_CHANGED'],
+  ['changed source position',f=>f.source.endPos='new','SOURCE_CHANGED'],
+]) test(label+' rejects without any business write',()=>{
+  const f=fixture(), preview=f.preview();
+  change(f);
+  assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_'+code);
+  zeroBusinessWrites(f);
+});
+test('ordinary lookup can see a summary but all new merge paths preserve its absolute links',()=>{
+  const f=fixture(), preview=f.preview();
+  f.host.summary=true;
+  f.host.comments.unshift({type:'TextNote',text:'marginnote4app://note/OLD/summary/0'},{type:'LinkNote',noteid:'EXCERPT'});
+  const prior=structuredClone(f.host.comments);
+  assert.equal(f.preview().receipt.errorCode,'BRIDGE_MERGE_TARGET_UNAVAILABLE');
+  assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_TARGET_UNAVAILABLE');
+  f.source.groupNoteId='HOST';
+  assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_TARGET_UNAVAILABLE');
+  assert.deepEqual(f.host.comments,prior); zeroBusinessWrites(f);
+  const inGroup=fixture(), pending=inGroup.preview();
+  inGroup.inGroup=()=>{inGroup.host.summary=true;};
+  assert.equal(inGroup.execute(pending).receipt.errorCode,'BRIDGE_MERGE_TARGET_UNAVAILABLE');
+  assert.equal(inGroup.stats.groups,1);
+  assert.equal(inGroup.stats.merges+inGroup.stats.moves+inGroup.stats.saves,0);
+});
+test('source prerequisites protect the host proof subtree and require real physical identity',()=>{
+  for (const [change,code] of [
+    [f=>{f.source.parentNote=f.host;f.host.childNotes.push(f.source);},'SOURCE_PROTECTED'],
+    [f=>{f.source.parentNote=f.proof;f.proof.childNotes.push(f.source);},'SOURCE_PROTECTED'],
+    [f=>f.source.childNotes.push(f.proof),'SOURCE_HAS_CHILDREN'],
+    [f=>delete f.source.docMd5,'SOURCE_NOT_PHYSICAL'],
+    [f=>f.source.groupNoteId='THIRD-PARTY','SOURCE_UNAVAILABLE'],
+    [f=>f.source.excerptPic={paint:'missing',selLst:[]},'SOURCE_NOT_PHYSICAL'],
+  ]) {
+    const f=fixture(); change(f);
+    assert.equal(f.preview().receipt.errorCode,'BRIDGE_MERGE_'+code);
+    zeroBusinessWrites(f);
+  }
+});
+test('a true top-level image can merge into an empty host and preserves root order',()=>{
+  const f=fixture();
+  f.oldParent.childNotes.shift();f.source.parentNote=null;
+  f.source.excerptText='';
+  f.source.excerptPic={paint:'image-id',selLst:[{rect:{x:1,y:2,width:3,height:4},imgRect:{x:2,y:3,width:4,height:5}}]};
+  f.host.comments=[];
+  assert(f.execute(f.preview()).ok); assert.equal(f.host.comments[0].noteid,'EXCERPT');
+});
+for (const field of ['badChild','badPosition','badEmptyPrimary','failMove','failSaveOnce','twice'])
+  test(field+' restores native objects and leaves no success receipt',()=>{
+    const f=fixture(), preview=f.preview(), prior=f.host.comments.slice();
+    f[field]=true;
+    const receipt=f.execute(preview).receipt;
+    assert.equal(receipt.state,'error'); assert.equal(receipt.changed,false); assert.equal(receipt.requiresUndo,false);
+    assert.equal(f.stats.undo,1); assert.equal(f.stats.refreshes,0);
+    assert.deepEqual(f.host.comments,prior); assert.equal(f.source.parentNote,f.oldParent);
+    assert.equal(f.proof.childNotes[0].noteId,'DEEP');
+  });
+test('late grouping does not write and unverifiable undo blocks a new request',()=>{
+  const late=fixture(), preview=late.preview(); late.late=true;
+  assert.equal(late.execute(preview).receipt.errorCode,'BRIDGE_MERGE_UNDO_NOT_ENTERED');
+  late.lateCallback(); assert.equal(late.stats.merges,0);
+  const f=fixture(), pending=f.preview(); f.failMove=true; f.unknownUndo=true;
+  const failure=f.execute(pending).receipt;
+  assert.equal(failure.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(failure.requiresUndo,true); assert.equal(failure.changed,null);
+  assert.equal(f.execute(pending).receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
+  assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
+});

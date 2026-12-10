@@ -8,18 +8,40 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
-    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote']),
+    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote', 'resultMode']),
     removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
     removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
+    mergeSingleExcerpt: new Set(['action', 'noteId', 'sourceNoteId', 'mode', 'previewRpcId',
+      'expectedTargetRevision', 'expectedTargetCommentCount', 'expectedChildIdsHash', 'expectedTargetSubtreeHash']),
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
     ensureProofApplicationLinks: new Set(['action', 'noteId', 'id']),
     toNoExcerpt: new Set(['action', 'noteId', 'id']),
-    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor', 'repairExistingOnly']),
+    ensureTemplateFields: new Set(['action', 'noteId', 'id', 'noteType', 'preserveLinks', 'setColor', 'repairExistingOnly', 'resultMode']),
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
-  for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) if (action !== 'queryReviewDue') schema.add('allowSummary');
+  for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) {
+    if (!['queryReviewDue', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
+  }
+
+  // Detect reserved actions before the old URL parser folds duplicate keys or values.
+  function terminalAction(raw) {
+    const prefix = /^(?:marginnote4app:\/\/addon\/)?mnknowledgebase\?/i.exec(typeof raw === 'string' ? raw.trim() : '');
+    if (!prefix) return null;
+    let hasResultMode = false;
+    const actions = new Set();
+    for (const pair of raw.trim().slice(prefix[0].length).split('&')) {
+      const separator = pair.indexOf('=');
+      try {
+        const key = decodeURIComponent(separator < 0 ? pair : pair.slice(0, separator));
+        if (key === 'resultMode') hasResultMode = true;
+        if (key === 'action' && separator >= 0) actions.add(decodeURIComponent(pair.slice(separator + 1)));
+      } catch (_) { /* Invalid values do not hide other reserved parameters. */ }
+    }
+    if (actions.has('mergeSingleExcerpt')) return 'mergeSingleExcerpt';
+    return hasResultMode && ['makeCard', 'ensureTemplateFields'].find(action => actions.has(action)) || null;
+  }
   function parseNonNegativeInt(raw) {
     if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
     const n = Number(raw);
@@ -69,7 +91,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     }
     const action = rawParams.action;
     if (!action || !Object.prototype.hasOwnProperty.call(ACTION_ALLOWED_PARAMS, action)) return null;
-    if (raw.length > 2048 && action !== 'extractComments') return null;
+    if (raw.length > 2048 && !['extractComments', 'mergeSingleExcerpt'].includes(action)) return null;
     const allowed = ACTION_ALLOWED_PARAMS[action];
     for (const key of Object.keys(rawParams)) {
       if (!allowed.has(key)) return null;
@@ -77,6 +99,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     if (Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
     const noteId = rawParams.noteId || rawParams.id;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(noteId)) return null;
+    if (rawParams.resultMode !== undefined && rawParams.resultMode !== 'terminal') return null;
 
     const params = Object.create(null);
     params.action = action;
@@ -123,6 +146,19 @@ var KnowledgeBaseBridgeActionMessage = (() => {
           !params.index || !params.expectedCount || params.index > params.expectedCount ||
           !/^[0-9a-f]{64}$/i.test(params.expectedRevision) ||
           !['preview', 'remove'].includes(params.mode)) return null;
+      return params;
+    }
+    if (action === 'mergeSingleExcerpt') {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(params.sourceNoteId || '') ||
+          noteId.toUpperCase() === params.sourceNoteId.toUpperCase()) return null;
+      if (params.mode === 'preview') return Object.keys(params).length === 4 ? params : null;
+      params.expectedTargetCommentCount = parseNonNegativeInt(params.expectedTargetCommentCount);
+      if (params.mode !== 'merge' || params.expectedTargetCommentCount === null ||
+          !/^[A-Za-z0-9_-]{1,100}$/.test(params.previewRpcId || '') ||
+          !/^[a-f0-9]{64}$/.test(params.expectedChildIdsHash || '') ||
+          !/^[a-f0-9]{64}$/.test(params.expectedTargetSubtreeHash || '') ||
+          !params.expectedTargetRevision ||
+          encodeURIComponent(params.expectedTargetRevision).replace(/%[0-9A-F]{2}/g, 'x').length > 1024) return null;
       return params;
     }
     if (action === 'removeComments') {
@@ -182,6 +218,6 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     return params;
   }
 
-  return {parse:parseBridgeActionMessage};
+  return {parse:parseBridgeActionMessage, terminalAction};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeActionMessage;

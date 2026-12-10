@@ -88,6 +88,8 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseSummaryCard');
   JSB.require('KnowledgeBaseExcerptRemoval');
   JSB.require('KnowledgeBaseBridgeActionMessage');
+  JSB.require('KnowledgeBaseBridgeTemplateResult');
+  JSB.require('KnowledgeBaseBridgeMergeSingleExcerpt');
   JSB.require('KnowledgeBaseBridgeResults');
   JSB.require('KnowledgeBaseBridgeExtractComments');
   JSB.require('KnowledgeBaseReviewDueQuery');
@@ -1937,6 +1939,8 @@ JSB.newAddon = function(mainPath){
         if (self.window !== MNUtil.currentWindow) return;
 
         let message = "marginnote4app://addon/" + sender.userInfo.message
+        if (typeof KnowledgeBaseBridgeActionMessage !== 'undefined' &&
+            KnowledgeBaseBridgeActionMessage.terminalAction(message)) return false
         // These RPCs require the same claimed anchor envelope even on a local broadcast.
         if (typeof KnowledgeBaseBridgeResults !== 'undefined' && KnowledgeBaseBridgeResults.validMessageAction(message)) {
           return KnowledgeBaseBridgeCardCommands.runPendingBroadcast(self, message)

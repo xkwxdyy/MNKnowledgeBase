@@ -3116,6 +3116,7 @@ class KnowledgeBaseTemplate {
     const noteType = options.noteType || this.getNoteType(note, true) || this.getNoteTypeByColor(note.colorIndex)
     const type = this.types[noteType]
     if (!type) throw new Error("无法确定异常字段所属的制卡类型，未修补")
+    options.bridgeEvidence?.prepare(note, noteType, "preserve")
     const rawTemplate = this.requireMakeCardTemplate(type.templateNoteId, noteType)
     const template = rawTemplate.MNComments ? rawTemplate : MNNote.new(rawTemplate, false)
     const templateComments = this.getSafeComments(template, false)
@@ -3383,6 +3384,7 @@ class KnowledgeBaseTemplate {
     const perf = this._beginMakeCardPerf("makeCard", note, { addToReview, reviewEverytime });
     try {
       if (proposition) {
+        options.bridgeEvidence?.prepare(note, "定义", "preserve")
         this.updateExistingDefinitionUnderProposition(note, proposition, { ...options, addToReview, reviewEverytime })
         this._finishMakeCardPerf(perf, { status: "success", mode: "existingDefinitionUnderProposition" })
         return note
@@ -3416,6 +3418,7 @@ class KnowledgeBaseTemplate {
         return options.requireSuccessfulWrite === true ? null : note
       }
       if (quickReadingPolicy.mode === "rough") {
+        options.bridgeEvidence?.prepare(note, quickReadingPolicy.noteType, "ordered")
         const roughNote = this.makeQuickReadingRoughCard(note, quickReadingPolicy.noteType, {
           deferFinalIndexSync: options.deferFinalIndexSync,
           staleIds: options.staleIds,
@@ -3432,6 +3435,7 @@ class KnowledgeBaseTemplate {
       const sourceNoteId = String(note && note.noteId || "")
       const wasLegacy = this.isOldTemplateCard(note) || note._kbNeedsLegacyTemplate === true
       const preserveExistingFieldContent = options.preserveExistingFieldContent === true || this.hasCompleteMakeCardFields(note, lockedNoteType)
+      options.bridgeEvidence?.prepare(note, lockedNoteType, wasLegacy || preserveExistingFieldContent ? "preserve" : "ordered")
 
       this.refreshNotes(note)
       let stepStart = this._makeCardPerfNow();
@@ -3444,7 +3448,7 @@ class KnowledgeBaseTemplate {
       // })
 
       stepStart = this._makeCardPerfNow();
-      note = note._kbNeedsLegacyTemplate ? note : (this.renewNote(note, { syncIndex: false }) || note) // 转换可能返回新卡片
+      note = note._kbNeedsLegacyTemplate ? note : (this.renewNote(note, { syncIndex: false, bridgeEvidence: options.bridgeEvidence }) || note) // 转换可能返回新卡片
       if (wasLegacy) this.ensureLegacyCardTemplate(note, lockedNoteType)
       this._recordMakeCardPerf(perf, "renewNote", stepStart);
       // KnowledgeBaseUtils.log("完成 renewNote", "makeCard", {
@@ -5159,6 +5163,7 @@ class KnowledgeBaseTemplate {
           }, "ERROR")
           throw new Error("non-excerpt-create-failed")
         }
+        options.bridgeEvidence?.migrate(oldNoteId, newNote.noteId)
         
         if (newNote.noteId === oldNoteId || newNote.noteId === parentNoteId) throw new Error("non-excerpt-create-identity-unverified")
         newNote = MNNote.new(newNote.noteId, false)
@@ -8187,6 +8192,7 @@ class KnowledgeBaseTemplate {
   static processOldTemplateCard(oldNote, options = {}) {
     const note = this.toNoExcerptVersion(oldNote, this.getCardMigrationParent(oldNote), {
       allowTextExcerpt: true, allowMediaExcerpt: true, allowTopLevel: true, createChildUndoGrouping: false,
+      bridgeEvidence: options.bridgeEvidence,
     });
     const plan = options.preserveCoreFields === true ? this.previewOldTemplateCard(note) : this.previewOldTemplateSplit(note);
     const discarded = plan.discarded || [];
@@ -8311,7 +8317,7 @@ class KnowledgeBaseTemplate {
 
     // 首先判断并处理旧模板卡片
     if (this.isOldTemplateCard(note)) {
-      let newNote = this.processOldTemplateCard(note);
+      let newNote = options.bridgeEvidence ? this.processOldTemplateCard(note, options) : this.processOldTemplateCard(note);
       this.changeTitle(newNote, false, null, {
         syncIndex: options.syncIndex !== false,
       })
@@ -8322,7 +8328,7 @@ class KnowledgeBaseTemplate {
       return newNote
     }
 
-    let newNote = this.toNoExcerptVersion(note)
+    let newNote = options.bridgeEvidence ? this.toNoExcerptVersion(note, undefined, options) : this.toNoExcerptVersion(note)
     // KnowledgeBaseUtils.log("完成 toNoExcerptVersion ⭐", "renewNote", {
     //   step: "toNoExcerptVersion",
     //   newNoteId: newNote.noteId,
@@ -16481,7 +16487,8 @@ class KnowledgeBaseTemplate {
       MNUtil.showHUD("无法确定归类卡片类型，未执行转换")
       return undefined
     }
-    const preprocessedNote = preprocessNote ? this.toNoExcerptVersion(note) : note
+    const preprocessedNote = preprocessNote
+      ? (options.bridgeEvidence ? this.toNoExcerptVersion(note, undefined, options) : this.toNoExcerptVersion(note)) : note
     if (!preprocessedNote || !preprocessedNote.parentNote) {
       MNUtil.showHUD("归类卡片预处理失败，未执行转换")
       return undefined
@@ -16510,6 +16517,7 @@ class KnowledgeBaseTemplate {
     if (!normalizedTitleContent || !type) return undefined
     const finalTitle = this.normalizeTitleSpaces("“" + normalizedTitleContent + "”相关" + type)
     const templateNote = MNNote.clone(this.requireConfiguredReference(this.types["归类"].templateNoteId))
+    options.bridgeEvidence?.migrate(preprocessedNote.noteId, templateNote.noteId)
     const convert = () => {
       preprocessedNote.parentNote.addChild(templateNote)
       if (Number.isFinite(sourceBrotherIndex) && sourceBrotherIndex >= 0) {
@@ -16607,6 +16615,11 @@ class KnowledgeBaseTemplate {
     const sourceNoteId = note && note.noteId ? String(note.noteId) : ""
     const targetNote = this._resolveClassificationConversionTarget(note)
     if (!targetNote) return undefined
+    if (options.bridgeEvidence) {
+      if (String(targetNote.noteId) !== sourceNoteId) throw new Error("BRIDGE_RESULT_UNVERIFIED")
+      const mode = this._hasClassificationTemplate(targetNote) ? "preserve" : "ordered"
+      options.bridgeEvidence.prepare(targetNote, "归类", mode)
+    }
     const targetNoteId = targetNote.noteId ? String(targetNote.noteId) : ""
     const staleIds = sourceNoteId && sourceNoteId !== targetNoteId ? [sourceNoteId] : []
 

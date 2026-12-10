@@ -44,6 +44,19 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 ## Bridge 制卡回执
 
+普通 `makeCard` 和 `ensureTemplateFields` 可使用同学习集的独立普通控制卡，并在消息中加入 `resultMode=terminal`。例如 `mnknowledgebase?action=makeCard&noteId=<SOURCE>&resultMode=terminal`。通过卡片命令执行，保持控制卡独占。从同一次 `batch-get` 的 MNKB addon-values 读取匹配的请求原文、`bridgeRpcResultId` 与 JSON 终态。必须等 `bridgeRpcPending` 清除。普通直接广播和省略此参数的磁盘回执入口保持原用法。
+
+| 回执状态 | 核对依据 |
+| --- | --- |
+| `completed` | 核对实际 `resultNoteId`、学习集、`changed` 和 `fieldVerification`。换卡时只使用回执核实的新 ID。 |
+| `skipped` | 执行器确认跳过。 |
+| `deferred` | 待识别，未排队。识别结束后另用编号提交。 |
+| `error` 或无可验终态 | 核对错误、源卡与可能的结果卡。若只是结果发布中断，独占原控制卡，以原编号及逐字相同的消息重新暂存，重播磁盘终态。业务状态未知时先对账。 |
+
+`mergeSingleExcerpt` 只接受显式卡片命令，默认把唯一指定的物理摘录放在原生评论首槽。使用真正的物理 ID，在独立普通控制卡上先提交 `mnknowledgebase?action=mergeSingleExcerpt&mode=preview&noteId=<HOST>&sourceNoteId=<PHYSICAL_ID>`。预检只写回执元数据。提交时同一控制卡另用编号，将 `mode` 改为 `merge`，加入 `previewRpcId`，并将预检中的 `targetRevision`、`targetCommentCount`、`targetChildIdsHash` 和 `targetSubtreeHash` 分别原样编码为 `expectedTargetRevision`、`expectedTargetCommentCount`、`expectedChildIdsHash` 和 `expectedTargetSubtreeHash`。外部评论列表的修订号不用于该命令。核对实际物理归属、首槽及原证明子树。遇到 `requiresUndo:true` 时保留现场及未决记录，先在隔离环境对账或执行获准的原生撤销，再读取原对象并核验恢复。
+
+**主库启用前必先在隔离学习集完成一次真机合并与撤销首验。** 写入许可位于当前数据库的 `data/mnkb-organization/bridge-rpc/merge-single-excerpt-allow.json`，格式为含 `entries` 数组的对象。由本机维护者在许可中登记学习集、`scope`、宿主 `appVersion`、`appBuild`、`platform` 和验包报告中的 `candidateFingerprint`。首验仅登记 `scope=isolated`，实机确认相同构建和包后才可登记 `verified`。公开包、未授权构建、换包以及缺少验真字段均保持禁止写入。候选构建和离线回归与实机验收分别记录。
+
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
 `kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。

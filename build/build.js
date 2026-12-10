@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { createHash, randomBytes } = require('node:crypto');
 const root = path.resolve(__dirname, '..');
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', ...options });
@@ -49,6 +50,27 @@ function loadPayload() {
   return loadPayloadEntries().map(entry => entry.target);
 }
 const referenceMarker = 'const kbBundledReferenceNoteIds = {};';
+const mergeModule = 'KnowledgeBaseBridgeMergeSingleExcerpt.js';
+const buildMarker = 'const candidateStamp = null;';
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function personalStamp(entries, references, nonce) {
+  const content = new Map(entries.map(entry => [entry.target, readRuntimeContent(entry, references, entries)]));
+  const payload = Array.from(content.keys()).sort().map(name => [name, hash(content.get(name))]);
+  const fingerprint = hash(JSON.stringify([nonce, payload]));
+  const script = content.get(mergeModule)?.toString('utf8');
+  if (!script || script.split(buildMarker).length !== 2) throw new Error('Candidate fingerprint marker changed');
+  content.set(mergeModule, Buffer.from(script.replace(buildMarker,
+    `const candidateStamp = ${JSON.stringify({nonce,fingerprint})};`)));
+  return {content,fingerprint};
+}
+
+function readCandidateNonce(artifact) {
+  const script = run('unzip', ['-p', artifact, mergeModule]);
+  const entries = [...script.matchAll(/^  const candidateStamp = \{"nonce":"([a-f0-9]{64})","fingerprint":"[a-f0-9]{64}"\};$/gm)];
+  if (entries.length !== 1) throw new Error('Personal candidate fingerprint is missing or malformed');
+  return entries[0][1];
+}
 function loadReferences(profile) {
   const references = JSON.parse(fs.readFileSync(profile, 'utf8'));
   if (!references || Array.isArray(references) || typeof references !== 'object' || !Object.keys(references).length) throw new Error('Reference profile must be a nonempty object');
@@ -136,9 +158,10 @@ function verify(artifact, references = null) {
   const entries = run('unzip', ['-Z1', artifact]).replace(/\r?\n$/, '').split(/\r?\n/);
   if (entries.some(file => /(?:^|\/)(?:\.agents|\.codex|skills|SKILL\.md)(?:\/|$)/i.test(file))) throw new Error('Archive includes development skills');
   if (JSON.stringify(entries.slice().sort()) !== JSON.stringify(files.slice().sort())) throw new Error('Archive entries differ from the runtime payload');
+  const stamped = references && personalStamp(payloadEntries, references, readCandidateNonce(artifact));
   for (const entry of payloadEntries) {
     const packed = run('unzip', ['-p', artifact, entry.target], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
-    const expected = readRuntimeContent(entry, references, payloadEntries);
+    const expected = stamped ? stamped.content.get(entry.target) : readRuntimeContent(entry, references, payloadEntries);
     if (entry.target === 'mnaddon.json') {
       const sourceManifest = parseAddonManifest(expected, 'source');
       const archiveManifest = parseAddonManifest(packed, 'archive');
@@ -148,7 +171,8 @@ function verify(artifact, references = null) {
     }
     if (!packed.equals(expected)) throw new Error(`Archive differs from source: ${entry.target}`);
   }
-  return { files: files.length, sourceParity: !references, configuredPayloadParity: true, personalReferences: !!references, archiveIntegrity: true };
+  return { files: files.length, sourceParity: !references, configuredPayloadParity: true, personalReferences: !!references,
+    archiveIntegrity: true, ...(stamped && {candidateFingerprint: stamped.fingerprint}) };
 }
 function pack(references = null) {
   const entries = loadPayloadEntries();
@@ -163,10 +187,11 @@ function pack(references = null) {
   try {
     const candidate = path.join(temporary, 'package.zip');
     const payload = path.join(temporary, 'payload');
+    const stamped = references && personalStamp(entries, references, randomBytes(32).toString('hex'));
     for (const entry of entries) {
       const target = path.join(payload, entry.target);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      const content = entry === manifestEntry ? manifestBytes : readRuntimeContent(entry, references, entries);
+      const content = stamped ? stamped.content.get(entry.target) : readRuntimeContent(entry, null, entries);
       fs.writeFileSync(target, content);
     }
     run('zip', ['-q', '-X', candidate, ...entries.map(entry => entry.target)], { cwd: payload });

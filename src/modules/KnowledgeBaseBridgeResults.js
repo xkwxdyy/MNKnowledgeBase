@@ -41,12 +41,15 @@ var KnowledgeBaseBridgeResults = (() => {
     // The full error travels inside the (possibly chunked) receipt.
     fields.push(['bridgeRpcError',receipt.error ? Array.from(receipt.error).slice(0,240).join('') : null]);
     if (!matches(anchor,'bridgeRpcResultId',receipt.rpcId) || !fields.every(([k,v]) => matches(anchor,k,v))) {
-      setVerified(anchor,'bridgeRpcResultId',null);
-      for (const [key,value] of fields) setVerified(anchor,key,value);
-      setVerified(anchor,'bridgeRpcResultId',receipt.rpcId);
+      setVerified(getAnchor(),'bridgeRpcResultId',null);
+      for (const [key,value] of fields) setVerified(getAnchor(),key,value);
+      setVerified(getAnchor(),'bridgeRpcResultId',receipt.rpcId);
     }
     // Recheck ownership after publishing before acknowledging the pending request.
-    setVerified(getAnchor(),'bridgeRpcPending',null);
+    const current = getAnchor();
+    if (!matches(current,'bridgeRpcResultId',receipt.rpcId) || !fields.every(([k,v]) => matches(current,k,v)))
+      throw new Error('BRIDGE_RESULT_WRITE_UNVERIFIED');
+    setVerified(current,'bridgeRpcPending',null);
   }
   function validMessageAction(message) {
     if (typeof message !== 'string' || message.length > 8192) return null;
@@ -56,95 +59,144 @@ var KnowledgeBaseBridgeResults = (() => {
     const action = actions.length === 1 && actions[0].slice(7);
     return supported(action) ? action : null;
   }
+  function canReplay(request, anchorId, previous) {
+    return Boolean(request.message && previous && previous.rpcId === request.rpcId &&
+      previous.requestMessage === request.message && previous.action === request.params.action &&
+      previous.anchorNoteId === anchorId && previous.studySetId === request.context.studySetId &&
+      (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state));
+  }
+  function runTerminal(params, env) {
+    if (params.action === 'mergeSingleExcerpt') {
+      const merge = typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
+        : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
+      return merge.run(params, env);
+    }
+    const template = typeof KnowledgeBaseBridgeTemplateResult !== 'undefined' ? KnowledgeBaseBridgeTemplateResult
+      : require('./KnowledgeBaseBridgeTemplateResult');
+    return template.run(params, env);
+  }
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
-    const {params,context,rpcId,file,message} = request;
+    const {params,context,rpcId,file,message,terminal} = request;
     const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId,studySetId:context.studySetId};
     const anchor = () => {
       const current = currentContext();
       if (current?.database !== context.database || current?.studySetId !== context.studySetId) throw new Error('BRIDGE_CONTEXT_CHANGED');
       const note = getTarget(anchorId,context.studySetId,deps);
       if (!note || read(note,'bridgeRpcId') !== rpcId || read(note,'bridgeRpcMessage') !== message ||
-          (params.action === 'ensureProofApplicationLinks' && note.summary) ||
+          ((terminal || params.action === 'ensureProofApplicationLinks') && note.summary) ||
           !/^(1|true)$/i.test(String(read(note,'bridgeRpcPending')))) throw new Error('BRIDGE_CONTROL_CHANGED');
       return note;
     };
     const previous = deps.readReceipt(file);
     if (previous) {
-      if (previous.rpcId !== rpcId || previous.requestMessage !== message || previous.anchorNoteId !== anchorId ||
-          previous.studySetId !== context.studySetId || !['completed','error'].includes(previous.state)) return false;
+      if (!canReplay(request,anchorId,previous)) return false;
       publish(anchor,previous);
       return previous.state === 'completed';
     }
     base.requestMessage = message;
+    if (terminal) {
+      base.requestDigest = deps.digest(message);
+      base.sourceNoteId = params.sourceNoteId || params.noteId;
+      base.resultNoteId = null;
+      base.changed = false;
+      base.errorCode = null;
+      base.fieldVerification = {status:params.action === 'mergeSingleExcerpt' ? 'notApplicable' : 'notChecked',noteType:null,missingFields:[]};
+    }
     let receipt;
     let detail;
+    let settled;
     let claimed = false;
     try {
-      save(file,{...base,state:'running'},deps);
-      claimed = true;
       const control = anchor();
       if (typeof control.setAddonValueForKey !== 'function') throw new Error('BRIDGE_RESULT_CHANNEL_UNAVAILABLE');
-      setVerified(control,'bridgeRpcStatus','running');
+      save(file,{...base,state:'running'},deps);
+      claimed = true;
+      if (terminal) setVerified(anchor(),'bridgeRpcResultId',null);
+      setVerified(anchor(),'bridgeRpcStatus','running');
       if (params.invalid) throw new Error('BRIDGE_INVALID_PARAMS');
-      const target = getTarget(params.noteId,context.studySetId,deps);
-      if (!target) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
-      let resultNoteId;
-      if (params.action === 'queryReviewDue') {
-        if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
-        detail = deps.queryReviewDue(params);
-        resultNoteId = anchorId;
+      if (terminal) {
+        const { afterJournal, ...result } = runTerminal(params,{anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor});
+        settled = afterJournal;
+        receipt = {...base,state:'completed',...result};
       } else {
-        const wrapped = deps.wrapNote(target);
-        if (!wrapped || String(wrapped.noteId) !== params.noteId || String(wrapped.notebookId) !== context.studySetId)
-          throw new Error('BRIDGE_TARGET_UNAVAILABLE');
-        if (params.action === 'extractComments') {
-          detail = deps.extractComments(wrapped,params,deps,context);
-          resultNoteId = detail.createdNoteId;
+        const target = getTarget(params.noteId,context.studySetId,deps);
+        if (!target) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
+        let resultNoteId;
+        if (params.action === 'queryReviewDue') {
+          if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
+          detail = deps.queryReviewDue(params);
+          resultNoteId = anchorId;
         } else {
-          const summaryCard = target.summary && (typeof KnowledgeBaseSummaryCard !== 'undefined'
-            ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard'));
-          const links = summaryCard && summaryCard.snapshot(target);
-          detail = deps.runAction(wrapped, params, deps);
-          if (detail.rollbackUnverified) {
-            detail.saved = false;
-            throw new Error('BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED');
-          }
-          if (detail.added > 0) {
-            detail.saved = false;
-            try {
-              detail.saved = deps.saveDatabase() !== false;
-            } catch (error) {
-              throw new Error('BRIDGE_DATABASE_SAVE_FAILED', { cause: error });
+          const wrapped = deps.wrapNote(target);
+          if (!wrapped || String(wrapped.noteId) !== params.noteId || String(wrapped.notebookId) !== context.studySetId)
+            throw new Error('BRIDGE_TARGET_UNAVAILABLE');
+          if (params.action === 'extractComments') {
+            detail = deps.extractComments(wrapped,params,deps,context);
+            resultNoteId = detail.createdNoteId;
+          } else {
+            const summaryCard = target.summary && (typeof KnowledgeBaseSummaryCard !== 'undefined'
+              ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard'));
+            const links = summaryCard && summaryCard.snapshot(target);
+            detail = deps.runAction(wrapped, params, deps);
+            if (detail.rollbackUnverified) {
+              detail.saved = false;
+              throw new Error('BRIDGE_PROOF_BACKLINK_ROLLBACK_UNVERIFIED');
             }
-            if (!detail.saved) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
+            if (detail.added > 0) {
+              detail.saved = false;
+              try {
+                detail.saved = deps.saveDatabase() !== false;
+              } catch (error) {
+                throw new Error('BRIDGE_DATABASE_SAVE_FAILED', { cause: error });
+              }
+              if (!detail.saved) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
+            }
+            const saved = getTarget(params.noteId, context.studySetId, deps);
+            if (!saved) throw new Error('BRIDGE_RESULT_UNVERIFIED');
+            if (summaryCard && (saved.summary !== true || summaryCard.snapshot(saved) !== links)) {
+              throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
+            }
+            if (detail.finalizationFailed) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FINALIZATION_FAILED');
+            if (detail.failures.length) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FAILED');
+            resultNoteId = params.noteId;
           }
-          const saved = getTarget(params.noteId, context.studySetId, deps);
-          if (!saved) throw new Error('BRIDGE_RESULT_UNVERIFIED');
-          if (summaryCard && (saved.summary !== true || summaryCard.snapshot(saved) !== links)) {
-            throw new Error('BRIDGE_SUMMARY_LINKS_CHANGED');
-          }
-          if (detail.finalizationFailed) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FINALIZATION_FAILED');
-          if (detail.failures.length) throw new Error('BRIDGE_PROOF_APPLICATION_LINKS_FAILED');
-          resultNoteId = params.noteId;
         }
+        receipt = {...base,state:'completed',resultNoteId,...detail};
       }
-      receipt = {...base,state:'completed',resultNoteId,...detail};
     } catch (error) {
       const message = String(error?.message || error);
       const actionDetail = params.action === 'ensureProofApplicationLinks' ? detail : null;
       receipt = {...base,...actionDetail,state:'error',resultNoteId:null,errorCode:error.code || (/^BRIDGE_[A-Z_]+/.exec(message)?.[0]) || 'BRIDGE_ACTION_FAILED',error:message};
+      if (terminal) {
+        Object.assign(receipt,error.receipt);
+        settled = error.afterJournal;
+      }
       deps.logError(error);
+    }
+    if (terminal && !claimed) {
+      diagnostic(anchor);
+      return false;
     }
     if (claimed) {
       try { save(file,receipt,deps); }
       catch (error) {
         deps.logError(error);
+        if (terminal) {
+          diagnostic(anchor);
+          return false;
+        }
         receipt = {...receipt,operationState:receipt.state,state:'error',errorCode:'BRIDGE_RECEIPT_UNVERIFIED',error:String(error.message || error)};
       }
     }
+    if (settled) settled();
     publish(anchor,receipt);
     return receipt.state === 'completed';
   }
-  return {supported,validMessageAction,finish};
+  function diagnostic(anchor) {
+    setVerified(anchor(),'bridgeRpcResultId',null);
+    setVerified(anchor(),'bridgeRpcStatus','error');
+    setVerified(anchor(),'bridgeRpcError','BRIDGE_RECEIPT_UNVERIFIED');
+  }
+  return {supported,validMessageAction,canReplay,finish};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeResults;
