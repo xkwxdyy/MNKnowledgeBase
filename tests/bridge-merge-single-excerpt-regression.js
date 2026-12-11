@@ -355,6 +355,51 @@ for (const [diagnostic, picture] of [
   zeroBusinessWrites(f);
 });
 
+function hostDocumentExcerpt(f) {
+  const reference = f.note('EXISTING-REFERENCE');
+  const origin = f.note('EXISTING-DOCUMENT-EXCERPT');
+  Object.assign(origin,{notebookId:'EARLIER-DOCUMENT',hidden:true,docMd5:'earlier-doc',startPage:4,endPage:4,
+    excerptPic:{paint:'earlier-image',selLst:[{rect:'{{0,0},{4,4}}',pageNo:4}]}});
+  Object.assign(reference,{originNoteId:origin.noteId,groupNoteId:f.host.noteId});
+  f.host.comments.unshift({type:'LinkNote',noteid:reference.noteId,q_hpic:structuredClone(origin.excerptPic)});
+  const getMedia = f.deps.getMedia;
+  f.deps.getMedia = hash => hash === 'earlier-image' ? {length:8} : getMedia(hash);
+  return origin;
+}
+
+for (const [diagnostic, corrupt] of [
+  ['host_existing_excerpt_image_media_unreadable', origin => origin.excerptPic.paint='missing'],
+  ['host_existing_excerpt_image_selection_invalid', origin => origin.excerptPic.selLst[0].rect='{{0,0},{0,4}}'],
+]) test(diagnostic+' on a document original rejects a new preview and a previously approved merge',()=>{
+  const f = fixture(), source = documentImage(f), origin = hostDocumentExcerpt(f);
+  const preview = f.preview('HOST',source.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  corrupt(origin);
+  for (const run of [()=>f.preview('HOST',source.noteId),()=>f.execute(preview)]) {
+    const {receipt} = run();
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_HOST_EXISTING_EXCERPT_INVALID');
+    assert.equal(receipt.sourceDiagnostic,diagnostic);
+    assert.equal(receipt.hostExcerptNoteId,origin.noteId);
+    assert.equal(receipt.sourceNoteId,source.noteId);
+    assert.equal(receipt.changed,false);
+  }
+  zeroBusinessWrites(f);
+});
+
+test('a valid change to an existing document original invalidates the previous host proof',()=>{
+  const f = fixture(), source = documentImage(f), origin = hostDocumentExcerpt(f);
+  const preview = f.preview('HOST',source.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  origin.excerptPic.selLst[0].rect = '{{1,0},{4,4}}';
+  const next = f.preview('HOST',source.noteId);
+  assert(next.ok,JSON.stringify(next.receipt));
+  assert.equal(next.receipt.targetRevision,preview.receipt.targetRevision);
+  assert.notEqual(next.receipt.previewEvidence[0],preview.receipt.previewEvidence[0]);
+  assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_TARGET_CHANGED');
+  zeroBusinessWrites(f);
+  assert(f.execute(next).ok);
+});
+
 test('native prototype document group properties retain the exact notebook binding',()=>{
   const f = fixture(), origin = documentImage(f);
   const inherited = fields => Object.create(fields);

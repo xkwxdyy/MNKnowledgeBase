@@ -67,6 +67,11 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     return [...new Set(ownerFields(note,studySet,originId).map(key)
       .filter(value => value && value !== key(id(note))))];
   }
+  function rejectHostExcerpt(noteId, diagnostic) {
+    const failure = new Error('BRIDGE_MERGE_HOST_EXISTING_EXCERPT_INVALID');
+    failure.receipt = {sourceDiagnostic:'host_existing_excerpt_'+diagnostic, hostExcerptNoteId:noteId};
+    throw failure;
+  }
   function physical(note, deps, hostExcerpt = false) {
     try {
       const snapshot = KnowledgeBaseMergeTransaction.verifiedBridgeExcerptSnapshot(note, deps.getMedia);
@@ -74,11 +79,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       return snapshot;
     } catch (error) {
       const diagnostic = imageDiagnostics.get(error?.message) || 'excerpt_snapshot_unreadable';
-      if (hostExcerpt) {
-        const failure = new Error('BRIDGE_MERGE_HOST_EXISTING_EXCERPT_INVALID');
-        failure.receipt = {sourceDiagnostic:'host_existing_excerpt_'+diagnostic, hostExcerptNoteId:id(note)};
-        throw failure;
-      }
+      if (hostExcerpt) rejectHostExcerpt(id(note),diagnostic);
       fail('SOURCE_NOT_PHYSICAL',diagnostic);
     }
   }
@@ -300,8 +301,17 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         const backing = read(member(row));
         if (!backing && (row.q_hpic || row.q_htext)) unavailable();
         const content = backing && physical(backing,deps,true);
-        const isExcerpt = content?.[0] != null || row.q_hpic || row.q_htext;
-        return [member(row),content,isExcerpt && backing ? ownerFields(backing,studySet,text(backing.originNoteId)) : null];
+        const originId = text(backing?.originNoteId);
+        let original;
+        if (originId && key(originId) !== key(id(backing))) {
+          const origin = read(originId);
+          if (!origin) rejectHostExcerpt(originId,'origin_missing');
+          original = [id(origin),physical(origin,deps,true)];
+        }
+        const isExcerpt = content?.[0] != null || original?.[1][0] != null || row.q_hpic || row.q_htext;
+        const proof = [member(row),content,isExcerpt && backing ? ownerFields(backing,studySet,originId) : null];
+        if (original) proof.push(original);
+        return proof;
       });
       const targetParent = target.parentNote && read(id(target.parentNote));
       const targetSiblings = targetParent ? names(children(targetParent)) : roots;
