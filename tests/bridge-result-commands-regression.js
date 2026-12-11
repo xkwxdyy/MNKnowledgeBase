@@ -1,6 +1,7 @@
 'use strict';
 const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
 const extract = require(resolveRuntimePath('KnowledgeBaseBridgeExtractComments.js'));
 global.KnowledgeBaseSummaryCard = require(resolveRuntimePath('KnowledgeBaseSummaryCard.js'));
@@ -58,6 +59,7 @@ function fixture() {
   const deps = {
     context:()=>({studySetId:'book',database:'fixture'}),receiptPath:(_,id)=>id,readReceipt:id=>journal.get(id) || null,
     writeReceipt:(id,o)=>journal.set(id,structuredClone(o)),getNote:id=> notes.get(id),
+    digest:value=>createHash('sha256').update(value).digest('hex'),
     wrapNote:n=>n,undoManager:()=>({undo:()=>undo(),canUndo:()=>true}),
     extractComments:(...args)=>extract.run(...args,template),
     queryReviewDue:()=> { queries++; if (f.fault==='query') throw Error('BRIDGE_REVIEW_DUE_SCHEMA_MISMATCH: ZTOPIC');
@@ -187,5 +189,30 @@ for (const [action,suffix,expected,kind] of [
   assert.equal(f.start('queryReviewDue','&noteId=anchor&deckId=deck'),false);
   assert.equal(f.state.bridgeRpcId,'next-request');
   assert.equal(f.state.bridgeRpcPending,'1');
+}
+{
+  const parse = bridge.parseBridgeActionMessage;
+  const mark = 'mnknowledgebase?action=markExcerptPending';
+  const refresh = 'mnknowledgebase?action=refreshSearchCardIndex';
+  const target = '&targetNoteId=parent';
+  assert.equal(parse(mark+target+'&pending=false&reason=checked&resultMode=terminal').pending,false);
+  assert.equal(parse(mark+target+'&pending=1&note=%E5%BE%85%E8%A1%A5').note,'待补');
+  assert.equal(parse(refresh+target).noteId,'parent');
+  for (const malformed of [
+    mark+target, mark+target+'&pending=yes', mark+target+'&pending=true&note=a&reason=b',
+    mark+'&noteId=parent&pending=true', mark+target+'&pending=true&allowSummary=true',
+    refresh+target+'&action=makeCard', refresh+target+'&focus=true',
+    refresh+target+'&resultMode=legacy', refresh+'&id=parent',
+  ]) {
+    assert.equal(parse(malformed),null);
+    const f=fixture();
+    Object.assign(f.state,{bridgeRpcId:'invalid-excerpt',bridgeRpcPending:'1',bridgeRpcMessage:malformed});
+    assert.equal(f.run(),false);
+    assert.equal(f.receipt().errorCode,'BRIDGE_INVALID_PARAMS');
+    assert.deepEqual(f.counts(),{runs:0,queries:0,save:0});
+  }
+  const f=fixture();
+  assert.equal(f.start('markExcerptPending','&targetNoteId=anchor&pending=true'),false);
+  assert.equal(f.receipt().errorCode,'BRIDGE_ANCHOR_MISMATCH');
 }
 console.log('Bridge result RPC validation, protected rows, rollback, metadata, UTF-8 chunks, cleanup and replay passed.');

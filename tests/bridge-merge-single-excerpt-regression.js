@@ -106,6 +106,7 @@ function fixture() {
     logError:()=>{},
   };
   return Object.assign(f,{
+    deps, permit,
     run(message, requested = 'rpc-' + ++serial) {
       Object.assign(metadata,{bridgeRpcId:requested,bridgeRpcMessage:message,bridgeRpcPending:'1'});
       const result = bridge.runCardCommandForNote({},bridge.COMMAND_ID,control.noteId,deps);
@@ -124,6 +125,10 @@ function fixture() {
         `&expectedTargetSubtreeHash=${r.targetSubtreeHash}`);
     },
   });
+}
+if (require.main !== module) {
+  module.exports = {fixture};
+  return;
 }
 const zeroBusinessWrites = f => assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0});
 test('previews native revision and merges only the specified excerpt before the header',()=>{

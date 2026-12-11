@@ -60,6 +60,7 @@
     "intermediate-knowledge-merge-regression.js",
     "intermediate-knowledge-workflow-regression.js",
     "kb-pin-receipt-regression.js",
+    "knowledge-excerpt-workflow-regression.js",
     "legacy-card-split-regression.js",
     "link-edit-snapshot-regression.js",
     "literature-reading-index-state-regression.js",

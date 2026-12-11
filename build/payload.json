@@ -44,6 +44,10 @@
     "target": "KnowledgeBaseExcerptRemoval.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseExcerptWorkflow.js",
+    "target": "KnowledgeBaseExcerptWorkflow.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseHandwritingDecoder.js",
     "target": "KnowledgeBaseHandwritingDecoder.js"
   },

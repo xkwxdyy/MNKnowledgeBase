@@ -10974,6 +10974,7 @@ class KnowledgeBaseTemplate {
    * @returns {string|undefined} 卡片类型
    */
   static getNoteType(note, directly = false, bycolor = true) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== "undefined" && KnowledgeBaseExcerptWorkflow.excludes(note)) return undefined;
     if (this.isRequiredPropositionsClassification(note)) return "归类";
     // 防御性检查
     if (!note) {
@@ -23585,6 +23586,8 @@ class KnowledgeBaseIndexer {
       const rootNoteObjects = [];
       for (const _rootNote of rootNotes) {
         const rootNote = MNNote.new(_rootNote);
+        const excluded = note => typeof KnowledgeBaseExcerptWorkflow !== "undefined" && KnowledgeBaseExcerptWorkflow.excludes(note);
+        if (excluded(rootNote)) continue;
         if (!rootNote) {
           MNLog.error({
             message: "无法创建 MNNote 对象，跳过此根卡片",
@@ -23653,7 +23656,7 @@ class KnowledgeBaseIndexer {
           continue;
         }
 
-        const descendants = descendantResult.descendant || [];
+        const descendants = (descendantResult.descendant || []).filter(note => !excluded(note));
         KnowledgeBaseUtils.emitRuntimeLog('INFO', {
           message: "成功获取 descendants",
           source: "KnowledgeBaseIndexer",
@@ -23910,6 +23913,7 @@ class KnowledgeBaseIndexer {
    * @param {string} mode - 索引模式: "light" (轻量) 或 "full" (全量，含同义词扩展)
    */
   static buildIndexEntry(note, mode = "light", options = {}) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== "undefined" && KnowledgeBaseExcerptWorkflow.excludes(note)) return null;
     if (KnowledgeBaseTemplate.isRequiredPropositionsClassification && KnowledgeBaseTemplate.isRequiredPropositionsClassification(note)) {
       if (options.diagnostic) options.diagnostic.reason = "workflow-classification";
       return null;
@@ -24827,13 +24831,13 @@ class KnowledgeBaseIndexer {
    * @param {Object} data - 增量索引数据
    * @returns {boolean} 保存成功返回 true
    */
-  static saveIncrementalIndex(data) {
+  static saveIncrementalIndex(data, options = {}) {
     try {
       const filepath = MNUtil.dbFolder + "/data/kb-incremental-index.json";
       if (MNUtil.writeJSON(filepath, data) === false) throw new Error('无法写入增量索引文件');
       return true;
     } catch (error) {
-      MNUtil.showHUD("保存增量索引失败：" + error.message);
+      if (options.showErrorHUD !== false) MNUtil.showHUD("保存增量索引失败：" + error.message);
       this.logIncrementalIndexFailure('main', 'save-failed', { errorName: error && error.name || 'Error' });
       return false;
     }
@@ -24926,7 +24930,7 @@ class KnowledgeBaseIndexer {
       // 3. 读取旧条目的使用权重，构建成功前不提交修改
       stepStart = KnowledgeBaseTemplate._makeCardPerfNow();
       const noteId = String(note.noteId);
-      const staleIds = this.getStaleIndexIdsForNote(note, options.staleIds);
+      const staleIds = options.preserveOtherIds === true ? [] : this.getStaleIndexIdsForNote(note, options.staleIds);
       const idsToRemove = new Set([noteId].concat(staleIds));
       const currentCards = Array.isArray(incrementalIndex.cards) ? incrementalIndex.cards : [];
       const previousUsageScore = currentCards.reduce((maxScore, card) => {
@@ -25000,7 +25004,7 @@ class KnowledgeBaseIndexer {
         seenIds.add(key);
         reversedDeduped.push(card);
       }
-      incrementalIndex.cards = reversedDeduped.reverse();
+      if (options.preserveOtherIds !== true) incrementalIndex.cards = reversedDeduped.reverse();
       KnowledgeBaseTemplate._recordMakeCardPerf(perf, "dedupeIncrementalCards", stepStart, {
         cardCount: incrementalIndex.cards.length,
         uniqueIdCount: seenIds.size,
@@ -25017,7 +25021,7 @@ class KnowledgeBaseIndexer {
       // 8. 保存增量索引
       stepStart = KnowledgeBaseTemplate._makeCardPerfNow();
       indexStage = 'save';
-      const saved = this.saveIncrementalIndex(incrementalIndex);
+      const saved = this.saveIncrementalIndex(incrementalIndex, {showErrorHUD});
       KnowledgeBaseTemplate._recordMakeCardPerf(perf, "saveIncrementalIndex", stepStart, {
         saved,
         cardCount: incrementalIndex.metadata.cardCount,
@@ -28072,6 +28076,7 @@ class IntermediateKnowledgeIndexer {
    * 与知识库不同，这里不判断卡片类型，统一处理所有卡片
    */
   static buildIndexEntry(note, mode = "light", options = {}) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== "undefined" && KnowledgeBaseExcerptWorkflow.excludes(note)) return null;
     if (KnowledgeBaseTemplate.isRequiredPropositionsClassification && KnowledgeBaseTemplate.isRequiredPropositionsClassification(note)) {
       if (options.diagnostic) options.diagnostic.reason = "workflow-classification";
       return null;
@@ -34507,6 +34512,10 @@ class HtmlMarkdownUtils {
       notebookId === String(MNUtil.currentNotebookId || "") && db === MNUtil.dbFolder;
   }
 
+  static getToolbarKnowledgeCapabilities() {
+    return Object.freeze({version: 1, attachSingleExcerptToTarget: typeof KnowledgeBaseExcerptWorkflow !== "undefined"});
+  }
+
   static requestToolbarKnowledgeOperation(action, origin, note, option) {
     if (this.toolbarKnowledgeRequest) throw new Error("知识库正在处理其他操作，请稍后再试");
     if (!this.isToolbarKnowledgeContextCurrent(origin)) {
@@ -34515,7 +34524,7 @@ class HtmlMarkdownUtils {
     if (!note?.noteId || String(note.notebookId || "") !== origin.notebookId) {
       throw new Error("请选择当前学习集中的卡片");
     }
-    const request = { action, origin, note, option };
+    const request = { action, origin, note, option: action === "attachSingleExcerptToTarget" && option ? {...option} : option };
     this.toolbarKnowledgeRequest = request;
     try {
       MNUtil.postNotification("AddonBroadcast", { message: "mnknowledgebase?action=runToolbarKnowledgeOperation" });
@@ -34532,7 +34541,7 @@ class HtmlMarkdownUtils {
     return request.result;
   }
 
-  static runToolbarKnowledgeOperation(window) {
+  static runToolbarKnowledgeOperation(window, owner) {
     const request = this.toolbarKnowledgeRequest;
     if (!request || request.started) return;
     const { action, origin, note, option } = request;
@@ -34546,6 +34555,13 @@ class HtmlMarkdownUtils {
     try {
       checkContext();
       switch (action) {
+        case "attachSingleExcerptToTarget":
+          if (!option || option.targetNoteId !== String(note.noteId) || option.studySetId !== origin.notebookId ||
+              option.windowId !== origin.sourceWindow || owner?.window !== window) {
+            throw new Error("BRIDGE_CONTEXT_CHANGED");
+          }
+          request.result = KnowledgeBaseBridgeCardCommands.attachToolbarExcerpt(owner, option);
+          break;
         case "moveProof":
         case "keepProof":
         case "mergeProofChild":

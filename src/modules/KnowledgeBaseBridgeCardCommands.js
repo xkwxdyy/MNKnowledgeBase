@@ -257,6 +257,24 @@
     return typeof KnowledgeBaseBridgeResults !== 'undefined' ? KnowledgeBaseBridgeResults : require('./KnowledgeBaseBridgeResults');
   }
 
+  function excerptWorkflow() {
+    return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
+      : require('./KnowledgeBaseExcerptWorkflow');
+  }
+
+  function readExcerptWorkflow(owner, noteId, customDeps) {
+    const deps = {...defaultDeps(owner), ...customDeps};
+    const context = deps.context(owner);
+    if (!context) return {registryStatus: 'registry_unavailable', excerptWorkflowState: 'awaiting_verification'};
+    const env = {context, deps, getTarget: getWritableTarget};
+    return noteId === undefined ? excerptWorkflow().pendingCards(env, deps.excerptIO)
+      : excerptWorkflow().query(noteId, env, deps.excerptIO);
+  }
+
+  function attachToolbarExcerpt(owner, payload, customDeps) {
+    return excerptWorkflow().attachToolbarExcerpt(owner, payload, {...defaultDeps(owner), ...customDeps}, getWritableTarget, saveReceipt);
+  }
+
   function getCommentMoveHelper() {
     if (typeof KnowledgeBaseCommentMove !== 'undefined' && KnowledgeBaseCommentMove) return KnowledgeBaseCommentMove;
     if (typeof require === 'function') {
@@ -265,7 +283,7 @@
     return null;
   }
 
-  function defaultDeps() {
+  function defaultDeps(owner) {
     return {
       context(owner) {
         if (!owner?.window || owner.window !== MNUtil.currentWindow) return null;
@@ -273,6 +291,10 @@
           ? { studySetId: String(MNUtil.currentNotebookId), database: String(MNUtil.dbFolder) }
           : null;
       },
+      refreshExcerptIndex: (id, context, assertControl) => owner.refreshSearchCardIndex(id, {
+        indexSource: 'main', backgroundExcerptWorkflow: true, showErrorHUD: false, showSuccessHUD: false,
+        expectedDbFolder: context.database, expectedNotebookId: context.studySetId, assertControl,
+      }),
       getNote: id => Database.sharedInstance().getNoteById(id),
       wrapNote(note) {
         const wrapped = MNNote.new(note, false);
@@ -332,7 +354,8 @@
     const action = terminal || params?.action || resultChannel().validMessageAction(message);
     if (terminal || resultChannel().supported(action)) {
       const control = getWritableTarget(id, context.studySetId, deps);
-      if (!control || ((terminal || action === 'ensureProofApplicationLinks') && control.summary)) return null;
+      if (!control || ((terminal || action === 'ensureProofApplicationLinks') && control.summary) ||
+          (actionMessage().isExcerptAction(action) && excerptWorkflow().excludes(control))) return null;
       return {context,params:params || {action,noteId:terminal ? null : id,invalid:true},message,rpcId,
         terminal: Boolean(terminal), controlKey: JSON.stringify([context.database,id]), file:deps.receiptPath(context,rpcId)};
     }
@@ -585,7 +608,7 @@
   }
 
   function queryCardCommandsForNote(owner, noteId, customDeps) {
-    const deps = { ...defaultDeps(), ...customDeps };
+    const deps = { ...defaultDeps(owner), ...customDeps };
     const request = getRequest(owner, String(noteId || ''), deps);
     if (!request || active.has(request.file) || activeControls.has(request.controlKey)) return [];
     const existing = deps.readReceipt(request.file);
@@ -632,19 +655,27 @@
 
   function runCardCommandForNote(owner, commandId, noteId, customDeps) {
     if (!handlesCommand(commandId)) return false;
-    const deps = { ...defaultDeps(), ...customDeps };
+    const deps = { ...defaultDeps(owner), ...customDeps };
     const anchorNoteId = String(noteId || '');
     const request = getRequest(owner, anchorNoteId, deps, true);
     if (!request || active.has(request.file) || activeControls.has(request.controlKey)) return false;
     if (request.message) {
       active.add(request.file);
       activeControls.add(request.controlKey);
+      const release = () => { active.delete(request.file); activeControls.delete(request.controlKey); };
+      let asynchronous = false;
       try {
         const current = deps.context(owner);
         if (current?.database !== request.context.database || current?.studySetId !== request.context.studySetId) return false;
-        return resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
+        const result = resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
+        if (request.params.action === 'refreshSearchCardIndex' && typeof result?.then === 'function') {
+          asynchronous = true;
+          void result.catch(deps.logError).finally(release);
+          return true;
+        }
+        return result;
       } catch (error) { deps.logError(error); return false; }
-      finally { active.delete(request.file); activeControls.delete(request.controlKey); }
+      finally { if (!asynchronous) release(); }
     }
     if (deps.readReceipt(request.file) !== null) return false;
     const { context, file, params, rpcId } = request;
@@ -712,7 +743,7 @@
   }
 
   function runPendingBroadcast(owner, message, customDeps) {
-    const deps = {...defaultDeps(),...customDeps};
+    const deps = {...defaultDeps(owner),...customDeps};
     try {
       const params = parseBridgeActionMessage(message);
       if (!params || !resultChannel().supported(params.action)) return false;
@@ -725,7 +756,8 @@
   }
 
   const api = { COMMAND_ID, ADDON_OPTIONS_KEY, KEYS, parseBridgeActionMessage, makeCardFromBroadcast,
-    applyBridgeSetWidth, runBridgeAction, runPendingBroadcast, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
+    applyBridgeSetWidth, runBridgeAction, runPendingBroadcast, handlesCommand, queryCardCommandsForNote, runCardCommandForNote,
+    readExcerptWorkflow, attachToolbarExcerpt };
   root.KnowledgeBaseBridgeCardCommands = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

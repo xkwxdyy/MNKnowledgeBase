@@ -72,6 +72,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
       }
       var item = queue[i], note = item.note, key = id(note)
       queue[i] = null
+      if (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)) continue
       if (!key) throw new Error('索引子卡片无法读取')
       var visitKey = [key, item.mode, item.type, item.mode === 'main' ? id(item.root) : ''].join('|')
       if (visited.has(visitKey)) continue
@@ -82,7 +83,8 @@ var KnowledgeBaseUnifiedIndex = (function () {
       var plan = { includeAllText: true }, rank = 1
       if (deps.checkpoint) deps.checkpoint(source, key, 'collect.beforeChildNotes', { processedCount: i, queuedCount: queue.length })
       var skipChildren = source !== 'main' && deps.skipChildIds && deps.skipChildIds.has(key)
-      var children = skipChildren ? [] : Array.from(note.childNotes || [])
+      var children = skipChildren ? [] : Array.from(note.childNotes || []).filter(child =>
+        typeof KnowledgeBaseExcerptWorkflow === 'undefined' || !KnowledgeBaseExcerptWorkflow.excludes(child))
       var childUnderProofCard = !!item.underProofCard
       if (mode === 'main') {
         var resolvedMainType = template.getNoteType(note)
@@ -261,6 +263,6 @@ var KnowledgeBaseUnifiedIndex = (function () {
       throw error
     } finally { sources.forEach(function (source) { busySources.delete(source) }) }
   }
-  return { roots: roots, collect: collect, cardText: cardText, buildEntry: buildEntry, build: build, run: run }
+  return { roots: roots, readOnlyNote: readOnlyNote, collect: collect, cardText: cardText, buildEntry: buildEntry, build: build, run: run }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseUnifiedIndex

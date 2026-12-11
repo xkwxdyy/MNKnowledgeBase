@@ -90,6 +90,7 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseBridgeActionMessage');
   JSB.require('KnowledgeBaseBridgeTemplateResult');
   JSB.require('KnowledgeBaseBridgeMergeSingleExcerpt');
+  JSB.require('KnowledgeBaseExcerptWorkflow');
   JSB.require('KnowledgeBaseBridgeResults');
   JSB.require('KnowledgeBaseBridgeExtractComments');
   JSB.require('KnowledgeBaseReviewDueQuery');
@@ -1981,7 +1982,7 @@ JSB.newAddon = function(mainPath){
           }
           switch (action) {
             case 'runToolbarKnowledgeOperation':
-              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window)
+              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window, self)
               break;
             case 'batchRegexRenameTitles': {
               const rawIds = config.params.noteIds
@@ -3804,6 +3805,8 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.collectSupplementarySubtreeIndexNotes = async function(rootNote, options = {}) {
+    const excluded = note => typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)
+    if (excluded(rootNote)) return { notes: [], visitedCount: 0, skippedTypeCount: 0, childReadErrorCount: 0 }
     const notes = []
     const visitedIds = new Set()
     const yieldEvery = Math.max(1, Number(options.yieldEvery) || 100)
@@ -3860,7 +3863,7 @@ JSB.newAddon = function(mainPath){
         const note = queue[cursorFallback]
         cursorFallback += 1
         const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-        if (!noteId || visitedIds.has(noteId)) continue
+        if (!noteId || visitedIds.has(noteId) || excluded(note)) continue
         visitedIds.add(noteId)
         if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
           notes.push(note)
@@ -3893,7 +3896,7 @@ JSB.newAddon = function(mainPath){
     for (let i = 0; i < descendants.length; i++) {
       const note = descendants[i]
       const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-      if (!noteId || visitedIds.has(noteId)) continue
+      if (!noteId || visitedIds.has(noteId) || excluded(note)) continue
       visitedIds.add(noteId)
 
       if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
@@ -4443,6 +4446,7 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.shouldIndexMainKnowledgeBaseNote = function(note, context = {}) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)) return false
     if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(note, context)) {
       return false
     }
@@ -9018,6 +9022,14 @@ JSB.newAddon = function(mainPath){
     return current
   }
 
+  MNKnowledgeBaseClass.prototype.queryExcerptWorkflow = function(targetNoteId) {
+    return KnowledgeBaseBridgeCardCommands.readExcerptWorkflow(this, targetNoteId)
+  }
+
+  MNKnowledgeBaseClass.prototype.listPendingExcerptCards = function() {
+    return KnowledgeBaseBridgeCardCommands.readExcerptWorkflow(this)
+  }
+
   MNKnowledgeBaseClass.prototype.refreshSearchCardIndex = function(noteId, options = {}) {
     return this.enqueueSearchDataOperation("refreshSearchCardIndex", () => {
       return this._refreshSearchCardIndex(noteId, options)
@@ -9053,7 +9065,21 @@ JSB.newAddon = function(mainPath){
       source: 'main',
       indexPrefix: '',
     }
-    const note = MNNote.new(rawId, false)
+    const background = options.backgroundExcerptWorkflow === true
+    if (background) options.assertControl()
+    const raw = background ? Database.sharedInstance().getNoteById(rawId) : null
+    const note = background ? (raw && MNNote.new(raw, false)) : MNNote.new(rawId, false)
+    if (background && (!raw || raw.hidden || raw.flashcard || raw.summary || raw.groupNoteId ||
+        (raw.originNoteId && String(raw.originNoteId) !== rawId) || !note || String(note.noteId) !== rawId || String(note.notebookId) !== options.expectedNotebookId ||
+        (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)))) {
+      return { success: false, error: 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE', id: rawId }
+    }
+    if (background) {
+      note.note = raw
+      if (KnowledgeBaseTemplate.getNoteType(note, true, false) !== '命题') {
+        return { success: false, error: 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE', id: rawId }
+      }
+    }
     if (!note) {
       const removeResult = await this.removeSearchCardIndex(rawId, {
         showHUD: false,
@@ -9075,7 +9101,8 @@ JSB.newAddon = function(mainPath){
 
     const mode = KnowledgeBaseConfig.getSearchIndexMode()
     // Index refresh is read-only for cards; conversion needs an explicit internal opt-in.
-    const indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
+    let indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
+    if (background) indexedNote = KnowledgeBaseUnifiedIndex.readOnlyNote(indexedNote, {template: KnowledgeBaseTemplate})
     const indexedNoteId = indexedNote && indexedNote.noteId ? String(indexedNote.noteId) : rawId
     const staleIds = indexedNoteId === rawId ? [] : [rawId]
     let previousIndexedCard = (this._webViewSearchDataCache?.fullIndexData?.cards || [])
@@ -9090,6 +9117,7 @@ JSB.newAddon = function(mainPath){
       incrementalResult = KnowledgeBaseIndexer.upsertIncrementalIndexEntry(indexedNote, mode, {
         staleIds,
         usageScore: previousUsageScore,
+        ...(background ? { showErrorHUD: false, preserveOtherIds: true } : {}),
       })
     } else if (typeof IntermediateKnowledgeIndexer !== 'undefined' &&
       IntermediateKnowledgeIndexer &&
@@ -9116,7 +9144,7 @@ JSB.newAddon = function(mainPath){
       }
     }
     // A confirmed empty entry must retire its previous searchable version.
-    if (incrementalResult?.skipped === true && ['empty-content', 'empty-search'].includes(incrementalResult.reason)) {
+    if (!background && incrementalResult?.skipped === true && ['empty-content', 'empty-search'].includes(incrementalResult.reason)) {
       const removed = await this.removeSearchCardIndex(indexedNoteId, {
         showHUD: false,
         refreshRequestId,
@@ -9143,6 +9171,12 @@ JSB.newAddon = function(mainPath){
       }
     }
 
+    if (background) {
+      const matches = KnowledgeBaseIndexer.loadIncrementalIndex()?.cards?.filter(card => card.id === indexedNoteId)
+      if (matches?.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(incrementalResult.entry)) {
+        return { success: false, error: 'BRIDGE_EXCERPT_INDEX_UNVERIFIED', id: rawId }
+      }
+    }
     const entry = {
       ...incrementalResult.entry,
       indexSource: sourceSpec.source,
@@ -9159,7 +9193,7 @@ JSB.newAddon = function(mainPath){
     this.recordPersistedSearchIndexPatch(patchData)
 
     const controller = KnowledgeBaseUtils.webViewController
-    const canPushPatch = !!(
+    const canPushPatch = !background && !!(
       controller
       && controller.webViewLoaded
       && controller.currentHTMLType === 'search'

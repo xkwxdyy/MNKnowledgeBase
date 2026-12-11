@@ -245,7 +245,7 @@ async function assertSelectedSubtreeExportAndUpdate() {
       static loadIncrementalIndex() { return { cards: [{ id: 'KEEP' }].concat(runtime.latestCards || []) }; }
       static getRemovedIdsFromIncrementalIndex() { return []; }
       static logIncrementalIndexFailure() {}
-      ${extractStaticMethod('saveIncrementalIndex(data)')}
+      ${extractStaticMethod('saveIncrementalIndex(data, options = {})')}
       ${extractStaticMethod('upsertIncrementalIndexEntries(notes, mode = undefined, options = {})')}
     }
     this.indexer = KnowledgeBaseIndexer;

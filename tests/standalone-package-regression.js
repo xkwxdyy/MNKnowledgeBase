@@ -10,12 +10,13 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 112);
+assert.equal(entries.length, 113);
 assert.deepEqual(files, entries.map(({ target }) => target).sort());
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
   'mnaddon.json': 'src/mnaddon.json',
   'KnowledgeBaseBridgeMergeSingleExcerpt.js': 'src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js',
+  'KnowledgeBaseExcerptWorkflow.js': 'src/modules/KnowledgeBaseExcerptWorkflow.js',
   'KnowledgeBaseBridgeTemplateResult.js': 'src/modules/KnowledgeBaseBridgeTemplateResult.js',
   'KnowledgeBaseHandwritingOCR.js': 'src/modules/KnowledgeBaseHandwritingOCR.js',
   'book-reading-library.html': 'src/web/book-reading-library.html',
@@ -175,7 +176,7 @@ try {
   assert.equal(personalBuild.status, 0, personalBuild.stderr);
   const personalResult = JSON.parse(personalBuild.stdout);
   assert.equal(personalResult.personalReferences, true);
-  assert.equal(personalResult.files, 112);
+  assert.equal(personalResult.files, entries.length);
   assert.match(personalResult.candidateFingerprint, /^[a-f0-9]{64}$/);
   const personalVerify = build('--personal', '--references', localProfile, '--verify', personalResult.artifact);
   assert.equal(personalVerify.status, 0, personalVerify.stderr);

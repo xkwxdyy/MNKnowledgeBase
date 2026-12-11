@@ -3,8 +3,9 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const URL_PREFIX = 'marginnote4app://addon/';
   const BOOLEAN_PARAMS = new Set([
     'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
-    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly',
+    'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly', 'pending',
   ]);
+  const excerptActions = new Set(['markExcerptPending', 'refreshSearchCardIndex']);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
@@ -13,6 +14,8 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
     mergeSingleExcerpt: new Set(['action', 'noteId', 'sourceNoteId', 'mode', 'previewRpcId',
       'expectedTargetRevision', 'expectedTargetCommentCount', 'expectedChildIdsHash', 'expectedTargetSubtreeHash']),
+    markExcerptPending: new Set(['action', 'targetNoteId', 'pending', 'note', 'reason', 'resultMode']),
+    refreshSearchCardIndex: new Set(['action', 'targetNoteId', 'resultMode']),
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
@@ -22,7 +25,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
   for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) {
-    if (!['queryReviewDue', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
+    if (!excerptActions.has(action) && !['queryReviewDue', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
   }
 
   const withoutFragment = message => message.split('#', 1)[0];
@@ -56,6 +59,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
       } catch (_) { /* Invalid values do not hide other reserved parameters. */ }
     }
     if (actions.has('mergeSingleExcerpt')) return 'mergeSingleExcerpt';
+    for (const action of excerptActions) if (actions.has(action)) return action;
     return hasResultMode && ['makeCard', 'ensureTemplateFields'].find(action => actions.has(action)) || null;
   }
   function parseNonNegativeInt(raw) {
@@ -112,16 +116,16 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     for (const key of Object.keys(rawParams)) {
       if (!allowed.has(key)) return null;
     }
-    if (Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
-    const noteId = rawParams.noteId || rawParams.id;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(noteId)) return null;
+    if (!excerptActions.has(action) && Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
+    const noteId = rawParams.targetNoteId || rawParams.noteId || rawParams.id;
+    if (typeof noteId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(noteId)) return null;
     if (rawParams.resultMode !== undefined && rawParams.resultMode !== 'terminal') return null;
 
     const params = Object.create(null);
     params.action = action;
     params.noteId = noteId;
     for (const key of Object.keys(rawParams)) {
-      if (key === 'action' || key === 'noteId' || key === 'id') continue;
+      if (key === 'action' || key === 'noteId' || key === 'id' || key === 'targetNoteId') continue;
       const value = rawParams[key];
       if (BOOLEAN_PARAMS.has(key)) {
         if (!['true', 'false', '1', '0'].includes(value)) return null;
@@ -131,6 +135,11 @@ var KnowledgeBaseBridgeActionMessage = (() => {
       }
     }
 
+    if (action === 'markExcerptPending') {
+      if (typeof params.pending !== 'boolean' || (params.note !== undefined && params.reason !== undefined) ||
+          (params.note || params.reason || '').length > 512) return null;
+      return params;
+    }
     if (action === 'queryReviewDue') {
       if (typeof params.deckId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.deckId)) return null;
       params.limit = parsePositiveInt(params.limit ?? '50');
@@ -234,6 +243,6 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     return params;
   }
 
-  return {parse:parseBridgeActionMessage, terminalAction, withoutFragment};
+  return {parse:parseBridgeActionMessage, terminalAction, withoutFragment, isExcerptAction: action => excerptActions.has(action)};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeActionMessage;

@@ -65,7 +65,13 @@ var KnowledgeBaseBridgeResults = (() => {
       previous.anchorNoteId === anchorId && previous.studySetId === request.context.studySetId &&
       (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state));
   }
+  function excerptWorkflow() {
+    return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
+      : require('./KnowledgeBaseExcerptWorkflow');
+  }
+  const excerptAction = action => ['markExcerptPending', 'refreshSearchCardIndex'].includes(action);
   function runTerminal(params, env) {
+    if (excerptAction(params.action)) return excerptWorkflow().run(params, env);
     if (params.action === 'mergeSingleExcerpt') {
       const merge = typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
         : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
@@ -78,9 +84,12 @@ var KnowledgeBaseBridgeResults = (() => {
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
     const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId,studySetId:context.studySetId};
-    const anchor = () => {
+    const assertContext = () => {
       const current = currentContext();
       if (current?.database !== context.database || current?.studySetId !== context.studySetId) throw new Error('BRIDGE_CONTEXT_CHANGED');
+    };
+    const anchor = () => {
+      assertContext();
       const note = getTarget(anchorId,context.studySetId,deps);
       if (!note || read(note,'bridgeRpcId') !== rpcId || read(note,'bridgeRpcMessage') !== message ||
           ((terminal || params.action === 'ensureProofApplicationLinks') && note.summary) ||
@@ -102,6 +111,8 @@ var KnowledgeBaseBridgeResults = (() => {
       base.errorCode = null;
       base.fieldVerification = {status:params.action === 'mergeSingleExcerpt' ? 'notApplicable' : 'notChecked',noteType:null,missingFields:[]};
     }
+    if (terminal && excerptAction(params.action)) base.excerptWorkflowState = 'awaiting_verification';
+    const env = {anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor,assertContext};
     let receipt;
     let detail;
     let settled;
@@ -115,9 +126,11 @@ var KnowledgeBaseBridgeResults = (() => {
       setVerified(anchor(),'bridgeRpcStatus','running');
       if (params.invalid) throw new Error('BRIDGE_INVALID_PARAMS');
       if (terminal) {
-        const { afterJournal, ...result } = runTerminal(params,{anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor});
-        settled = afterJournal;
-        receipt = {...base,state:'completed',...result};
+        const result = runTerminal(params, env);
+        if (params.action === 'refreshSearchCardIndex' && typeof result?.then === 'function') {
+          return result.then(completed, failed).then(publishReceipt);
+        }
+        completed(result);
       } else {
         const target = getTarget(params.noteId,context.studySetId,deps);
         if (!target) throw new Error('BRIDGE_TARGET_UNAVAILABLE');
@@ -164,6 +177,15 @@ var KnowledgeBaseBridgeResults = (() => {
         receipt = {...base,state:'completed',resultNoteId,...detail};
       }
     } catch (error) {
+      failed(error);
+    }
+    return publishReceipt();
+
+    function completed({afterJournal, ...result}) {
+      settled = afterJournal;
+      receipt = {...base,state:'completed',...result};
+    }
+    function failed(error) {
       const message = String(error?.message || error);
       const actionDetail = params.action === 'ensureProofApplicationLinks' ? detail : null;
       receipt = {...base,...actionDetail,state:'error',resultNoteId:null,errorCode:error.code || (/^BRIDGE_[A-Z_]+/.exec(message)?.[0]) || 'BRIDGE_ACTION_FAILED',error:message};
@@ -173,24 +195,30 @@ var KnowledgeBaseBridgeResults = (() => {
       }
       deps.logError(error);
     }
-    if (terminal && !claimed) {
-      diagnostic(anchor);
-      return false;
-    }
-    if (claimed) {
-      try { save(file,receipt,deps); }
-      catch (error) {
-        deps.logError(error);
-        if (terminal) {
-          diagnostic(anchor);
-          return false;
-        }
-        receipt = {...receipt,operationState:receipt.state,state:'error',errorCode:'BRIDGE_RECEIPT_UNVERIFIED',error:String(error.message || error)};
+    function publishReceipt() {
+      if (terminal && !claimed) {
+        diagnostic(anchor);
+        return false;
       }
+      if (claimed) {
+        try { save(file,receipt,deps); }
+        catch (error) {
+          deps.logError(error);
+          if (terminal) {
+            diagnostic(anchor);
+            return false;
+          }
+          receipt = {...receipt,operationState:receipt.state,state:'error',errorCode:'BRIDGE_RECEIPT_UNVERIFIED',error:String(error.message || error)};
+        }
+      }
+      if (settled) settled();
+      if (params.action === 'mergeSingleExcerpt' && receipt.mode === 'merge' && receipt.state === 'completed' && deps.refreshExcerptIndex &&
+          (deps.excerptIO || typeof KnowledgeBaseExcerptWorkflow !== 'undefined')) {
+        void excerptWorkflow().afterMerge(receipt, env);
+      }
+      publish(anchor,receipt);
+      return receipt.state === 'completed';
     }
-    if (settled) settled();
-    publish(anchor,receipt);
-    return receipt.state === 'completed';
   }
   function diagnostic(anchor) {
     setVerified(anchor(),'bridgeRpcResultId',null);
