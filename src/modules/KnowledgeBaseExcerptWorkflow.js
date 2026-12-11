@@ -221,6 +221,10 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   }
   function physicalExcerpts(target, env) {
     const {deps} = env, book = bookId(target), owner = noteId(target).toUpperCase();
+    const nativeId = value => {
+      const text = String(value ?? '');
+      return ['[object NSNull]', '<null>'].includes(text) ? '' : text.toUpperCase();
+    };
     const transaction = typeof KnowledgeBaseMergeTransaction !== 'undefined' ? KnowledgeBaseMergeTransaction
       : require('./KnowledgeBaseMergeTransaction');
     const verifiedPhysical = raw => {
@@ -258,12 +262,17 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       }
       if (noteId(raw).toUpperCase() !== id.toUpperCase() || typeof raw.realGroupNoteIdForTopicId !== 'function')
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
-      if (backing !== raw && (noteId(backing).toUpperCase() !== originId.toUpperCase() ||
-          typeof backing.realGroupNoteIdForTopicId !== 'function' ||
-          ![id.toUpperCase(), owner].includes(String(backing.realGroupNoteIdForTopicId(book) || '').toUpperCase())))
-        fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
-      const owners = [raw.groupNoteId, raw.realGroupNoteIdForTopicId(book)].filter(Boolean)
-        .map(value => String(value).toUpperCase()).filter(value => value !== id.toUpperCase());
+      const referenceOrigin = backing !== raw ? nativeId(originId) : '';
+      if (referenceOrigin) {
+        const allowed = ['', referenceOrigin, nativeId(id), owner];
+        if (nativeId(backing.noteId) !== referenceOrigin ||
+            typeof backing.realGroupNoteIdForTopicId !== 'function' ||
+            !allowed.includes(nativeId(backing.realGroupNoteIdForTopicId(book))) ||
+            !allowed.includes(nativeId(backing.groupNoteId))) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      }
+      const scopedOwner = nativeId(raw.realGroupNoteIdForTopicId(book));
+      const owners = [nativeId(raw.groupNoteId), scopedOwner === referenceOrigin ? '' : scopedOwner]
+        .filter(value => value && value !== nativeId(id));
       if (!owners.includes(owner)) {
         if (expectedPhysical && owners.length) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
         continue;

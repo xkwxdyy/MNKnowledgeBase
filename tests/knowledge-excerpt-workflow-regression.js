@@ -603,6 +603,25 @@ test('pending state completes after merging a reference whose PDF content is sto
   assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
 });
 
+test('merged reference with unresolved native mapping keeps the pending workflow verifiable', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const origin = documentImage(f);
+  delete f.book.options.bookGroupNotes;
+  f.book.documents = [{docMd5:origin.docMd5}];
+  origin.realGroupNoteIdForTopicId = () => origin.noteId;
+  f.source.realGroupNoteIdForTopicId = () => origin.noteId;
+  assert(f.initialize().ok);
+  const preview = f.preview('HOST', origin.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  assert(f.execute(preview).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState,'completed');
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
+
+  origin.realGroupNoteIdForTopicId = () => 'OTHER-REFERENCE';
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
+});
+
 for (const [label, corrupt] of [
   ['zero-width selection',picture=>picture.selLst[0].rect='{{0,0},{0,4}}'],
   ['unavailable media',picture=>picture.paint='missing-reference-media'],

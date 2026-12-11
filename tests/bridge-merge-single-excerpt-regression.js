@@ -312,6 +312,110 @@ test('native dictionary document options resolve the authorized document group',
   assert(f.execute(preview).ok);
 });
 
+test('native prototype document group properties retain the exact notebook binding',()=>{
+  const f = fixture(), origin = documentImage(f);
+  const inherited = fields => Object.create(fields);
+  const group = {notebookId:origin.notebookId};
+  f.book.options = inherited({bookGroupNotes:inherited({[origin.docMd5]:inherited(group)})});
+  f.book.docList = origin.docMd5;
+  assert(f.preview('HOST',origin.noteId).ok);
+  group.notebookId = 'OTHER-BOOK';
+  const {receipt} = f.preview('HOST',origin.noteId);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+  assert.equal(receipt.sourceDiagnostic,'doc_group_mismatch');
+  zeroBusinessWrites(f);
+});
+
+for (const [label, configure, scoped] of [
+  ['native documents', (book, origin) => {
+    book.documents = {count:()=>1, objectAtIndex:()=>({docMd5:origin.docMd5})};
+  }, () => null],
+  ['pipe-separated docList', (book, origin) => {
+    book.docList = 'another-document|' + origin.docMd5 + '|';
+  }, () => ''],
+  ['self-scoped original', (book, origin) => {
+    book.documents = [{docMd5:origin.docMd5}];
+  }, origin => origin.noteId],
+]) test(label+' resolves a unique reference without a document group and verifies it after retirement',()=>{
+  const f = fixture(), origin = documentImage(f);
+  delete f.book.options.bookGroupNotes;
+  configure(f.book,origin);
+  origin.realGroupNoteIdForTopicId = () => scoped(origin);
+  f.source.realGroupNoteIdForTopicId = () => origin.noteId;
+  const getTopic = f.deps.getTopic;
+  f.deps.getTopic = () => {
+    const topic = getTopic();
+    return {...topic,notes:topic.notes.filter(note=>note!==f.source || !note.groupNoteId)};
+  };
+  const preview = f.preview('HOST',origin.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  zeroBusinessWrites(f);
+  const result = f.execute(preview);
+  assert(result.ok,JSON.stringify(result.receipt));
+  assert.equal(result.receipt.sourceNoteId,origin.noteId);
+  assert.equal(result.receipt.sourceOwnerNoteId,f.host.noteId);
+  assert.equal(f.host.comments[0].noteid,f.source.noteId);
+  assert.equal(f.execute(preview).receipt.mergeStatus,'alreadyMerged');
+  assert.equal(f.stats.merges,1);
+});
+
+test('source diagnostics preserve error codes and reject ambiguous or unsafe document origin evidence',()=>{
+  for (const [diagnostic, mutate, errorCode = 'SOURCE_UNAVAILABLE'] of [
+    ['doc_topic_flags',f=>f.book.flags=1],
+    ['doc_topic_identity',f=>f.book.topicId='OTHER-STUDY-SET'],
+    ['doc_notebook_flags',(f,origin)=>f.notebooks.get(origin.notebookId).flags=2],
+    ['doc_notebook_flags',(f,origin)=>f.notebooks.get(origin.notebookId).flags=3],
+    ['doc_notebook_identity',(f,origin)=>f.notebooks.get(origin.notebookId).topicId='OTHER-NOTEBOOK'],
+    ['doc_md5_mismatch',(f,origin)=>f.notebooks.get(origin.notebookId).mainDocMd5='other-document'],
+    ['doc_not_mounted',(f,origin)=>f.book.docList=origin.docMd5+'-different'],
+    ['doc_group_mismatch',(f,origin)=>f.book.options.bookGroupNotes[origin.docMd5]={notebookId:'OTHER-NOTEBOOK'}],
+    ['doc_scoped_missing',(_f,origin)=>origin.realGroupNoteIdForTopicId=()=> 'MISSING'],
+    ['doc_reference_missing',f=>delete f.source.originNoteId],
+    ['doc_reference_ambiguous',(f,origin)=>f.note('SECOND-REFERENCE').originNoteId=origin.noteId],
+    ['doc_origin_has_parent',(f,origin)=>origin.parentNote=f.oldParent],
+    ['doc_origin_has_comments',(_f,origin)=>origin.comments.push({type:'TextNote',text:'keep'})],
+    ['source_hidden',f=>f.source.hidden=true],
+    ['source_owner_mismatch',f=>f.source.groupNoteId='OTHER-HOST'],
+    ['image_hash_missing',(_f,origin)=>origin.excerptPic.paint='', 'SOURCE_NOT_PHYSICAL'],
+    ['image_selection_invalid',(_f,origin)=>origin.excerptPic.selLst[0].rect='{{0,0},{0,4}}', 'SOURCE_NOT_PHYSICAL'],
+    ['image_media_unreadable',f=>f.deps.getMedia=()=>null, 'SOURCE_NOT_PHYSICAL'],
+  ]) {
+    const f = fixture(), origin = documentImage(f);
+    delete f.book.options.bookGroupNotes;
+    f.book.documents = diagnostic === 'doc_not_mounted' ? [] : [{docMd5:origin.docMd5}];
+    if (diagnostic === 'doc_group_mismatch') f.book.options.bookGroupNotes = {};
+    origin.realGroupNoteIdForTopicId = () => null;
+    mutate(f,origin);
+    const {receipt} = f.preview('HOST',origin.noteId);
+    // host() independently rejects a switched topic before source resolution.
+    if (diagnostic === 'doc_topic_identity') {
+      assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+    } else {
+      assert.equal(receipt.errorCode,'BRIDGE_MERGE_'+errorCode,diagnostic);
+      assert.equal(receipt.sourceDiagnostic,diagnostic);
+    }
+    zeroBusinessWrites(f);
+  }
+});
+
+test('a previously owned reference can echo its physical ID without concealing another owner',()=>{
+  const f = fixture();
+  const backing = f.note('PREVIOUS-REFERENCE');
+  const origin = f.note('PREVIOUS-ORIGIN');
+  Object.assign(backing,{originNoteId:origin.noteId,groupNoteId:f.host.noteId,docMd5:'earlier-doc',
+    excerptText:'Earlier excerpt', realGroupNoteIdForTopicId:()=>origin.noteId});
+  const row = {type:'LinkNote',noteid:backing.noteId,q_htext:'Earlier excerpt'};
+  f.host.comments.unshift(row);
+  const preview = f.preview();
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  backing.realGroupNoteIdForTopicId = () => 'OTHER-HOST';
+  assert.equal(f.execute(preview).ok,false);
+  zeroBusinessWrites(f);
+  backing.realGroupNoteIdForTopicId = () => origin.noteId;
+  assert(f.execute(preview).ok);
+  assert.deepEqual(f.host.comments[1],row);
+});
+
 for (const [label, corrupt] of [
   ['unreadable mapped ID',(f,origin)=>origin.realGroupNoteIdForTopicId=()=> 'MISSING'],
   ['LinkNote points to physical card',(f,origin)=>f.host.comments.at(-1).noteid=origin.noteId],
@@ -331,6 +435,7 @@ for (const [label, corrupt] of [
   assert.equal(f.stats.moves,0);
   assert.equal(f.stats.saves,1);
   assert.equal(f.stats.refreshes,0);
+  assert.equal(receipt.sourceDiagnostic,label === 'unreadable mapped ID' ? 'doc_scoped_missing' : 'doc_reference_changed');
   assert.deepEqual(f.host.comments,originalComments);
   assert.deepEqual(f.host.childNotes,originalChildren);
   assert.deepEqual(f.oldParent.childNotes,originalSiblings);

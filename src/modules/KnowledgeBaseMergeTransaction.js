@@ -119,15 +119,19 @@ var KnowledgeBaseMergeTransaction = (() => {
     const present = value => value !== false && text(value) !== '';
     if (present(picture)) {
       const hash = text(picture.paint).trim();
+      if (!hash) fail('invalid-native-excerpt-hash');
       const selections = bridgeImageSelections(picture);
-      if (!hash || !selections.length || selections.some(selection =>
+      if (!selections.length || selections.some(selection =>
         !bridgeImageRectIsValid(selection?.rect) ||
         (present(selection.imgRect) && !bridgeImageRectIsValid(selection.imgRect)) ||
         (present(selection.pageNo) && (!Number.isSafeInteger(Number(selection.pageNo)) ||
-          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('invalid-native-excerpt-image');
-      const media = getMedia(hash);
-      const length = typeof media?.length === 'function' ? media.length() : media?.length;
-      if (!Number.isSafeInteger(length) || length < 1) fail('invalid-native-excerpt-image');
+          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('invalid-native-excerpt-selection');
+      let length;
+      try {
+        const media = getMedia(hash);
+        length = typeof media?.length === 'function' ? media.length() : media?.length;
+      } catch (_) { fail('invalid-native-excerpt-media'); }
+      if (!Number.isSafeInteger(length) || length < 1) fail('invalid-native-excerpt-media');
     }
     return bridgeExcerptSnapshot(note);
   }
