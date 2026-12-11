@@ -291,6 +291,7 @@
           ? { studySetId: String(MNUtil.currentNotebookId), database: String(MNUtil.dbFolder) }
           : null;
       },
+      readExcerptIndexEvidence: id => owner.readExcerptIndexEvidence(id),
       refreshExcerptIndex: (id, context, assertControl) => owner.refreshSearchCardIndex(id, {
         indexSource: 'main', backgroundExcerptWorkflow: true, showErrorHUD: false, showSuccessHUD: false,
         expectedDbFolder: context.database, expectedNotebookId: context.studySetId, assertControl,

@@ -23582,11 +23582,11 @@ class KnowledgeBaseIndexer {
       let totalEstimatedCount = 0;
       const processedIds = new Set();  // 使用 Set 而非 Map 节省内存
       
+      const excluded = typeof KnowledgeBaseExcerptWorkflow === "undefined" ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate();
       // 先创建所有 rootNote 对象并缓存（避免重复创建导致 descendants 丢失）
       const rootNoteObjects = [];
       for (const _rootNote of rootNotes) {
         const rootNote = MNNote.new(_rootNote);
-        const excluded = note => typeof KnowledgeBaseExcerptWorkflow !== "undefined" && KnowledgeBaseExcerptWorkflow.excludes(note);
         if (excluded(rootNote)) continue;
         if (!rootNote) {
           MNLog.error({
@@ -27062,6 +27062,7 @@ class IntermediateKnowledgeIndexer {
         }
       };
 
+      const excluded = typeof KnowledgeBaseExcerptWorkflow === "undefined" ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate();
       if (safeTraversal) {
         KnowledgeBaseUtils.emitRuntimeLog('INFO', `[${displayName}] 启用安全遍历（childNotes），跳过 descendantNodes`);
 
@@ -27091,9 +27092,11 @@ class IntermediateKnowledgeIndexer {
             return;
           }
           if (processedIds.has(normalizedNoteId) || queuedIds.has(normalizedNoteId)) return;
+          const candidate = noteOrId.noteId ? noteOrId : MNNote.new(noteOrId);
+          if (excluded(candidate)) return;
           queuedIds.add(normalizedNoteId);
           queue.push({
-            note: noteOrId.noteId ? noteOrId : null,
+            note: candidate || null,
             noteId: normalizedNoteId,
             stage: stage,
             path: normalizedParentPath.concat(normalizedNoteId),
@@ -27111,13 +27114,14 @@ class IntermediateKnowledgeIndexer {
             continue;
           }
 
+          if (excluded(rootNote)) continue;
           KnowledgeBaseUtils.emitRuntimeLog('INFO', {
             message: '处理中间知识库根卡片',
             source: 'IntermediateKnowledgeIndexer',
             detail: {
               noteId: rootNote.noteId,
               noteTitle: rootNote.noteTitle,
-              childNotesCount: rootNote.childNotes?.length || 0
+              childNotesCount: Array.from(rootNote.childNotes || []).filter(child => !excluded(child)).length
             }
           });
 
@@ -27449,13 +27453,14 @@ class IntermediateKnowledgeIndexer {
             continue;
           }
 
+          if (excluded(rootNote)) continue;
           KnowledgeBaseUtils.emitRuntimeLog('INFO', {
             message: '处理中间知识库根卡片',
             source: 'IntermediateKnowledgeIndexer',
             detail: {
               noteId: rootNote.noteId,
               noteTitle: rootNote.noteTitle,
-              childNotesCount: rootNote.childNotes?.length || 0
+              childNotesCount: Array.from(rootNote.childNotes || []).filter(child => !excluded(child)).length
             }
           });
 
@@ -27490,7 +27495,7 @@ class IntermediateKnowledgeIndexer {
             continue;
           }
 
-          const descendants = descendantResult.descendant || [];
+          const descendants = (descendantResult.descendant || []).filter(note => !excluded(note));
           KnowledgeBaseUtils.emitRuntimeLog('INFO', {
             message: '成功获取 descendants',
             source: 'IntermediateKnowledgeIndexer',

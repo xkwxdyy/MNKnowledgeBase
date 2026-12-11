@@ -106,7 +106,27 @@ var KnowledgeBasePlanRuntime = (function () {
     if (linked && info && info.state === 'known' && info.originChain.length && info.originChain.every(row => row.hasReferenceBit8 === true)) resolvedSourceNoteId = info.originChain[info.originChain.length - 1].id;
     return { originLinked: linked, isReference: linked, resolvedSourceNoteId, protection: linked ? 'origin-linked' : null, facts: clone(info) };
   }
+  function registryExclusion() {
+    return typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate();
+  }
+  function registryTopology(notes, lookup) {
+    return notes.map(raw => {
+      const id = text(raw.noteId), parentId = text(raw.parentNote?.noteId), children = Array.from(raw.childNotes || [], n => text(n.noteId));
+      const parent = parentId ? lookup(parentId) : null;
+      need(id && new Set(children).size === children.length &&
+        (!parentId || (parent && Array.from(parent.childNotes || []).filter(n => text(n.noteId) === id).length === 1)) &&
+        children.every(child => text(lookup(child)?.parentNote?.noteId) === id), 'organization-registry-native-topology-invalid');
+      return {id, parentId, children};
+    }).sort((a, b) => a.id.localeCompare(b.id));
+  }
+  function verifyRegistryTopology(expected) {
+    if (!expected.length) return;
+    const lookup = id => MNUtil.getNoteById(id, false);
+    const current = expected.map(row => lookup(row.id));
+    need(current.every(Boolean) && same(registryTopology(current, lookup), expected), 'organization-registry-native-topology-changed');
+  }
   function protectionReason(wrapped, studySetId, info) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(wrapped)) return 'excerpt-registry';
     if (typeof wrapped.realGroupNoteIdForTopicId !== 'function') return 'card-group-identity-unavailable';
     const real = text(wrapped.realGroupNoteIdForTopicId(studySetId)), group = text(wrapped.groupNoteId), id = text(wrapped.noteId);
     if ((real && real !== id) || (group && group !== id)) return 'merged-card';
@@ -149,7 +169,7 @@ var KnowledgeBasePlanRuntime = (function () {
     const realGroup = text(n.realGroupNoteIdForTopicId(studySetId));
     return { id, parentId: n.parentNote ? text(n.parentNote.noteId) : null,
       children: Array.from(n.childNotes || []).map(child => text(child.noteId)), title: text(n.noteTitle),
-      editable: !origin && (!group || group === id) && (!realGroup || realGroup === id) };
+      editable: !origin && (!group || group === id) && (!realGroup || realGroup === id) && !registryExclusion()(n) };
   }
   function headerOnlyFields(native, allowed) {
     // No native-link, markdown, excerpt, merged or media semantics are inferred.
@@ -171,7 +191,7 @@ var KnowledgeBasePlanRuntime = (function () {
     }
     return structuralFields.filter(field => names.has(T.normalizeFieldName(field)));
   }
-  function captureEntry(id, studySetId, info, allowHeaderOnly = true) {
+  function captureEntry(id, studySetId, info, allowHeaderOnly = true, excluded = registryExclusion()) {
     const T = KnowledgeBaseTemplate, n = readNote(id, studySetId), native = nativeRecord(n), reason = protectionReason(n, studySetId, info),
       fastFields = headerOnlyFields(native, allowHeaderOnly && !reason),
       wrapped = fastFields ? [] : T.getSafeComments(n, true), skip = new Set(), relations = {}, fields = [];
@@ -197,18 +217,25 @@ var KnowledgeBasePlanRuntime = (function () {
     delete invariant.title;
     // Every caller finalizes the visible digest after adding mergedRecords.
     // Hashing this unfinished invariant would be discarded on every path.
-    return { headerOnlyFast: fastFields !== null, node: { id, parentId: n.parentNote ? text(n.parentNote.noteId) : null, children: Array.from(n.childNotes || []).map(child => text(child.noteId)), title: native.title }, archive, invariant, ownership };
+    return { headerOnlyFast: fastFields !== null, node: { id, parentId: n.parentNote ? text(n.parentNote.noteId) : null, children: Array.from(n.childNotes || []).filter(child => !excluded(child)).map(child => text(child.noteId)), title: native.title }, archive, invariant, ownership };
   }
-  function snapshotInScope(owner) {
+  function snapshotInScope(owner, nativeRegistry) {
     const studySetId = scope(owner), T = KnowledgeBaseTemplate, book = MNUtil.currentNotebook;
     need(book && Array.isArray(book.notes), 'organization-complete-inventory-unavailable');
-    const inventory = book.notes.map(n => text(n.noteId));
-    need(inventory.length > 0 && new Set(inventory).size === inventory.length && inventory.length <= core().limits.nodes, 'organization-inventory-invalid-or-too-large');
+    const excluded = registryExclusion();
+    const rawById = new Map(book.notes.map(n => [text(n.noteId), n]));
+    need(rawById.size > 0 && rawById.size === book.notes.length && !rawById.has(''), 'organization-inventory-invalid-or-too-large');
+    const hidden = book.notes.filter(excluded);
+    const hiddenIds = new Set(hidden.map(n => text(n.noteId)));
+    const topology = registryTopology(hidden, id => rawById.get(id));
+    if (nativeRegistry) nativeRegistry.topology = topology;
+    const inventory = [...rawById.keys()].filter(id => !hiddenIds.has(id));
+    need(inventory.length > 0 && inventory.length <= core().limits.nodes, 'organization-inventory-invalid-or-too-large');
     need(referenceScope, 'organization-native-reference-scope-required');
     const references = new Map(referenceScope.capture(inventory).map(info => [info.id, info]));
     const archive = {}, invariants = new Map(), ownership = new Map(), headerOnly = new Set();
     let nodes = inventory.map(id => {
-      const entry = captureEntry(id, studySetId, references.get(id));
+      const entry = captureEntry(id, studySetId, references.get(id), true, excluded);
       archive[id] = entry.archive; ownership.set(id, entry.ownership); invariants.set(id, entry.invariant); if (entry.headerOnlyFast) headerOnly.add(id); return entry.node;
     });
     const rawNodes = new Map(nodes.map(n => [n.id, n])), childIds = new Set(nodes.flatMap(n => n.children));
@@ -227,7 +254,7 @@ var KnowledgeBasePlanRuntime = (function () {
     }
     for (const id of internal) resolveOwner(id);
     for (const ownerId of new Set(owners.values())) if (headerOnly.has(ownerId)) {
-      const entry = captureEntry(ownerId, studySetId, references.get(ownerId), false);
+      const entry = captureEntry(ownerId, studySetId, references.get(ownerId), false, excluded);
       need(same(entry.archive, archive[ownerId]) && same(entry.ownership, ownership.get(ownerId)), 'organization-header-view-legacy-mismatch');
       archive[ownerId] = entry.archive; invariants.set(ownerId, entry.invariant);
     }
@@ -244,7 +271,7 @@ var KnowledgeBasePlanRuntime = (function () {
     const value = { schema: 'mnkb.organization-snapshot.v2', studySetId, complete: true, roots, nodes, archive };
     return core().validateSnapshot({ ...value, revision: hash(core().canonical(value)) });
   }
-  function snapshot(owner) { return withReferences(owner, () => snapshotInScope(owner)); }
+  function snapshot(owner, nativeRegistry) { return withReferences(owner, () => snapshotInScope(owner, nativeRegistry)); }
   // A failed export may expose these readonly views for diagnosis. This is
   // deliberately not a snapshot: no tree is accepted, repaired or normalized.
   // Do not construct wrappers, save/refresh the database, or use reference
@@ -533,9 +560,9 @@ var KnowledgeBasePlanRuntime = (function () {
       }
     }
   }
-  function previewInScope(owner, plan, prepared = preparePlan(plan), computedPlanHash) {
+  function previewInScope(owner, plan, prepared = preparePlan(plan), computedPlanHash, nativeRegistry) {
     scope(owner, prepared.before.studySetId);
-    const current = snapshot(owner);
+    const current = snapshot(owner, nativeRegistry);
     need(same(current, prepared.before), 'organization-stale-plan');
     assertEditablePlan(current, prepared); assertRelationScope(current, prepared); plannedRelationTargets(current, prepared);
     return { schema: 'mnkb.organization-preview.v1', requestId: plan.requestId, planHash: computedPlanHash === undefined ? hash(core().canonical(plan)) : computedPlanHash, studySetId: plan.studySetId,
@@ -597,10 +624,10 @@ var KnowledgeBasePlanRuntime = (function () {
   }
   function save(record) { write(record.storageDirectory + '/receipts/' + record.requestId + '.json', record); }
   function relinkSubtree(id, studySetId) {
-    const T = KnowledgeBaseTemplate, pending = [id], seen = new Set();
+    const T = KnowledgeBaseTemplate, pending = [id], seen = new Set(), excluded = registryExclusion();
     while (pending.length) {
       const currentId = pending.shift(); need(!seen.has(currentId), 'organization-subtree-cycle'); seen.add(currentId);
-      const n = note(currentId, studySetId, true); pending.push(...Array.from(n.childNotes || []).map(child => text(child.noteId)));
+      const n = note(currentId, studySetId, true); pending.push(...Array.from(n.childNotes || []).filter(child => !excluded(child)).map(child => text(child.noteId)));
       if (text(n.note.originNoteId)) continue;
       const t = type(n), hasFields = structuralFields.some(field => !!T.findFieldObjectByNormalizedName(n, field));
       if (!t || !hasFields) continue;
@@ -721,7 +748,7 @@ var KnowledgeBasePlanRuntime = (function () {
     if (failure) throw failure.error;
     need(started, missingCallbackError);
   }
-  function perform(owner, plan, prepared, record) {
+  function perform(owner, plan, prepared, record, topology) {
     let current = prepared.before, releasedThrough = -1;
     const canonicalize = snapshotCanonicalizer(current), previousMetrics = stepMetrics;
     runSynchronousUndo(plan.studySetId, 'organization-native-group-not-synchronous', () => {
@@ -730,6 +757,7 @@ var KnowledgeBasePlanRuntime = (function () {
           const step = prepared.steps[index], tick = Date.now(), metrics = { hashCalls: 0, hashUtf16Units: 0, hashMs: 0, runtimeReadNoteCalls: 0 }; stepMetrics = metrics;
           const readIds = timed(metrics, 'scopeAndReadSetMs', () => { scope(owner, plan.studySetId, record.databaseFolder); return stepReadIds(current, step); }); metrics.readSetCount = readIds.size;
           timed(metrics, 'localBeforeReadMs', () => verifyLocalCurrent(owner, current, readIds));
+          verifyRegistryTopology(topology);
           if (!step.changed) { metrics.elapsedMs = Date.now() - tick; record.completed.push({ index, operation: step.operation, changed: false, beforeRevision: current.revision, afterRevision: current.revision, timings: metrics }); continue; }
           record.stage = 'writing'; record.active = { index, operation: step.operation, beforeRevision: current.revision, expectedProjectionHash: timed(metrics, 'expectedProjectionHashMs', () => hash(core().canonical(step.after))), invoked: false, timings: metrics }; timed(metrics, 'journalMs', () => save(record));
           invalidateInferenceCaches();
@@ -746,6 +774,7 @@ var KnowledgeBasePlanRuntime = (function () {
           });
           const after = timed(metrics, 'localAfterReadAndSnapshotMs', () => localSnapshot(owner, current, readIds, canonicalize)); record.active.observedRevision = after.revision;
           timed(metrics, 'modelVerifyMs', () => verify(current, after, step));
+          verifyRegistryTopology(topology);
           const original = current.nodes.find(n => n.id === step.operation.noteId);
           const siblings = original.parentId === null ? current.roots : current.nodes.find(n => n.id === original.parentId).children;
           record.completed.push({ index, operation: step.operation, changed: true, beforeRevision: current.revision, afterRevision: after.revision,
@@ -802,15 +831,18 @@ var KnowledgeBasePlanRuntime = (function () {
     busy = true; owner._searchMutationInFlight = true; let preflightPassed = false;
     try {
       let localAfter;
+      const nativeRegistry = {};
       withReferences(owner, () => {
-        previewInScope(owner, plan, prepared, planHash); membership = sourceMembership(owner); preflightPassed = true;
+        previewInScope(owner, plan, prepared, planHash, nativeRegistry); membership = sourceMembership(owner); preflightPassed = true;
         write(backup, prepared.before); save(record);
-        localAfter = perform(owner, plan, prepared, record);
+        localAfter = perform(owner, plan, prepared, record, nativeRegistry.topology);
       });
       // The undo group is closed and the pre-write SQLite scope is disposed.
       // New inventory, owner mappings and reference flags are all read afresh.
       scope(owner, plan.studySetId, databaseFolder);
-      const after = snapshot(owner);
+      const observedRegistry = {};
+      const after = snapshot(owner, observedRegistry);
+      need(same(nativeRegistry.topology, observedRegistry.topology), 'organization-registry-native-topology-changed');
       need(same(after, localAfter), 'organization-final-complete-snapshot-mismatch');
       need(same(core().projection(after), prepared.after), 'organization-final-projection-mismatch');
       {

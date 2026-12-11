@@ -212,7 +212,8 @@ var KnowledgeBaseBridgeResults = (() => {
         }
       }
       if (settled) settled();
-      if (params.action === 'mergeSingleExcerpt' && receipt.mode === 'merge' && receipt.state === 'completed' && deps.refreshExcerptIndex &&
+      if (params.action === 'mergeSingleExcerpt' && receipt.mode === 'merge' && receipt.state === 'completed' &&
+          typeof deps.readExcerptIndexEvidence === 'function' &&
           (deps.excerptIO || typeof KnowledgeBaseExcerptWorkflow !== 'undefined')) {
         void excerptWorkflow().afterMerge(receipt, env);
       }

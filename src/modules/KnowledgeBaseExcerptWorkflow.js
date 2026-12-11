@@ -8,15 +8,36 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   const noteId = note => String(note?.noteId || '');
   const bookId = note => String(note?.notebookId || '');
   const key = (book, id) => JSON.stringify([book, id]);
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const branchIds = new Set();
+  const canonical = value => (typeof KnowledgeBasePlanCore !== 'undefined' ? KnowledgeBasePlanCore
+    : require('./KnowledgeBasePlanCore')).canonical(value);
+  const same = (a, b) => a === b || (a != null && b != null && canonical(a) === canonical(b));
   const activeToolbarRequests = new Set();
-  const isBranch = note => Boolean(note && (branchIds.has(noteId(note)) || (note.noteTitle || note.title) === title));
-  function excludes(note) {
+  function bindingOf(note) {
+    const raw = note?.note || note;
+    try {
+      const row = raw?.comments?.[0];
+      if (row?.type !== 'TextNote' || typeof row.text !== 'string' || !row.text.startsWith(bindingPrefix)) return null;
+      const binding = JSON.parse(row.text.slice(bindingPrefix.length));
+      return binding?.version === 1 && validId(binding.epoch) && validId(binding.rootNoteId) &&
+        validId(binding.branchNoteId) && binding.branchNoteId === noteId(raw) &&
+        binding.studySetId === bookId(raw) && binding.rootNoteId !== binding.branchNoteId ? binding : null;
+    } catch (_) { return null; }
+  }
+  const isBranch = note => Boolean(bindingOf(note));
+  function excludes(note, binding) {
     for (let current = note, depth = 0; current && depth < 5000; current = current.parentNote, depth++) {
-      if (isBranch(current)) return true;
+      if (isBranch(current) || (binding && binding.branchNoteId === noteId(current) &&
+          binding.studySetId === bookId(current))) return true;
     }
     return false;
+  }
+  function exclusionPredicate() {
+    let binding;
+    try {
+      if (typeof MNUtil !== 'undefined' && MNUtil.dbFolder && typeof KnowledgeBasePlanRuntime !== 'undefined')
+        binding = journal({database: MNUtil.dbFolder}, nativeDeps()).read().binding;
+    } catch (_) {}
+    return note => excludes(note, binding);
   }
   function fail(code, status) {
     throw Object.assign(new Error(code), status ? {receipt: {registryStatus: status, excerptWorkflowState: 'awaiting_verification'}} : {});
@@ -54,7 +75,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   }
   function journal(context, deps) {
     const path = context.database + '/data/mnkb-organization/excerpt-workflow.json';
-    const read = () => deps.read(path) || {version: 1, binding: null, confirmed: false, seen: {}, indexed: {}};
+    const read = () => deps.read(path) || {version: 1, binding: null, initializedEpoch: null, seen: {}, indexed: {}};
     return {read, write: value => deps.write(path, value)};
   }
   function histories(rows) {
@@ -102,28 +123,32 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     if (children.some(child => !noteId(child))) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     const matches = children.filter(child => isBranch(child) || (local.binding && noteId(child) === local.binding.branchNoteId));
     if (matches.length > 1) fail('BRIDGE_EXCERPT_REGISTRY_CONFLICT', 'conflict');
-    if (matches.length === 0 && !local.binding) return {root, branch: null};
+    if (!matches.length) {
+      if (local.binding) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
+      return {root, branch: null};
+    }
     const branch = deps.getNote(noteId(matches[0]));
     if (!branch || noteId(branch) !== noteId(matches[0]) || bookId(branch) !== bookId(root) ||
         noteId(branch.parentNote) !== noteId(root) || list(branch.childNotes).length !== 0) {
       fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     }
-    branchIds.add(noteId(branch));
     const comments = list(branch.comments);
     const texts = comments.map(row => row?.type === 'TextNote' ? row.text : null);
     if (typeof texts[0] !== 'string' || !texts[0].startsWith(bindingPrefix) ||
         !texts.slice(1).every(text => typeof text === 'string' && text.startsWith(eventPrefix))) {
       fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     }
-    const binding = JSON.parse(texts[0].slice(bindingPrefix.length));
-    if (binding?.version !== 1 || !validId(binding.epoch) || binding.rootNoteId !== requested ||
-        binding.branchNoteId !== noteId(branch) || binding.studySetId !== bookId(root) ||
-        (local.binding && !same(local.binding, binding))) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
+    const binding = bindingOf(branch);
+    if (!binding || binding.rootNoteId !== requested || (local.binding && !same(local.binding, binding)))
+      fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     const chains = histories(texts.slice(1).map(text => JSON.parse(text.slice(eventPrefix.length))));
     for (const [host, witness] of Object.entries(local.seen)) {
       const chain = chains.get(host) || [];
       const index = chain.findIndex(event => event.eventId === witness.event.eventId);
-      if (index < 0 || deps.digest(JSON.stringify(chain.slice(0, index + 1))) !== witness.digest)
+      const prefix = chain.slice(0, index + 1);
+      // Older local receipts hashed the original native JSON key order.
+      if (index < 0 || (deps.digest(canonical(prefix)) !== witness.digest &&
+          deps.digest(JSON.stringify(prefix)) !== witness.digest))
         fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     }
     return {root, branch, binding, chains};
@@ -135,10 +160,20 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const registry = readRegistry(env, io, local);
     return {storage, local, ...registry};
   }
-  function remember(snap, deps, confirmed = snap.local.confirmed, settled = false) {
+  function verifiedRegistry(snap) {
+    const {local, binding, chains} = snap;
+    if (!binding || !local.binding) return false;
+    if (local.initializedEpoch === binding.epoch) return true;
+    // The first candidate saved this exact empty bootstrap witness before
+    // its key-order bug stopped the first event. An observed remote branch
+    // was only ever marked confirmed after it already contained an event.
+    return local.initializedEpoch === undefined && local.confirmed === true && !local.pendingWrite &&
+      Object.keys(local.seen).length === 0 && chains.size === 0;
+  }
+  function remember(snap, deps, {initializedEpoch = snap.local.initializedEpoch ?? null, settled = false} = {}) {
     const seen = Object.fromEntries([...snap.chains].map(([host, chain]) =>
-      [host, {event: chain.at(-1), digest: deps.digest(JSON.stringify(chain))}]));
-    const next = {...snap.local, binding: snap.binding, confirmed, seen, pendingWrite: settled ? null : snap.local.pendingWrite ?? null};
+      [host, {event: chain.at(-1), digest: deps.digest(canonical(chain))}]));
+    const next = {...snap.local, binding: snap.binding, initializedEpoch, seen, pendingWrite: settled ? null : snap.local.pendingWrite ?? null};
     if (!same(next, snap.local)) snap.storage.write(next);
   }
   function physicalExcerpts(target, env, io) {
@@ -186,8 +221,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const revision = target.commentState?.();
       if (revision?.ok !== true || String(revision.noteid) !== noteId(target) || !revision.revision)
         return {excerptWorkflowState: 'awaiting_verification'};
-      const indexRevision = env.deps.digest(JSON.stringify([event.eventId, revision.revision, sources]));
-      return {excerptWorkflowState: indexRevision === indexed ? 'completed' : 'excerpt_attached_index_pending', indexRevision};
+      const indexRevision = env.deps.digest(canonical([event.eventId, revision.revision, sources]));
+      let verified = false;
+      if (indexRevision === indexed?.revision) {
+        try { verified = same(indexed.evidence, env.deps.readExcerptIndexEvidence(noteId(target))); } catch (_) {}
+      }
+      return {excerptWorkflowState: verified ? 'completed' : 'excerpt_attached_index_pending', indexRevision};
     } catch (_) {
       return {excerptWorkflowState: 'awaiting_verification'};
     }
@@ -205,7 +244,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   function resultFor(target, snap, env, io) {
     const host = key(bookId(target), noteId(target));
     const event = snap.chains.get(host)?.at(-1);
-    if (!event && !snap.local.confirmed) return unavailable(null);
+    if (!verifiedRegistry(snap)) return unavailable(null, event ?? snap.local.seen[host]?.event);
     return {registryStatus: event ? 'found' : 'absent_verified', eventId: event?.eventId || null,
       reason: event?.reason || '', ...project(target, event, snap.local.indexed[host], env, io)};
   }
@@ -213,9 +252,14 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const target = targetNote(id, env, io, true);
     try {
       const snap = snapshot(env, io);
-      if (!snap.branch || snap.local.pendingWrite)
-        return unavailable(null, snap.local.seen[key(bookId(target), id)]?.event || snap.local.pendingWrite);
-      remember(snap, env.deps);
+      if (!snap.branch || snap.local.pendingWrite) {
+        const unfinished = snap.local.pendingWrite;
+        const pending = unfinished?.targetNoteId === id && unfinished.studySetId === bookId(target) ? unfinished : null;
+        return unavailable(null, snap.local.seen[key(bookId(target), id)]?.event || pending);
+      }
+      remember(snap, env.deps, {
+        initializedEpoch: verifiedRegistry(snap) ? snap.binding.epoch : null,
+      });
       return resultFor(target, snap, env, io);
     } catch (error) {
       let cached;
@@ -228,7 +272,9 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const snap = snapshot(env, io);
       if (!snap.branch) return {...unavailable(null), cards: []};
       if (snap.local.pendingWrite) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED', 'registry_unavailable');
-      remember(snap, env.deps);
+      remember(snap, env.deps, {
+        initializedEpoch: verifiedRegistry(snap) ? snap.binding.epoch : null,
+      });
       const cards = [];
       for (const chain of snap.chains.values()) {
         const event = chain.at(-1);
@@ -242,7 +288,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         status ||= unavailable(null, event);
         if (status.excerptWorkflowState !== 'completed') cards.push({targetNoteId, studySetId, ...status});
       }
-      return {registryStatus: snap.local.confirmed ? 'verified' : 'registry_unavailable', cards};
+      return {registryStatus: verifiedRegistry(snap) ? 'verified' : 'registry_unavailable', cards};
     } catch (error) {
       let seen = {};
       try { seen = journal(env.context, io).read().seen; } catch (_) {}
@@ -274,7 +320,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       if (!validId(epoch)) fail('BRIDGE_EXCERPT_EVENT_ID_UNAVAILABLE');
       const created = io.create(title, context.studySetId);
       const branch = deps.getNote(noteId(created));
-      if (!validId(noteId(branch)) || !isBranch(branch) || bookId(branch) !== context.studySetId ||
+      if (noteId(branch) !== noteId(created) || !validId(noteId(branch)) || bookId(branch) !== context.studySetId ||
           branch.parentNote || list(branch.comments).length !== 0 || list(branch.childNotes).length !== 0)
         fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
       const binding = {version: 1, epoch, rootNoteId: noteId(snap.root), branchNoteId: noteId(branch), studySetId: context.studySetId};
@@ -283,7 +329,14 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       persist(env, io);
       snap = snapshot(env, io);
       if (!same(binding, snap.binding)) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
-      remember(snap, deps, true);
+      remember(snap, deps, {initializedEpoch: binding.epoch});
+      snap = snapshot(env, io);
+    }
+    // Seeing a binding or a valid prefix of a remote chain cannot prove absence
+    // or authorize an append. Only local initialization establishes this witness.
+    if (!verifiedRegistry(snap)) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
+    if (!snap.local.initializedEpoch) {
+      remember(snap, deps, {initializedEpoch: snap.binding.epoch});
       snap = snapshot(env, io);
     }
     const host = key(context.studySetId, params.noteId);
@@ -297,13 +350,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       persist(env, io);
       snap = snapshot(env, io);
       if (!same(snap.chains.get(host)?.at(-1), unfinished)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
-      remember(snap, deps, true, true);
+      remember(snap, deps, {initializedEpoch: snap.binding.epoch, settled: true});
       return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env, io)};
     }
     const chain = snap.chains.get(host) || [];
     const previous = chain.at(-1);
     const changed = !(previous?.kind === kind && previous.reason === reason);
-    if (!previous && !snap.local.confirmed && !params.pending) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     if (!previous && !params.pending) return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env, io)};
     if (changed) {
       env.assertControl();
@@ -320,7 +372,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       snap = snapshot(env, io);
       if (!same(snap.chains.get(host)?.at(-1), event)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
     }
-    remember(snap, deps, true, true);
+    remember(snap, deps, {initializedEpoch: snap.binding.epoch, settled: true});
     return {resultNoteId: params.noteId, changed, ...resultFor(target, snap, env, io)};
   }
   async function refresh(id, env, io = nativeDeps()) {
@@ -330,15 +382,17 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const refreshed = await env.deps.refreshExcerptIndex(id, env.context, env.assertControl);
     env.assertControl();
     if (refreshed?.error === 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE') fail(refreshed.error);
-    if (refreshed?.success !== true || refreshed.id !== id) fail('BRIDGE_EXCERPT_INDEX_UNVERIFIED');
+    if (refreshed?.success !== true || refreshed.id !== id || !refreshed.indexEvidence ||
+        !same(refreshed.indexEvidence, env.deps.readExcerptIndexEvidence(id))) fail('BRIDGE_EXCERPT_INDEX_UNVERIFIED');
     const after = query(id, env, io);
     if (before.indexRevision !== after.indexRevision || before.eventId !== after.eventId)
       fail('BRIDGE_EXCERPT_INDEX_STALE');
     const storage = journal(env.context, io), local = storage.read();
     const host = key(env.context.studySetId, id);
-    if (after.indexRevision !== local.indexed[host]) {
+    const witness = after.indexRevision ? {revision: after.indexRevision, evidence: refreshed.indexEvidence} : null;
+    if (!same(witness, local.indexed[host] ?? null)) {
       const indexed = {...local.indexed};
-      if (after.indexRevision) indexed[host] = after.indexRevision;
+      if (witness) indexed[host] = witness;
       else delete indexed[host];
       storage.write({...local, indexed});
     }
@@ -350,19 +404,17 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     if (params.noteId.toUpperCase() === env.anchorId.toUpperCase()) fail('BRIDGE_ANCHOR_MISMATCH');
     return params.action === 'markExcerptPending' ? mark(params, env, io) : refresh(params.noteId, env, io);
   }
-  async function afterMerge(receipt, env, alwaysRefresh = false) {
+  async function afterMerge(receipt, env) {
     if (!['merged', 'alreadyMerged'].includes(receipt.mergeStatus)) return null;
     const io = env.deps.excerptIO || nativeDeps();
     const readEnv = {...env, assertControl: env.assertContext};
     try {
       readEnv.assertControl();
-      const status = query(receipt.targetNoteId, readEnv, io);
-      if (alwaysRefresh || status.excerptWorkflowState === 'excerpt_attached_index_pending')
-        return await refresh(receipt.targetNoteId, readEnv, io);
-      return status;
+      return await refresh(receipt.targetNoteId, readEnv, io);
     } catch (error) {
-      return {errorCode: String(error?.message || error).split(':')[0],
-        excerptWorkflowState: 'excerpt_attached_index_pending'};
+      let status;
+      try { readEnv.assertControl(); status = query(receipt.targetNoteId, readEnv, io); } catch (_) {}
+      return {...(status || unavailable(error)), errorCode: String(error?.message || error).split(':')[0]};
     }
   }
   async function attachToolbarExcerpt(owner, payload, deps, getTarget, save) {
@@ -395,7 +447,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       if (Object.keys(base).some(k => previous[k] !== base[k]) || previous.state === 'running')
         throw new Error('BRIDGE_MERGE_RECONCILIATION_REQUIRED');
       return previous.state === 'completed'
-        ? {...previous, workflow: await afterMerge(previous, env, true)}
+        ? {...previous, workflow: await afterMerge(previous, env)}
         : previous;
     }
     activeToolbarRequests.add(file);
@@ -405,7 +457,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const target = targetNote(targetNoteId, env, io);
       const preview = merge.run({...params, mode: 'preview'}, {...env, rpcId: previewRpcId, file: previewFile});
       if (preview.mergeStatus === 'alreadyMerged')
-        return {...base, ...preview, state: 'completed', workflow: await afterMerge(preview, env, true)};
+        return {...base, ...preview, state: 'completed', workflow: await afterMerge(preview, env)};
       if (!preview.canMerge) throw new Error(preview.writeErrorCode || 'BRIDGE_MERGE_PREVIEW_UNAVAILABLE');
       const confirm = deps.confirmExcerptMerge || (() => MNUtil.confirm('合并单条原文摘录',
         '将选中摘录并入「' + String(target.noteTitle || targetNoteId) + '」的摘录区。'));
@@ -429,12 +481,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       settle?.();
       if (result.state === 'completed') {
         // The durable native receipt is finalized before asynchronous indexing.
-        return {...result, workflow: await afterMerge(result, env, true)};
+        return {...result, workflow: await afterMerge(result, env)};
       }
       return result;
     } finally { activeToolbarRequests.delete(file); }
   }
 
-  return {excludes, run, query, pendingCards, afterMerge, attachToolbarExcerpt};
+  return {excludes, exclusionPredicate, run, query, pendingCards, afterMerge, attachToolbarExcerpt};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseExcerptWorkflow;

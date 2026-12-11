@@ -3805,7 +3805,7 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.collectSupplementarySubtreeIndexNotes = async function(rootNote, options = {}) {
-    const excluded = note => typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
     if (excluded(rootNote)) return { notes: [], visitedCount: 0, skippedTypeCount: 0, childReadErrorCount: 0 }
     const notes = []
     const visitedIds = new Set()
@@ -4511,6 +4511,9 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.collectLiteratureClassificationIndexRoots = function(rootNotes) {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
+    const visible = note => !excluded(note)
+    if (Array.isArray(rootNotes)) rootNotes = rootNotes.filter(visible)
     const stats = {
       rootCount: rootNotes.length,
       visitedCount: 0,
@@ -4528,7 +4531,7 @@ JSB.newAddon = function(mainPath){
     const enqueueChildren = (queue, note, path, stage) => {
       let children = []
       try {
-        children = note && Array.isArray(note.childNotes) ? note.childNotes : []
+        children = note && Array.isArray(note.childNotes) ? note.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '收集文献归类子卡片失败',
@@ -4575,7 +4578,7 @@ JSB.newAddon = function(mainPath){
     const collectClassificationChildren = (classificationNote, path) => {
       let children = []
       try {
-        children = Array.isArray(classificationNote.childNotes) ? classificationNote.childNotes : []
+        children = Array.isArray(classificationNote.childNotes) ? classificationNote.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '读取归类卡片子卡片失败',
@@ -4691,6 +4694,9 @@ JSB.newAddon = function(mainPath){
    * 阅读归类 A 只作为类型边界；A 下的完整普通归类 C 则切换回常规知识库规则。
    */
   MNKnowledgeBaseClass.prototype.collectLiteratureReadingIndexPlan = function(rootNotes) {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
+    const visible = note => !excluded(note)
+    if (Array.isArray(rootNotes)) rootNotes = rootNotes.filter(visible)
     const stats = {
       rootCount: Array.isArray(rootNotes) ? rootNotes.length : 0,
       visitedCount: 0,
@@ -4718,7 +4724,7 @@ JSB.newAddon = function(mainPath){
     }
     const getChildren = note => {
       try {
-        return Array.isArray(note?.childNotes) ? note.childNotes : []
+        return Array.isArray(note?.childNotes) ? note.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '读取文献阅读索引子卡片失败',
@@ -9022,6 +9028,12 @@ JSB.newAddon = function(mainPath){
     return current
   }
 
+  MNKnowledgeBaseClass.prototype.readExcerptIndexEvidence = function(noteId, expectedEntry) {
+    return KnowledgeBaseUnifiedIndex.excerptIndexEvidence(
+      KnowledgeBaseIndexer, noteId, this.selectMainManifestForWebView(), expectedEntry,
+    )
+  }
+
   MNKnowledgeBaseClass.prototype.queryExcerptWorkflow = function(targetNoteId) {
     return KnowledgeBaseBridgeCardCommands.readExcerptWorkflow(this, targetNoteId)
   }
@@ -9171,11 +9183,9 @@ JSB.newAddon = function(mainPath){
       }
     }
 
-    if (background) {
-      const matches = KnowledgeBaseIndexer.loadIncrementalIndex()?.cards?.filter(card => card.id === indexedNoteId)
-      if (matches?.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(incrementalResult.entry)) {
-        return { success: false, error: 'BRIDGE_EXCERPT_INDEX_UNVERIFIED', id: rawId }
-      }
+    const indexEvidence = background ? this.readExcerptIndexEvidence(indexedNoteId, incrementalResult.entry) : null
+    if (background && !indexEvidence) {
+      return { success: false, error: 'BRIDGE_EXCERPT_INDEX_UNVERIFIED', id: rawId }
     }
     const entry = {
       ...incrementalResult.entry,
@@ -9240,6 +9250,7 @@ JSB.newAddon = function(mainPath){
       success: true,
       id: indexedNoteId,
       originalId: rawId,
+      ...(background ? { indexEvidence } : {}),
       entry,
       removedIds: patchData.removedIds,
       source,
