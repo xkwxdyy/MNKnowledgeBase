@@ -40,6 +40,7 @@ function fixture() {
   f.deps.excerptIO = {
     rootId: () => f.noRoot ? '' : root.noteId,
     isProposition: raw => [f.host, other].includes(raw),
+    isStandardKnowledge: raw => [f.host, other].includes(raw) || raw.standardTemplate === true,
     uniqueId: () => 'event-' + ++ids,
     read: storage.plan.readJSON,
     write: storage.plan.writeJSON,
@@ -144,6 +145,30 @@ test('an attached registry note arriving before its binding blocks a second boot
   assert.equal(f.query().lastKnownIntent, 'pending_excerpt');
 });
 
+test('a renamed empty shell blocks first initialization until its binding and events arrive', () => {
+  const f = fixture();
+  assert(f.mark().ok);
+  const branch = f.root.childNotes[0], original = branch.comments.splice(0);
+  branch.noteTitle = '已改名的分支';
+  f.storage.files.delete(registryJournal);
+  assert.equal(f.query().registryStatus, 'registry_unavailable');
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  assert.equal(f.mark().receipt.registryStatus, 'registry_unavailable');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.root.childNotes, [branch]);
+  branch.comments.push(...original);
+  assert.equal(f.query().lastKnownIntent, 'pending_excerpt');
+});
+
+test('a standard knowledge card with an empty template title can coexist with first initialization', () => {
+  const f = fixture();
+  const ordinary = f.note('ORDINARY', f.root);
+  ordinary.standardTemplate = true;
+  assert.equal(f.mark().receipt.excerptWorkflowState, 'pending_excerpt');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.root.childNotes.map(note => note.noteId), ['ORDINARY', 'REGISTRY']);
+});
+
 test('first native save failure can resume the persisted bootstrap after restart with a new request', () => {
   const f = fixture();
   const save = f.deps.saveDatabase;
@@ -175,6 +200,73 @@ test('first native save failure can resume the persisted bootstrap after restart
   assert.equal(branch.comments.length, 2);
   assert.equal(JSON.parse(branch.comments[1].text.split('V1:')[1]).operationId, 'after-restart');
   assert.equal(f.storage.plan.readJSON(registryJournal).pendingInitialization, null);
+});
+
+test('a vanished unsaved branch can be replaced only after native absence is confirmed', () => {
+  const f = fixture();
+  const save = f.deps.saveDatabase, getNote = f.deps.getNote;
+  f.deps.saveDatabase = () => false;
+  const first = f.mark();
+  assert.equal(first.receipt.errorCode, 'BRIDGE_EXCERPT_SAVE_UNVERIFIED');
+  const old = f.root.childNotes[0];
+  const pending = f.storage.plan.readJSON(registryJournal).pendingInitialization;
+  assert.equal(pending.binding.branchNoteId, old.noteId);
+
+  f.deps.saveDatabase = save;
+  f.deps.getNote = id => id === old.noteId ? null : getNote(id);
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'a missing lookup alone does not prove absence');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.storage.plan.readJSON(registryJournal).pendingInitialization, pending);
+
+  // Simulate restart without any native trace of the failed save.
+  f.root.childNotes.length = 0;
+  old.parentNote = null;
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'an inventory entry still blocks replacement without its parent edge');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.storage.plan.readJSON(registryJournal).pendingInitialization, pending);
+  f.objects.delete(old.noteId);
+  const childrenDescriptor = Object.getOwnPropertyDescriptor(f.root, 'childNotes');
+  Object.defineProperty(f.root, 'childNotes', {configurable:true, get:() => undefined});
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'an unreadable root keeps the old intent');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.storage.plan.readJSON(registryJournal).pendingInitialization, pending);
+  Object.defineProperty(f.root, 'childNotes', childrenDescriptor);
+
+  const retried = f.mark();
+  assert.notEqual(retried.requested, first.requested);
+  assert.equal(retried.receipt.excerptWorkflowState, 'pending_excerpt');
+  assert.deepEqual(f.root.childNotes.map(note => note.noteId), ['REGISTRY-2']);
+  assert.equal(f.root.childNotes[0].comments.length, 2);
+  assert.equal(f.storage.plan.readJSON(registryJournal).pendingInitialization, null);
+});
+
+test('a failed local bootstrap intent write can recover the attached empty branch of this replica', () => {
+  const f = fixture();
+  const write = f.storage.native.writeJSON;
+  f.storage.native.writeJSON = (path, data) => data.pendingInitialization ? false : write(path, data);
+  const first = f.mark();
+  assert.equal(first.receipt.state, 'error');
+  assert.equal(first.receipt.error, 'organization-file-write-failed');
+  const branch = f.root.childNotes[0];
+  const creator = JSON.parse(branch.comments[0].text.split('V1:')[1]).initializerReplicaId;
+  const local = f.storage.plan.readJSON(registryJournal);
+  assert.equal(local.replicaId, creator);
+  assert.equal(local.pendingInitialization, undefined);
+  assert.equal(branch.comments.length, 1);
+
+  f.storage.native.writeJSON = write;
+  const creatorJournal = f.storage.files.get(registryJournal);
+  f.storage.files.delete(registryJournal);
+  assert.ok(f.handoff('identify').ok);
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'another replica cannot take over the empty bootstrap');
+  f.storage.files.set(registryJournal, creatorJournal);
+  assert.equal(f.query().registryStatus, 'registry_unavailable');
+  const retried = f.mark();
+  assert.notEqual(retried.requested, first.requested);
+  assert.equal(retried.receipt.excerptWorkflowState, 'pending_excerpt');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.root.childNotes, [branch]);
+  assert.equal(branch.comments.length, 2);
 });
 
 test('a second device with only the binding cannot declare absence or write a competing first event', () => {
@@ -462,6 +554,54 @@ test('a second complete replica accepts a verified handoff, refreshes the real i
   }
   files.set(registryJournal, acceptedJournal);
   assert.equal(f.query().excerptWorkflowState, 'cleared');
+});
+
+test('the releasing replica can project the recipient merge and later events while remaining read-only', async () => {
+  const f = fixture(), index = productionIndex(f);
+  assert(f.mark().ok);
+  const files = f.storage.files;
+  const initialWriter = files.get(registryJournal);
+  files.delete(registryJournal);
+  const recipient = f.handoff('identify').receipt.replicaId;
+  const awaitingRecipient = files.get(registryJournal);
+
+  files.set(registryJournal, initialWriter);
+  const transferId = f.handoff('release', '&targetReplicaId='+recipient).receipt.transferId;
+  assert.ok(transferId);
+  assert.equal(f.query().excerptWorkflowState, 'pending_excerpt');
+  assert.equal(f.mark(false).receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  let released = files.get(registryJournal);
+
+  files.set(registryJournal, awaitingRecipient);
+  assert.ok(f.handoff('accept', '&transferId='+transferId).ok);
+  assert(f.execute(f.preview()).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState, 'completed');
+  const mergedRecipient = files.get(registryJournal);
+  assert.equal(index.main.removeFromIncrementalIndex('HOST').success, true);
+
+  files.set(registryJournal, released);
+  assert.equal(f.query().excerptWorkflowState, 'excerpt_attached_index_pending');
+  assert(f.beginRefresh('HOST','releasing-replica-refresh'));
+  await f.flush();
+  assert.equal(JSON.parse(f.metadata.bridgeRpcResult).excerptWorkflowState, 'completed');
+  assert.equal(f.query().excerptWorkflowState, 'completed');
+  assert.deepEqual(f.list().cards, []);
+  assert.equal(f.mark(false).receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  released = files.get(registryJournal);
+
+  files.set(registryJournal, mergedRecipient);
+  assert.equal(f.mark(false).receipt.excerptWorkflowState, 'cleared');
+  assert.equal(f.mark(true, '', 'OTHER').receipt.excerptWorkflowState, 'pending_excerpt');
+
+  files.set(registryJournal, released);
+  assert.equal(f.query().excerptWorkflowState, 'cleared');
+  assert.equal(f.query('OTHER').excerptWorkflowState, 'pending_excerpt');
+  assert.equal(f.list().registryStatus, 'verified');
+  assert.deepEqual(f.list().cards.map(card => card.targetNoteId), ['OTHER']);
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  assert.equal(f.mark(false, '', 'OTHER').receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  assert.equal(f.stats.merges, 1);
 });
 
 test('production index removal and generation replacement both invalidate a saved completed state', async () => {

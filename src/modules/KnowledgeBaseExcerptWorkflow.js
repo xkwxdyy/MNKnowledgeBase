@@ -21,7 +21,8 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const binding = JSON.parse(row.text.slice(bindingPrefix.length));
       return binding?.version === 1 && validId(binding.epoch) && validId(binding.rootNoteId) &&
         validId(binding.branchNoteId) && binding.branchNoteId === noteId(raw) &&
-        binding.studySetId === bookId(raw) && binding.rootNoteId !== binding.branchNoteId ? binding : null;
+        binding.studySetId === bookId(raw) && binding.rootNoteId !== binding.branchNoteId &&
+        (binding.initializerReplicaId === undefined || validId(binding.initializerReplicaId)) ? binding : null;
     } catch (_) { return null; }
   }
   const isBranch = note => Boolean(bindingOf(note));
@@ -66,6 +67,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     return {
       rootId: () => KnowledgeBaseTemplate.getConfiguredReference('roots', 'defaultKnowledgeBase'),
       isProposition: raw => KnowledgeBaseTemplate.getNoteType(wrap(raw), true, false) === '命题',
+      isStandardKnowledge: raw => Boolean(KnowledgeBaseTemplate.getNoteType(wrap(raw), true, false)),
       read: path => KnowledgeBasePlanRuntime.readJSON(path),
       write: (path, value) => KnowledgeBasePlanRuntime.writeJSON(path, value),
       uniqueId() {
@@ -124,7 +126,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   }
   function readRecords(records, binding, local, deps) {
     const events = [], transfers = new Set();
-    let transfer = null, transferAtHead = false;
+    let transfer = null, transferAtHead = false, acceptedTransferVisible = false;
     for (const [index, text] of records.entries()) {
       if (typeof text !== 'string') registryUnavailable();
       if (text.startsWith(eventPrefix)) {
@@ -139,11 +141,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
           row.previousId !== (transfer?.id || '') || (transfer && row.from !== transfer.to) ||
           !events.length || row.prefixDigest !== deps.digest(canonical(records.slice(0, index)))) registryUnavailable();
       transfers.add(row.id);
+      if (row.id === local.acceptedTransferId && row.to === local.replicaId) acceptedTransferVisible = true;
       transfer = row;
       transferAtHead = true;
     }
     if (local.seenTransferId && !transfers.has(local.seenTransferId)) registryUnavailable();
-    return {chains:histories(events), transfer, transferAtHead};
+    return {chains:histories(events), transfer, transferAtHead, acceptedTransferVisible};
   }
   function readRegistry(env, io, local) {
     const requested = io.rootId();
@@ -160,7 +163,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       fail('BRIDGE_EXCERPT_REGISTRY_CONFLICT', 'conflict');
     }
     if (!matches.length) {
-      if (local.binding || local.pendingInitialization) registryUnavailable();
+      if (local.binding) registryUnavailable();
       return {root, branch: null};
     }
     const branch = deps.getNote(noteId(matches[0]));
@@ -173,7 +176,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     if (!binding || binding.rootNoteId !== requested || (local.binding && !same(local.binding, binding)))
       registryUnavailable();
     const records = comments.slice(1).map(row => row?.type === 'TextNote' ? row.text : null);
-    const {chains, transfer, transferAtHead} = readRecords(records, binding, local, deps);
+    const {chains, transfer, transferAtHead, acceptedTransferVisible} = readRecords(records, binding, local, deps);
     for (const [host, witness] of Object.entries(local.seen)) {
       const chain = chains.get(host) || [];
       const index = chain.findIndex(event => event.eventId === witness.event.eventId);
@@ -183,7 +186,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
           deps.digest(JSON.stringify(prefix)) !== witness.digest))
         fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     }
-    return {root, branch, binding, chains, records, transfer, transferAtHead};
+    return {root, branch, binding, chains, records, transfer, transferAtHead, acceptedTransferVisible};
   }
   function snapshot(env, io) {
     const storage = journal(env.context, io);
@@ -200,11 +203,15 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     return local.initializedEpoch === undefined && local.confirmed === true && !local.pendingWrite &&
       Object.keys(local.seen).length === 0 && chains.size === 0;
   }
-  function verifiedRegistry(snap) {
+  function canReadRegistry(snap) {
+    const {local} = snap;
+    return !local.pendingInitialization && !local.pendingHandoff &&
+      (initializedLocally(snap) || snap.acceptedTransferVisible === true);
+  }
+  function canAppendRegistry(snap) {
     const {local, transfer} = snap;
-    if (local.pendingInitialization || local.pendingHandoff) return false;
-    if (!transfer) return initializedLocally(snap);
-    return transfer.to === local.replicaId && transfer.id === local.acceptedTransferId;
+    return canReadRegistry(snap) && (!transfer ||
+      (transfer.to === local.replicaId && transfer.id === local.acceptedTransferId));
   }
   function remember(snap, deps, changes = {}) {
     const seen = Object.fromEntries([...snap.chains].map(([host, chain]) =>
@@ -282,7 +289,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   function resultFor(target, snap, env, io) {
     const host = key(bookId(target), noteId(target));
     const event = snap.chains.get(host)?.at(-1);
-    if (!verifiedRegistry(snap)) return unavailable(null, event ?? snap.local.seen[host]?.event);
+    if (!canReadRegistry(snap)) return unavailable(null, event ?? snap.local.seen[host]?.event);
     return {registryStatus: event ? 'found' : 'absent_verified', eventId: event?.eventId || null,
       reason: event?.reason || '', ...project(target, event, snap.local.indexed[host], env, io)};
   }
@@ -322,7 +329,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         status ||= unavailable(null, event);
         if (status.excerptWorkflowState !== 'completed') cards.push({targetNoteId, studySetId, ...status});
       }
-      return {registryStatus: verifiedRegistry(snap) ? 'verified' : 'registry_unavailable', cards};
+      return {registryStatus: canReadRegistry(snap) ? 'verified' : 'registry_unavailable', cards};
     } catch (error) {
       let seen = {};
       try { seen = journal(env.context, io).read().seen; } catch (_) {}
@@ -337,32 +344,82 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const saved = env.deps.saveDatabase();
     if (dirty === false || dirty === 0 || saved === false || saved === 0) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
   }
-  function finishInitialization(snap, env, io) {
-    const intent = snap.local.pendingInitialization;
-    if (!intent || !same(intent.binding, snap.binding) || snap.records.length) registryUnavailable();
-    persist(env, io);
-    const saved = snapshot(env, io);
-    if (!same(intent.binding, saved.binding) || saved.records.length) registryUnavailable();
-    remember(saved, env.deps, {initializedEpoch:saved.binding.epoch, pendingInitialization:null});
-    return snapshot(env, io);
-  }
-  function bootstrap(snap, env, io) {
+  function bootstrapInventory(snap, env, io, ignoredId) {
     const {deps, context} = env;
     const topic = deps.getTopic(), rootId = noteId(snap.root);
-    if (String(topic?.topicId) !== context.studySetId ||
-        list(topic.notes).some(note => isBranch(note) ||
-          ((!note.parentNote || noteId(note.parentNote) === rootId) && registryCandidate(note, snap.local)))) registryUnavailable();
-    const epoch = io.uniqueId();
-    if (!validId(epoch)) fail('BRIDGE_EXCERPT_EVENT_ID_UNAVAILABLE');
+    if (String(topic?.topicId) !== context.studySetId) registryUnavailable();
+    const notes = list(topic.notes);
+    const byId = new Map(notes.map(note => [noteId(note), note]));
+    if (byId.size !== notes.length || byId.has('') || bookId(byId.get(rootId)) !== context.studySetId) registryUnavailable();
+    const children = list(snap.root.childNotes).map(noteId);
+    const parentEdges = notes.filter(note => noteId(note.parentNote) === rootId).map(noteId);
+    if (!same(children.slice().sort(), parentEdges.sort())) registryUnavailable();
+    if (notes.some(note => noteId(note) !== ignoredId && (isBranch(note) ||
+        ((!note.parentNote || noteId(note.parentNote) === rootId) && registryCandidate(note, snap.local))))) registryUnavailable();
+    for (const id of children) {
+      const child = deps.getNote(id);
+      if (noteId(child) !== id || bookId(child) !== context.studySetId || noteId(child.parentNote) !== rootId) registryUnavailable();
+      if (id === ignoredId) continue;
+      const comments = list(child.comments);
+      if (comments.some(row => !row?.type || (row.type === 'TextNote' && typeof row.text === 'string' &&
+          [bindingPrefix, eventPrefix, transferPrefix].some(prefix => row.text.startsWith(prefix))))) registryUnavailable();
+      // An empty, untyped leaf can be a renamed registry whose comments have not arrived.
+      if (!comments.length && !list(child.childNotes).length &&
+          !io.isStandardKnowledge(child)) registryUnavailable();
+    }
+    return byId;
+  }
+  function finishInitialization(snap, env, io) {
+    const {binding, local} = snap;
+    if (!binding || snap.records.length) registryUnavailable();
+    const intent = local.pendingInitialization;
+    if (intent ? !same(intent.binding, binding) :
+        (!local.replicaId || binding.initializerReplicaId !== local.replicaId || local.pendingWrite ||
+          local.seenTransferId || Object.keys(local.seen).length)) registryUnavailable();
+    persist(env, io);
+    const saved = snapshot(env, io);
+    if (!same(binding, saved.binding) || saved.records.length) registryUnavailable();
+    remember(saved, env.deps, {initializedEpoch:binding.epoch, pendingInitialization:null});
+    return snapshot(env, io);
+  }
+  function reconcileMissingInitialization(snap, env, io) {
+    const {binding} = snap.local.pendingInitialization;
+    if (binding?.rootNoteId !== noteId(snap.root) || binding.studySetId !== env.context.studySetId ||
+        !validId(binding.branchNoteId)) registryUnavailable();
+    const inventory = bootstrapInventory(snap, env, io, binding.branchNoteId);
+    const branch = env.deps.getNote(binding.branchNoteId);
+    if (branch == null && !inventory.has(binding.branchNoteId)) {
+      // The complete native inventory and exact lookup agree that the unsaved card is gone.
+      env.assertControl();
+      snap.storage.write({...snap.local, pendingInitialization:null});
+      return snapshot(env, io);
+    }
+    // A partially saved card may survive detached. Reattach only the exact empty binding.
+    if (!branch || !inventory.has(binding.branchNoteId) || branch.parentNote ||
+        inventory.get(binding.branchNoteId).parentNote || !same(bindingOf(branch), binding) ||
+        list(branch.comments).length !== 1 || list(branch.childNotes).length) registryUnavailable();
+    env.assertControl();
+    io.attach(snap.root, branch);
+    return finishInitialization(snapshot(env, io), env, io);
+  }
+  function bootstrap(snap, env, io) {
+    const {deps, context} = env, rootId = noteId(snap.root);
+    bootstrapInventory(snap, env, io);
+    env.assertControl();
+    const replicaId = snap.local.replicaId || io.uniqueId(), epoch = io.uniqueId();
+    if (!validId(replicaId) || !validId(epoch)) fail('BRIDGE_EXCERPT_EVENT_ID_UNAVAILABLE');
+    const local = {...snap.local, replicaId};
+    // Persist the creator identity before native writes, so a failed intent write is recoverable.
+    if (!snap.local.replicaId) snap.storage.write(local);
     const created = io.create(title, context.studySetId);
     const branch = deps.getNote(noteId(created));
     if (noteId(branch) !== noteId(created) || !validId(noteId(branch)) || bookId(branch) !== context.studySetId ||
         branch.parentNote || list(branch.comments).length !== 0 || list(branch.childNotes).length !== 0) registryUnavailable();
-    const binding = {version:1, epoch, rootNoteId:rootId, branchNoteId:noteId(branch), studySetId:context.studySetId};
+    const binding = {version:1, epoch, rootNoteId:rootId, branchNoteId:noteId(branch),
+      studySetId:context.studySetId, initializerReplicaId:replicaId};
     io.append(branch, bindingPrefix + JSON.stringify(binding));
     io.attach(snap.root, branch);
-    // Save the exact native identity before the first native save, even on a new installation.
-    snap.storage.write({...snap.local, pendingInitialization:{binding}});
+    snap.storage.write({...local, pendingInitialization:{binding}});
     return finishInitialization(snapshot(env, io), env, io);
   }
   function handoff(params, env, io) {
@@ -392,7 +449,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const existing = local.pendingHandoff;
     if (!existing && snap.transfer && snap.transfer.from === local.replicaId && snap.transfer.to === params.targetReplicaId)
       return {resultNoteId:params.noteId, transferId:snap.transfer.id, changed:false};
-    if ((!existing && !verifiedRegistry(snap)) || (existing && existing.to !== params.targetReplicaId)) registryUnavailable();
+    if ((!existing && !canAppendRegistry(snap)) || (existing && existing.to !== params.targetReplicaId)) registryUnavailable();
     if (io.canPersist && !io.canPersist()) fail('BRIDGE_EXCERPT_SAVE_UNAVAILABLE');
     const replicaId = local.replicaId || io.uniqueId();
     const transfer = existing || {version:1, epoch:snap.binding.epoch, id:io.uniqueId(), from:replicaId, to:params.targetReplicaId,
@@ -418,12 +475,18 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     let snap = snapshot(env, io);
     if (io.canPersist && !io.canPersist()) fail('BRIDGE_EXCERPT_SAVE_UNAVAILABLE');
     if (bookId(snap.root) !== context.studySetId) fail('BRIDGE_EXCERPT_MAIN_STUDY_SET_REQUIRED', 'registry_unavailable');
-    if (snap.local.pendingInitialization) snap = finishInitialization(snap, env, io);
+    if (snap.local.pendingInitialization) {
+      if (!params.pending) registryUnavailable();
+      snap = snap.branch ? finishInitialization(snap, env, io) : reconcileMissingInitialization(snap, env, io);
+    }
     if (!snap.branch) {
       if (!params.pending) registryUnavailable();
       snap = bootstrap(snap, env, io);
+    } else if (params.pending && !canAppendRegistry(snap) && !snap.records.length &&
+        snap.local.replicaId && snap.binding.initializerReplicaId === snap.local.replicaId) {
+      snap = finishInitialization(snap, env, io);
     }
-    if (!verifiedRegistry(snap)) registryUnavailable();
+    if (!canAppendRegistry(snap)) registryUnavailable();
     if (initializedLocally(snap) && !snap.local.initializedEpoch) {
       remember(snap, deps);
       snap = snapshot(env, io);
