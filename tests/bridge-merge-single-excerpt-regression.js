@@ -90,8 +90,9 @@ function fixture() {
     canRedo:()=>flag(redo || (!hasUndo && !!f.oldRedo)),
     undoGrouping(label, study, fn) {
       stats.groups++; before = recordsBefore();
+      f.beforeGroup?.();
       if (!f.missingOpen) notify(undoBegin,label,study);
-      if (f.inGroup) f.inGroup();
+      if (f.inGroup) f.inGroup(label,study);
       if (f.late) { f.lateCallback = fn; return; }
       fn(); if (f.twice) fn();
       if (!f.unknownUndo) notify(undoEnd,f.foreignClose ? 'other edit' : label,
@@ -114,7 +115,7 @@ function fixture() {
     assert.equal(item,source);
     stats.merges++; event.push('merge');
     if (f.noMerge) return;
-    hasUndo = !f.unknownUndo;
+    hasUndo = !f.unknownUndo && !f.noUndoEntry;
     item.groupNoteId = host.noteId;
     const row = {type:'LinkNote',noteid:item.noteId,commentId:'physical'};
     host.comments.push(row);
@@ -185,6 +186,7 @@ for (const [label,flags] of [
   ['control staging adds an undo before commit',{numericUndo:true}],
   ['previous user undo',{oldUndo:true}],
   ['previous user undo and redo',{numericUndo:true,oldUndo:true,oldRedo:true}],
+  ['verified output with no independent stack entry',{oldUndo:true,noUndoEntry:true}],
 ]) test(label+' permits an isolated merge',()=>{
   const f = Object.assign(fixture(),flags), before = f.preview();
   assert.equal(before.receipt.canMerge,true);
@@ -649,8 +651,8 @@ test('merge modes are correlated in source, preclaim validation and commit error
   assert.equal(commit.mode,'merge');
   zeroBusinessWrites(f);
 });
-test('a failed write with numeric flags undoes its own group once and preserves the prior undo entry',()=>{
-  const f = Object.assign(fixture(),{numericUndo:true,oldUndo:true,failMove:true});
+test('a failed write on empty numeric undo and redo stacks restores the original state once',()=>{
+  const f = Object.assign(fixture(),{numericUndo:true,failMove:true});
   const prior = structuredClone(f.host.comments);
   const {receipt} = f.execute(f.preview());
   assert.equal(receipt.errorCode,'BRIDGE_MERGE_RESULT_UNVERIFIED');
@@ -660,7 +662,7 @@ test('a failed write with numeric flags undoes its own group once and preserves 
   assert.equal(f.stats.saves,1);
   assert.equal(f.stats.refreshes,0);
   assert.deepEqual(f.host.comments,prior);
-  assert.equal(f.manager.canUndo(),1);
+  assert.equal(f.manager.canUndo(),0);
   assert.equal(f.manager.canRedo(),1);
   assert.equal(f.undidPriorEdit,undefined);
 });
@@ -672,19 +674,39 @@ test('a native no-op leaves the prior undo entry untouched',()=>{
   assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
   assert.equal(f.manager.canUndo(),1);
 });
-for (const change of ['unknownUndo','foreignClose','wrongStudyClose','wrongSenderClose','newerGroup']) {
-  test(change+' never consumes a previous user edit',()=>{
-    const f = Object.assign(fixture(),{oldUndo:true,failMove:true,[change]:true});
-    if (change === 'newerGroup') f.afterGrouping = () => {
-      f.notify(undoBegin,'user edit','BOOK');
-      f.notify(undoEnd,'user edit','BOOK');
+for (const change of ['unknownUndo','foreignClose','wrongStudyClose','wrongSenderClose','newerGroup',
+  'foreignBeforeGroup','foreignBeforeCallback','foreignWithinCallback','nestedMatchingGroup',
+  'previousUndoOnly','previousRedoOnly','previousUndoAfterSave']) {
+  test(change+' leaves an uncertain write pending with no automatic undo or extra save',()=>{
+    const f = Object.assign(fixture(),{failMove:true,[change]:true});
+    const unrelated = f.note('USER-EDIT');
+    const postGroup = (label, study) => {
+      f.notify(undoBegin,label,study);
+      unrelated.noteTitle = 'User edit must survive';
+      f.notify(undoEnd,label,study);
     };
-    const preview = f.preview(), {receipt} = f.execute(preview);
+    if (change === 'newerGroup') f.afterGrouping = () => postGroup('user edit','BOOK');
+    if (change === 'foreignBeforeGroup') f.beforeGroup = () => postGroup('user edit','BOOK');
+    if (change === 'foreignBeforeCallback') f.inGroup = () => postGroup('user edit','BOOK');
+    if (change === 'foreignWithinCallback') f.inGroup = label => {
+      f.onMerge = () => postGroup(label,'OTHER');
+    };
+    if (change === 'nestedMatchingGroup') f.inGroup = (label,study) => {
+      f.onMerge = () => postGroup(label,study);
+    };
+    const preview = f.preview();
+    if (change === 'previousUndoOnly') Object.assign(f,{oldUndo:true,noUndoEntry:true});
+    if (change === 'previousRedoOnly') f.oldRedo = true;
+    if (change === 'previousUndoAfterSave') Object.assign(f,{oldUndo:true,failMove:false,failSaveOnce:true});
+    const {receipt} = f.execute(preview);
     assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
     assert.equal(receipt.changed,null);
     assert.equal(receipt.requiresUndo,true);
     assert.equal(f.stats.merges,1);
-    assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
+    assert.equal(f.stats.undo+f.stats.refreshes,0);
+    assert.equal(f.stats.saves,change === 'previousUndoAfterSave' ? 1 : 0);
+    assert.equal(f.undidPriorEdit,undefined);
+    if (/Group|Callback/.test(change)) assert.equal(unrelated.noteTitle,'User edit must survive');
     assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
   });
 }
@@ -759,7 +781,7 @@ for (const [label,arrange] of protectionCases) for (const phase of ['inGroup','o
 }
 test('rollback cannot close the intent if the old excerpt owner still differs after undo',()=>{
   const f=fixture(), mutate=changeExistingExcerptOwner(f), preview=f.preview();
-  f.oldUndo=true; f.numericUndo=true;
+  f.numericUndo=true;
   f.onMerge=mutate; f.afterUndo=mutate;
   const {receipt}=f.execute(preview);
   assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
@@ -767,5 +789,5 @@ test('rollback cannot close the intent if the old excerpt owner still differs af
   assert.equal(f.stats.undo,1);
   assert.equal(f.stats.saves,0);
   assert.equal(f.stats.refreshes,0);
-  assert.equal(f.manager.canUndo(),1);
+  assert.equal(f.manager.canUndo(),0);
 });

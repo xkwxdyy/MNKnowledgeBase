@@ -93,7 +93,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   }
 
   function nativeBool(value) {
-    // MarginNote also exports these flags with ObjC signed-char encoding.
+    // Accept both boolean and numeric JSB representations of these flags.
     if (value === true || value === 1) return true;
     if (value === false || value === 0) return false;
     return null;
@@ -488,7 +488,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,placement,previewEvidence:preview.previewEvidence});
     const actionName = 'MNKB mergeSingleExcerpt ' + rpcId;
     let accepts = true, calls = 0, attempted = false, failure, added, stopWatching;
-    let opened = false, closed = false, obscured = false, inCallback = false;
+    let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
     function observeUndoGroup(notification) {
       try {
         if (notification.object !== manager) return;
@@ -496,26 +496,29 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         const info = notification.userInfo;
         const matches = text(field(info,'actionName')) === actionName &&
           text(field(field(info,'info'),'topicid')) === studySet;
-        const begins = text(notification.name) === undoGroupWillBegin;
-        if (matches && begins && !opened && !calls) opened = true;
-        else if (matches && !begins && opened && calls && !closed && !inCallback) closed = true;
-        else if (matches || (calls && !inCallback)) obscured = true;
-      } catch (_) { obscured = true; }
+        const eventName = text(notification.name);
+        if (matches && eventName === undoGroupWillBegin && !opened && !calls) opened = true;
+        else if (matches && eventName === undoGroupDidEnd && opened && calls && !closed && !inCallback) closed = true;
+        else polluted = true;
+      } catch (_) { polluted = true; }
     }
+    const groupClosed = () => closed && deps.undoDepth() === 0;
     function ownsUndoEntry() {
-      // canUndo alone could refer to a previous edit. The host must close
-      // this named group, with no later group observed on the same manager.
-      return closed && !obscured && deps.undoDepth() === 0 &&
+      // A closed group can share the native stack with other edits.
+      return emptyUndoStacks && !polluted && groupClosed() &&
         nativeBool(readUndoFlag(manager,'canUndo').value) === true &&
-        nativeBool(readUndoFlag(manager,'canRedo').value) === false;
+        nativeBool(readUndoFlag(manager,'canRedo').value) === false && !polluted;
     }
     try {
       try { stopWatching = watchUndoGroup(center,observeUndoGroup); } catch (_) { fail('UNDO_UNAVAILABLE'); }
+      const preCanUndo = nativeBool(readUndoFlag(manager,'canUndo').value);
+      const preCanRedo = nativeBool(readUndoFlag(manager,'canRedo').value);
+      emptyUndoStacks = preCanUndo === false && preCanRedo === false;
       manager.undoGrouping(actionName, studySet, () => {
         if (!accepts || ++calls !== 1) return;
         inCallback = true;
         try {
-          if (!opened || obscured || deps.undoDepth() !== 0) fail('UNDO_UNAVAILABLE');
+          if (!opened || deps.undoDepth() !== 0) fail('UNDO_UNAVAILABLE');
           initial = snapshot(placement);
           recheck(initial);
           const target = deps.wrapNote(initial.target);
@@ -564,11 +567,11 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       accepts = false;
       if (failure) throw failure;
       if (calls !== 1 || !attempted || added === undefined) fail('UNDO_NOT_ENTERED');
-      if (!ownsUndoEntry()) fail('RESULT_UNVERIFIED');
+      if (!groupClosed()) fail('RESULT_UNVERIFIED');
       if (deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       const persisted = snapshot(placement);
       afterWrite(persisted,added);
-      if (!ownsUndoEntry()) fail('RESULT_UNVERIFIED');
+      if (!groupClosed()) fail('RESULT_UNVERIFIED');
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
       return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
@@ -578,8 +581,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       let restored;
       try {
         let current;
-        // A malformed post-merge link or mapping can make the snapshot
-        // unreadable. Undo the isolated write before checking the original.
+        // An unreadable post-merge snapshot also requires proof of ownership
+        // before attempting to restore the original state.
         if (attempted) {
           try { current = snapshot(placement); } catch (_) {}
         }
