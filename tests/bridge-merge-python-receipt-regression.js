@@ -8,6 +8,9 @@ const root = JSON.parse(process.env.MNKB_PROJECT_ROOTS || '{}').mathresearchos;
 assert(root && path.isAbsolute(root), 'MNKB_PROJECT_ROOTS must provide an absolute mathresearchos project root');
 const f = Object.assign(fixture(),{nested:true,numericUndo:true,oldUndo:true});
 const {receipt} = f.preview();
+const writing = Object.assign(fixture(),{oldUndo:true,failMove:true});
+const preview = writing.preview().receipt;
+const merged = writing.execute({receipt:preview,message:preview.requestMessage}).receipt;
 const result = spawnSync('python3',['-B','-c',String.raw`
 import json
 import sys
@@ -17,20 +20,22 @@ sys.path.insert(0, str(Path(sys.argv[1]) / "system" / "scripts"))
 from mn_addon_rpc import terminal_receipt
 from mn_kb_terminal_rpc import STATES, merge_submit, receipt_identity
 
-receipt = json.load(sys.stdin)
-expected = {**receipt_identity(receipt["requestMessage"]),
-            **{key: receipt[key] for key in ("rpcId", "anchorNoteId", "studySetId")}}
-assert "undoDiagnostic" not in expected
-fields = {"bridgeRpcResult": json.dumps(receipt), "bridgeRpcStatus": receipt["state"],
-          "bridgeRpcId": receipt["rpcId"], "bridgeRpcResultId": receipt["rpcId"]}
-verified = terminal_receipt(fields, expected, STATES, allow_chunks=True)
+def verify(raw, **overrides):
+    expected = {**receipt_identity(raw["requestMessage"]),
+                **{key: raw[key] for key in ("rpcId", "anchorNoteId", "studySetId")}, **overrides}
+    fields = {"bridgeRpcResult": json.dumps(raw), "bridgeRpcStatus": raw["state"],
+              "bridgeRpcId": raw["rpcId"], "bridgeRpcResultId": raw["rpcId"]}
+    return terminal_receipt(fields, expected, STATES, allow_chunks=True)
+
+receipt, preview, merged = json.load(sys.stdin)
+verified = verify(receipt)
 assert verified == receipt
 assert type(verified["undoDiagnostic"]["canUndoValue"]) is int
 assert verified["undoDiagnostic"]["canUndoValue"] == 1
 assert type(verified["undoDiagnostic"]["canRedoValue"]) is int
 assert verified["undoDiagnostic"]["canRedoValue"] == 0
 try:
-    terminal_receipt(fields, {**expected, "studySetId": "OTHER"}, STATES, allow_chunks=True)
+    verify(receipt, studySetId="OTHER")
 except ValueError:
     pass
 else:
@@ -50,6 +55,22 @@ for commit in (False, True):
     assert result["receipt"]["undoDiagnostic"] == verified["undoDiagnostic"]
     if commit:
         assert result["error"] == "BRIDGE_MERGE_UNDO_UNAVAILABLE"
-`,root],{input:JSON.stringify(receipt),encoding:'utf8'});
+
+assert verify(merged) == merged
+assert merged["mergeDiagnostic"]["stage"] == "move_to_excerpt"
+assert merged["mergeDiagnostic"]["causeError"] == "BRIDGE_MERGE_RESULT_UNVERIFIED"
+assert all(value is None or type(value) in (bool, int, str) for value in merged["mergeDiagnostic"].values())
+
+def write_rpc(message, **kwargs):
+    mode = receipt_identity(message)["mode"]
+    raw = preview if mode == "preview" else merged
+    return {"ok": mode == "preview", "verifiedReceipt": True, "receipt": verify(raw)}
+
+result = merge_submit(write_rpc, merged["targetNoteId"], merged["sourceNoteId"],
+                      anchor=merged["anchorNoteId"], study=merged["studySetId"], commit=True)
+assert result["ok"] is False and result["verifiedReceipt"]
+assert result["errorCode"] == "BRIDGE_MERGE_ROLLBACK_UNVERIFIED"
+assert result["receipt"]["mergeDiagnostic"] == merged["mergeDiagnostic"]
+`,root],{input:JSON.stringify([receipt,preview,merged]),encoding:'utf8'});
 if (result.error) throw result.error;
 assert.equal(result.status,0,result.stderr || result.stdout);

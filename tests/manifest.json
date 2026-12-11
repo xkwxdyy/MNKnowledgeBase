@@ -14,6 +14,7 @@
     "book-source-locator-and-jump-regression.js",
     "bridge-card-commands-regression.js",
     "bridge-merge-single-excerpt-regression.js",
+    "bridge-merge-write-verification-regression.js",
     "bridge-proof-application-links-regression.js",
     "bridge-result-commands-regression.js",
     "bridge-template-result-regression.js",

@@ -223,20 +223,45 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const read = requested => lookup(deps, requested);
     const template = deps.getTemplate();
     const protectedRead = KnowledgeBaseSummaryCard;
+    let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null;
+    let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
+
+    function verify(checks, code = 'RESULT_UNVERIFIED') {
+      const failed = Object.keys(checks).filter(name => !checks[name]);
+      if (!failed.length) return;
+      failedChecks = failed.join(',');
+      fail(code);
+    }
+    function mergeDiagnostic(error) {
+      const message = error?.message;
+      const causeError = typeof message === 'string' && message ? message.slice(0,256) : 'Error';
+      return {stage,causeError,failedChecks,opened,closed,polluted,emptyUndoStacks,modelRootCount,mindmapRootCount};
+    }
 
     function modelRoots() {
       const topic = deps.getTopic();
       if (!topic || String(topic.topicId) !== studySet) unavailable();
       const roots = names(list(topic.notes).filter(note => String(note.notebookId) === studySet &&
         !present(note.parentNote) && !isHidden(note) && ungrouped(note) && !note.flashcard));
-      if (new Set(roots.map(key)).size !== roots.length) unavailable();
+      modelRootCount = roots.length;
+      verify({model_root_identity:new Set(roots.map(key)).size === roots.length},'NATIVE_STATE_UNAVAILABLE');
       return roots;
     }
-    function rootOrder(roots = modelRoots()) {
+    function rootOrder(roots, transition) {
       const nodes = list(deps.getMindMapNodes()).filter(node => !present(node.parentNode));
       const projected = names(nodes.map(node => node.note?.note || node.note));
-      if (!same(roots.map(key).sort(), projected.map(key).sort())) unavailable();
-      return projected;
+      mindmapRootCount = projected.length;
+      const members = order => order.map(key).sort();
+      if (!transition) {
+        verify({model_view_root_membership:same(members(roots),members(projected))},'NATIVE_STATE_UNAVAILABLE');
+        return projected;
+      }
+      const {expected, stale} = transition;
+      verify({model_root_membership:same(members(roots),members(expected)),
+        mindmap_root_order:same(projected,expected) || (stale && same(projected,stale))},'NATIVE_STATE_UNAVAILABLE');
+      // During the write, the prior projection may still include the retired
+      // source. All other membership and ordering changes remain invalid.
+      return expected;
     }
     function ancestry(initial, roots) {
       const seen = new Set(), path = [];
@@ -314,7 +339,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { unavailable(); }
       return {comments,revision,rows:protectedRead.readRows(note)};
     }
-    function snapshot(priorPlacement) {
+    function snapshot(priorPlacement, transition) {
       assertControl();
       const target = host();
       const from = source(target, priorPlacement);
@@ -332,7 +357,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         if (chain.some(item => key(item.noteId) === key(id(target)))) fail('SOURCE_PROTECTED');
       }
       const placementKind = priorPlacement?.kind || (parent ? 'child' : from.merged ? 'retired' : 'root');
-      const projectedRoots = rootOrder(roots);
+      const projectedRoots = rootOrder(roots,transition);
       const oldParent = placementKind === 'child' ? read(priorPlacement?.parentId || parentId) : null;
       if (placementKind === 'child' && !oldParent) unavailable();
       const placement = {kind:placementKind,parentId:id(oldParent),
@@ -360,7 +385,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         return proof;
       });
       const targetParent = target.parentNote && read(id(target.parentNote));
-      const targetSiblings = targetParent ? names(children(targetParent)) : roots;
+      const targetSiblings = targetParent ? names(children(targetParent)) : projectedRoots;
       // MbBookNote exposes hashtags; MNNote.tags is a wrapper getter with a UI fallback.
       const targetMeta = [target.noteTitle,target.colorIndex,target.fillIndex,
         present(target.hashtags) ? list(target.hashtags).map(text) : [],
@@ -372,7 +397,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const protectedStateValid = tree.every(([, , node]) => node.studySetId === studySet) &&
         originalExcerpts.every(([, , owners]) => !owners || (
           owners.map(key).includes(key(id(target))) && owners.every(owner => !owner || key(owner) === key(id(target)))));
-      return {target,from,sourceId,physicalId,parent,placement,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
+      return {target,from,sourceId,physicalId,parent,placement,projectedRoots,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
         targetDigest:hash(deps,targetProof),sourceDigest:hash(deps,sourceProof)};
     }
     const details = snap => ({
@@ -399,13 +424,20 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { return false; }
     }
     const journal = (phase, payload = {}) => save(intentFile,{phase,rpcId,studySetId:studySet,...payload},deps);
-    let initial = snapshot();
+    function preWriteSnapshot(placement) {
+      try { return snapshot(placement); }
+      catch (error) {
+        error.receipt = {...error.receipt,mergeDiagnostic:mergeDiagnostic(error)};
+        throw error;
+      }
+    }
+    let initial = preWriteSnapshot();
     if (!initial.protectedStateValid) unavailable();
     const pending = deps.readReceipt(intentFile);
     if (pending && pending.phase !== 'closed') {
       const previous = deps.readReceipt(deps.receiptPath(context,pending.rpcId));
       const samePair = pending.targetNoteId === id(initial.target) && pending.sourceNoteId === initial.physicalId;
-      const observed = samePair && snapshot(pending.placement);
+      const observed = samePair && preWriteSnapshot(pending.placement);
       if (!previous || previous.studySetId !== studySet || previous.targetNoteId !== id(initial.target) ||
           previous.sourceNoteId !== initial.physicalId || !previous.mergeEvidence ||
           !['completed','error'].includes(previous.state) || previous.requiresUndo ||
@@ -471,24 +503,24 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         typeof template.moveCommentsArrToField !== 'function') fail('UNDO_UNAVAILABLE');
 
     const placement = initial.placement;
+    const expectedRoots = initial.projectedRoots.filter(root => root !== initial.sourceId);
+    const duringWrite = {expected:expectedRoots,stale:initial.projectedRoots};
     function afterWrite(snap, newRow) {
       const expectedSiblings = placement.siblings.filter(value => value !== initial.sourceId);
-      const expectedProof = initial.targetProof.slice();
-      expectedProof[0] = initial.targetMeta.slice();
-      expectedProof[0][6] = initial.targetMeta[6].filter(value => value !== initial.sourceId);
-      expectedProof[2] = [newRow,...initial.targetState.rows];
-      if (!snap.from.merged || snap.parent || snap.sourceProof[4] || !same(snap.matches,[0]) ||
-          !snap.protectedStateValid || !same(snap.placement.parentPosition,placement.parentPosition) ||
-          !same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)) ||
-          !same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8)) ||
-          !same(snap.placement.siblings,expectedSiblings) || !same(snap.targetProof,expectedProof)) {
-        fail('RESULT_UNVERIFIED');
-      }
+      const expectedMeta = initial.targetMeta.slice();
+      expectedMeta[6] = initial.targetMeta[6].filter(value => value !== initial.sourceId);
+      verify({source_owner:snap.from.merged,source_detached:!snap.parent && !snap.sourceProof[4],
+        link_slot:same(snap.matches,[0]),link_payload:snap.targetState.rows[0] === newRow,
+        original_comments:same(snap.targetState.rows.slice(1),initial.targetState.rows),
+        protected_state:snap.protectedStateValid,source_parent_position:same(snap.placement.parentPosition,placement.parentPosition),
+        source_payload:same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)),
+        source_rows_and_origin:same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8)),
+        source_siblings:same(snap.placement.siblings,expectedSiblings),host_metadata:same(snap.targetMeta,expectedMeta),
+        host_subtree:same(snap.tree,initial.tree),host_existing_excerpts:same(snap.targetProof[3],initial.targetProof[3])});
     }
     journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,placement,previewEvidence:preview.previewEvidence});
     const actionName = 'MNKB mergeSingleExcerpt ' + rpcId;
     let accepts = true, calls = 0, attempted = false, failure, added, stopWatching;
-    let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
     function observeUndoGroup(notification) {
       try {
         if (notification.object !== manager) return;
@@ -510,6 +542,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         nativeBool(readUndoFlag(manager,'canRedo').value) === false && !polluted;
     }
     try {
+      stage = 'undo_group_open';
       try { stopWatching = watchUndoGroup(center,observeUndoGroup); } catch (_) { fail('UNDO_UNAVAILABLE'); }
       const preCanUndo = nativeBool(readUndoFlag(manager,'canUndo').value);
       const preCanRedo = nativeBool(readUndoFlag(manager,'canRedo').value);
@@ -519,6 +552,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         inCallback = true;
         try {
           if (!opened || deps.undoDepth() !== 0) fail('UNDO_UNAVAILABLE');
+          stage = 'before_merge';
           initial = snapshot(placement);
           recheck(initial);
           const target = deps.wrapNote(initial.target);
@@ -526,29 +560,33 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           if (!target || id(target) !== id(initial.target) || !oldSource || id(oldSource) !== initial.sourceId)
             fail('NATIVE_STATE_UNAVAILABLE');
           attempted = true;
+          stage = 'native_merge';
           target.merge(oldSource);
+          stage = 'after_merge';
           const mergedTarget = host();
           const mergedSource = source(mergedTarget, placement);
           const withNew = commentState(mergedTarget);
           const index = initial.targetState.rows.length;
           const row = withNew.comments[index];
-          if (!mergedSource.merged || withNew.rows.length !== index + 1 ||
-              !same(withNew.rows.slice(0,index),initial.targetState.rows) ||
-              row?.type !== 'LinkNote' || member(row) !== initial.sourceId) fail('RESULT_UNVERIFIED');
+          verify({source_owner:mergedSource.merged,comment_count:withNew.rows.length === index + 1,
+            original_comments:same(withNew.rows.slice(0,index),initial.targetState.rows),
+            appended_link:row?.type === 'LinkNote' && member(row) === initial.sourceId});
           const remainingParent = id(mergedSource.note.parentNote);
           if (remainingParent) {
+            stage = 'detach_source';
             const oldParent = read(placement.parentId);
             if (!oldParent || remainingParent !== id(oldParent) ||
                 String(mergedSource.note.groupNoteId) !== id(mergedTarget) ||
-                !same(ancestry(oldParent,rootOrder()),placement.parentPosition) ||
+                !same(ancestry(oldParent,rootOrder(modelRoots(),duringWrite)),placement.parentPosition) ||
                 !same(names(children(oldParent)),placement.siblings) ||
                 !deps.detachSource(mergedSource.note,mergedTarget,oldParent)) fail('RESULT_UNVERIFIED');
             const reloadedParent = read(placement.parentId);
             if (!reloadedParent || id(read(initial.sourceId)?.parentNote) ||
-                !same(ancestry(reloadedParent,rootOrder()),placement.parentPosition) ||
+                !same(ancestry(reloadedParent,rootOrder(modelRoots(),duringWrite)),placement.parentPosition) ||
                 !same(names(children(reloadedParent)),placement.siblings.filter(value => value !== initial.sourceId)))
               fail('RESULT_UNVERIFIED');
           }
+          stage = 'move_to_excerpt';
           const originalTitle = String(initial.targetMeta[0] || '');
           const sourceTitle = String(initial.sourceProof[1] || '');
           const mergedTitle = String(mergedTarget.noteTitle || '');
@@ -560,24 +598,35 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           }
           added = withNew.rows[index];
           if (!template.moveCommentsArrToField(movedTarget,[index],'摘录',false)) fail('RESULT_UNVERIFIED');
-          afterWrite(snapshot(placement),added);
+          stage = 'after_move';
+          afterWrite(snapshot(placement,duringWrite),added);
         } catch (error) { failure = error; }
-        finally { inCallback = false; }
+        finally {
+          inCallback = false;
+          if (!failure) stage = 'undo_group_close';
+        }
       });
       accepts = false;
       if (failure) throw failure;
+      stage = 'undo_group_close';
       if (calls !== 1 || !attempted || added === undefined) fail('UNDO_NOT_ENTERED');
-      if (!groupClosed()) fail('RESULT_UNVERIFIED');
+      verify({undo_group_closed:groupClosed()});
+      stage = 'save_database';
       if (deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
-      const persisted = snapshot(placement);
-      afterWrite(persisted,added);
-      if (!groupClosed()) fail('RESULT_UNVERIFIED');
+      stage = 'after_save';
+      afterWrite(snapshot(placement,duringWrite),added);
+      verify({undo_group_closed:groupClosed()});
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
+      stage = 'after_refresh';
+      const persisted = snapshot(placement,{expected:expectedRoots});
+      afterWrite(persisted,added);
       return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
         mergeEvidence:[persisted.targetDigest,persisted.sourceDigest],afterJournal:() => journal('closed')};
     } catch (error) {
       accepts = false;
+      error = failure || error;
+      const diagnostic = mergeDiagnostic(error);
       let restored;
       try {
         let current;
@@ -599,11 +648,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { restored = false; }
       if (!restored) {
         const unknown = new Error('BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
-        unknown.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:null,requiresUndo:true};
+        unknown.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:null,requiresUndo:true,
+          mergeDiagnostic:diagnostic};
         throw unknown;
       }
       error.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:false,requiresUndo:false,
-        mergeEvidence:[initial.targetDigest,initial.sourceDigest]};
+        mergeEvidence:[initial.targetDigest,initial.sourceDigest],mergeDiagnostic:diagnostic};
       error.afterJournal = () => journal('closed');
       throw error;
     } finally {
