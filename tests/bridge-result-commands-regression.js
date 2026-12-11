@@ -197,6 +197,10 @@ for (const [action,suffix,expected,kind] of [
   const target = '&targetNoteId=parent';
   assert.equal(parse(mark+target+'&pending=false&reason=checked&resultMode=terminal').pending,false);
   assert.equal(parse(mark+target+'&pending=1&note=%E5%BE%85%E8%A1%A5').note,'待补');
+  assert.equal(parse(mark+target+'&pending=true').initializeRegistry,false);
+  for (const value of ['1','true','0','false']) {
+    assert.equal(parse(mark+target+'&pending=true&initializeRegistry='+value).initializeRegistry,['1','true'].includes(value));
+  }
   assert.equal(parse(refresh+target).noteId,'parent');
   const longTarget = 'a'.repeat(128);
   const longestMarkPrefix = 'marginnote4app://addon/'+mark+'&targetNoteId='+longTarget+
@@ -206,10 +210,10 @@ for (const [action,suffix,expected,kind] of [
   assert.equal(parse(longestMarkPrefix+encodeURIComponent('摘'.repeat(safeHan))).reason.length,safeHan);
   assert.equal(parse(longestMarkPrefix+encodeURIComponent('摘'.repeat(safeHan+1))),null);
   for (const malformed of [
-    mark+target, mark+target+'&pending=yes', mark+target+'&pending=true&note=a&reason=b',
+    mark+target, mark+target+'&pending=yes', mark+target+'&pending=true&initializeRegistry=yes', mark+target+'&pending=true&note=a&reason=b',
     mark+'&noteId=parent&pending=true', mark+target+'&pending=true&allowSummary=true',
     refresh+target+'&action=makeCard', refresh+target+'&focus=true',
-    refresh+target+'&resultMode=legacy', refresh+'&id=parent',
+    refresh+target+'&resultMode=legacy', refresh+'&id=parent', refresh+target+'&initializeRegistry=true',
   ]) {
     assert.equal(parse(malformed),null);
     const f=fixture();

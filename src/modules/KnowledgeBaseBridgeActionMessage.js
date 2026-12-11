@@ -4,6 +4,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const BOOLEAN_PARAMS = new Set([
     'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
     'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly', 'pending',
+    'initializeRegistry',
   ]);
   const excerptActions = new Set(['markExcerptPending', 'refreshSearchCardIndex', 'handoffExcerptRegistry']);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
@@ -14,7 +15,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
     mergeSingleExcerpt: new Set(['action', 'noteId', 'sourceNoteId', 'mode', 'previewRpcId',
       'expectedTargetRevision', 'expectedTargetCommentCount', 'expectedChildIdsHash', 'expectedTargetSubtreeHash']),
-    markExcerptPending: new Set(['action', 'targetNoteId', 'pending', 'note', 'reason', 'resultMode']),
+    markExcerptPending: new Set(['action', 'targetNoteId', 'pending', 'note', 'reason', 'resultMode', 'initializeRegistry']),
     refreshSearchCardIndex: new Set(['action', 'targetNoteId', 'resultMode']),
     handoffExcerptRegistry: new Set(['action', 'targetNoteId', 'mode', 'targetReplicaId', 'transferId', 'resultMode']),
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
@@ -139,6 +140,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     if (action === 'markExcerptPending') {
       if (typeof params.pending !== 'boolean' || (params.note !== undefined && params.reason !== undefined) ||
           (params.note || params.reason || '').length > 512) return null;
+      params.initializeRegistry = params.initializeRegistry === true;
       return params;
     }
     if (action === 'handoffExcerptRegistry') {
