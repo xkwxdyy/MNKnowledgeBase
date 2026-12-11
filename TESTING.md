@@ -55,7 +55,7 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 | `deferred` | 待识别，未排队。识别结束后另用编号提交。 |
 | `error` 或无可验终态 | 核对错误、源卡与可能的结果卡。若只是结果发布中断，独占原控制卡，以原编号及逐字相同的消息重新暂存，重播磁盘终态。业务状态未知时先对账。 |
 
-`mergeSingleExcerpt` 只接受显式卡片命令，默认把唯一指定的物理摘录放在原生评论首槽。使用真正的物理 ID，在独立普通控制卡上先提交 `mnknowledgebase?action=mergeSingleExcerpt&mode=preview&noteId=<HOST>&sourceNoteId=<PHYSICAL_ID>`。预检只写回执元数据。提交时同一控制卡另用编号，将 `mode` 改为 `merge`，加入 `previewRpcId`，并将预检中的 `targetRevision`、`targetCommentCount`、`targetChildIdsHash` 和 `targetSubtreeHash` 分别原样编码为 `expectedTargetRevision`、`expectedTargetCommentCount`、`expectedChildIdsHash` 和 `expectedTargetSubtreeHash`。外部评论列表的修订号不用于该命令。核对实际物理归属、首槽及原证明子树。遇到 `requiresUndo:true` 时保留现场及未决记录，先在隔离环境对账或执行获准的原生撤销，再读取原对象并核验恢复。
+`mergeSingleExcerpt` 只接受显式卡片命令，默认把唯一指定的物理摘录放在原生评论首槽。使用真正的物理 ID，在独立普通控制卡上先提交 `mnknowledgebase?action=mergeSingleExcerpt&mode=preview&noteId=<HOST>&sourceNoteId=<PHYSICAL_ID>`。文档摘录与学习集脑图卡分属两个原生身份时，插件核对当前学习集映射及引用卡反向指向的物理 ID。预检只写回执元数据。提交时同一控制卡另用编号，将 `mode` 改为 `merge`，加入 `previewRpcId`，并将预检中的 `targetRevision`、`targetCommentCount`、`targetChildIdsHash` 和 `targetSubtreeHash` 分别原样编码为 `expectedTargetRevision`、`expectedTargetCommentCount`、`expectedChildIdsHash` 和 `expectedTargetSubtreeHash`。成功和错误终态均回显可唯一解析的顶层 `mode`。外部评论列表的修订号不用于该命令。核对实际物理归属、首槽及原证明子树。遇到 `requiresUndo:true` 时保留现场及未决记录，先在隔离环境对账或执行获准的原生撤销，再读取原对象并核验恢复。
 
 **主库启用前必先在隔离学习集完成一次真机合并与撤销首验。** 写入许可位于当前数据库的 `data/mnkb-organization/bridge-rpc/merge-single-excerpt-allow.json`，格式为含 `entries` 数组的对象。由本机维护者在许可中登记学习集、`scope`、宿主 `appVersion`、`appBuild`、`platform` 和验包报告中的 `candidateFingerprint`。首验仅登记 `scope=isolated`，实机确认相同构建和包后才可登记 `verified`。公开包、未授权构建、换包以及缺少验真字段均保持禁止写入。候选构建和离线回归与实机验收分别记录。
 

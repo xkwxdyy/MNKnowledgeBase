@@ -3,16 +3,23 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   'use strict';
   const candidateStamp = null;
   const activeDatabases = new Set();
-  const id = note => String(note?.noteId || '');
+  const present = value => value != null && value !== false && !['', '[object NSNull]', '<null>'].includes(String(value));
+  const text = value => present(value) ? String(value) : '';
+  const id = note => text(note?.noteId);
   const key = value => String(value || '').toUpperCase();
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-  const member = row => String(row.noteid || row.noteId || '');
-  const ungrouped = note => !note.groupNoteId || key(note.groupNoteId) === key(id(note));
+  const member = row => text(row.noteid) || text(row.noteId);
+  const ungrouped = note => !text(note.groupNoteId) || key(note.groupNoteId) === key(id(note));
+  const hasSubmap = note => present(note.childMindMap);
   const fail = code => { throw new Error('BRIDGE_MERGE_' + code); };
   const unavailable = () => fail('NATIVE_STATE_UNAVAILABLE');
   function list(value) {
-    if (!value || !Number.isSafeInteger(value.length) || value.length < 0) unavailable();
-    return Array.from(value);
+    if (typeof value !== 'string' && Number.isSafeInteger(value?.length) && value.length >= 0) return Array.from(value);
+    if (typeof value?.objectAtIndex === 'function') {
+      const count = typeof value.count === 'function' ? value.count() : value.count;
+      if (Number.isSafeInteger(count) && count >= 0) return Array.from({length:count}, (_, index) => value.objectAtIndex(index));
+    }
+    unavailable();
   }
   const children = note => list(note.childNotes);
   const names = items => items.map(item => {
@@ -23,6 +30,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   const hash = (deps, value) => deps.digest(JSON.stringify(value));
 
   function lookup(deps, requested) {
+    if (!requested) return null;
     const alternate = key(requested);
     const exact = deps.getNote(requested);
     const canonical = alternate !== requested && deps.getNote(alternate);
@@ -32,23 +40,30 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   }
   function ownerFields(note, studySet) {
     if (typeof note.realGroupNoteIdForTopicId !== 'function') unavailable();
-    return [String(note.groupNoteId || ''),String(note.realGroupNoteIdForTopicId(studySet) || '')];
+    return [text(note.groupNoteId),text(note.realGroupNoteIdForTopicId(studySet))];
   }
   function ownership(note, studySet) {
     return [...new Set(ownerFields(note,studySet).map(key)
       .filter(value => value && value !== key(id(note))))];
   }
   function physical(note, deps) {
-    const snapshot = KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(note);
     const picture = note.excerptPic;
-    if (picture && String(picture) !== '[object NSNull]') {
-      const selections = list(picture.selLst);
-      const media = picture.paint && deps.getMedia(picture.paint);
-      if (!selections.length || selections.some(selection => !selection.rect || !selection.imgRect) ||
-          !media || Number(media.length) < 1 || !Number.isFinite(Number(media.length))) fail('SOURCE_NOT_PHYSICAL');
-      snapshot.push(String(picture.paint));
+    if (!picture || !present(picture)) return KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(note);
+    const hash = text(picture.paint).trim();
+    const validRect = KnowledgeBaseMergeTransaction.bridgeImageRectIsValid;
+    try {
+      const selections = KnowledgeBaseMergeTransaction.bridgeImageSelections(picture);
+      if (!hash || !selections.length || selections.some(selection =>
+        !validRect(selection?.rect) || (present(selection.imgRect) && !validRect(selection.imgRect)) ||
+        (present(selection.pageNo) && (!Number.isSafeInteger(Number(selection.pageNo)) ||
+          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('SOURCE_NOT_PHYSICAL');
+      const media = deps.getMedia(hash);
+      const length = typeof media?.length === 'function' ? media.length() : media?.length;
+      if (!Number.isSafeInteger(length) || length < 1) fail('SOURCE_NOT_PHYSICAL');
+      return [...KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(note),hash];
+    } catch (_) {
+      fail('SOURCE_NOT_PHYSICAL');
     }
-    return snapshot;
   }
 
   function run(params, env) {
@@ -71,12 +86,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const topic = deps.getTopic();
       if (!topic || String(topic.topicId) !== studySet) unavailable();
       const roots = names(list(topic.notes).filter(note => String(note.notebookId) === studySet &&
-        !note.parentNote && !note.hidden && ungrouped(note) && !note.flashcard));
+        !present(note.parentNote) && !note.hidden && ungrouped(note) && !note.flashcard));
       if (new Set(roots.map(key)).size !== roots.length) unavailable();
       return roots;
     }
     function rootOrder(roots = modelRoots()) {
-      const nodes = list(deps.getMindMapNodes()).filter(node => !node.parentNode);
+      const nodes = list(deps.getMindMapNodes()).filter(node => !present(node.parentNode));
       const projected = names(nodes.map(node => node.note?.note || node.note));
       if (!same(roots.map(key).sort(), projected.map(key).sort())) unavailable();
       return projected;
@@ -101,26 +116,53 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     function host() {
       const note = read(params.noteId);
       if (!note || note.summary === true || !getTarget(id(note), studySet, deps) ||
-          note.childMindMap || ownership(note, studySet).length) fail('TARGET_UNAVAILABLE');
+          hasSubmap(note) || ownership(note, studySet).length) fail('TARGET_UNAVAILABLE');
       ancestry(note, modelRoots());
       return note;
     }
-    function source(target) {
-      const note = read(params.sourceNoteId);
-      if (!note || note.summary || note.flashcard || note.childMindMap ||
-          (note.originNoteId && key(note.originNoteId) !== key(id(note)))) fail('SOURCE_UNAVAILABLE');
-      if (children(note).length) fail('SOURCE_HAS_CHILDREN');
-      const content = physical(note, deps);
-      if (content[0] === null || !String(note.docMd5 || '').trim() ||
-          note.startPage == null || !Number.isSafeInteger(Number(note.startPage)) || Number(note.startPage) < 0 ||
-          (!note.excerptPic && (!note.startPos || !note.endPos))) fail('SOURCE_NOT_PHYSICAL');
+    function source(target, priorPlacement) {
+      const origin = read(params.sourceNoteId);
+      if (!origin || origin.summary || origin.flashcard || hasSubmap(origin) ||
+          (text(origin.originNoteId) && key(origin.originNoteId) !== key(id(origin)))) fail('SOURCE_UNAVAILABLE');
+      if (children(origin).length) fail('SOURCE_HAS_CHILDREN');
+      const content = physical(origin, deps);
+      if (content[0] === null || !text(origin.docMd5).trim() ||
+          !present(origin.startPage) || !Number.isSafeInteger(Number(origin.startPage)) || Number(origin.startPage) < 0 ||
+          (!present(origin.excerptPic) && (!text(origin.startPos) || !text(origin.endPos)))) fail('SOURCE_NOT_PHYSICAL');
+      let note = origin, originProof = null, originOwners = [];
+      if (String(origin.notebookId) !== studySet) {
+        // A document excerpt is stored outside the study set. Its native
+        // scoped mapping and the outline card's reverse origin must agree.
+        originOwners = ownerFields(origin, studySet);
+        const scoped = originOwners[1];
+        const isReference = item => item && key(item.originNoteId) === key(id(origin)) &&
+          String(item.notebookId) === studySet;
+        if (key(scoped) === key(id(target))) {
+          const backings = list(target.comments).filter(row => row.type === 'LinkNote')
+            .map(row => read(member(row))).filter(item => item && (id(item) === id(origin) || isReference(item)));
+          if (backings.length !== 1) fail('SOURCE_UNAVAILABLE');
+          note = backings[0];
+        } else {
+          note = read(scoped);
+        }
+        if (!note || (id(note) !== id(origin) && !isReference(note)) || note.summary || note.flashcard || hasSubmap(note) ||
+            present(origin.parentNote) || (priorPlacement?.referenceId && priorPlacement.referenceId !== id(note)))
+          fail('SOURCE_UNAVAILABLE');
+        if (children(note).length) fail('SOURCE_HAS_CHILDREN');
+        if (list(origin.comments).length) fail('SOURCE_UNAVAILABLE');
+        const referenceContent = physical(note, deps);
+        if (referenceContent[0] !== null && referenceContent[0] !== content[0]) fail('SOURCE_NOT_PHYSICAL');
+        originProof = [id(origin),text(origin.notebookId),content,origin.noteTitle,referenceContent];
+      }
       const owners = ownership(note, studySet);
       if (owners.some(owner => owner !== key(id(target))) ||
           (!owners.length && (note.hidden || !ungrouped(note) || String(note.notebookId) !== studySet))) fail('SOURCE_UNAVAILABLE');
-      return {note,content,merged:owners.length > 0};
+      const validOriginOwners = [key(id(origin)), key(id(note)), ...(owners.length ? [key(id(target))] : [])];
+      if (originOwners.some(owner => owner && !validOriginOwners.includes(key(owner)))) fail('SOURCE_UNAVAILABLE');
+      return {note,origin,originProof,originOwners,content,merged:owners.length > 0};
     }
     function commentState(note) {
-      const state = note.commentState?.();
+      const state = typeof note.commentState === 'function' ? note.commentState() : null;
       const comments = list(note.comments);
       const revision = state?.revision;
       if (typeof revision !== 'string' || !revision || state.ok !== true || String(state.noteid) !== id(note) ||
@@ -134,9 +176,10 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     function snapshot(priorPlacement) {
       assertControl();
       const target = host();
-      const from = source(target);
+      const from = source(target, priorPlacement);
       const sourceId = id(from.note);
-      if ([key(sourceId),key(id(target))].includes(key(anchorId))) throw new Error('BRIDGE_ANCHOR_MISMATCH');
+      const physicalId = id(from.origin);
+      if ([key(sourceId),key(physicalId),key(id(target))].includes(key(anchorId))) throw new Error('BRIDGE_ANCHOR_MISMATCH');
       const roots = modelRoots();
       const tree = KnowledgeBaseOrganizationRuntime.bridgeSubtree(target, read, children);
       if (tree.some(([nodeId]) => nodeId === key(sourceId))) fail('SOURCE_PROTECTED');
@@ -154,6 +197,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const placement = {kind:placementKind,parentId:id(oldParent),
         parentPosition:oldParent ? ancestry(oldParent,projectedRoots) : null,
         siblings:oldParent ? names(children(oldParent)) : placementKind === 'root' ? projectedRoots : []};
+      if (sourceId !== physicalId) placement.referenceId = sourceId;
       const targetState = commentState(target);
       const matches = targetState.comments.flatMap((row,index) =>
         row.type === 'LinkNote' && key(member(row)) === key(sourceId) ? [index] : []);
@@ -167,19 +211,22 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       });
       const targetParent = target.parentNote && read(id(target.parentNote));
       const targetSiblings = targetParent ? names(children(targetParent)) : roots;
-      const targetMeta = [target.noteTitle,target.colorIndex,target.fillIndex,list(target.tags || []),
+      // MbBookNote exposes hashtags; MNNote.tags is a wrapper getter with a UI fallback.
+      const targetMeta = [target.noteTitle,target.colorIndex,target.fillIndex,
+        present(target.hashtags) ? list(target.hashtags).map(text) : [],
         id(target.parentNote),physical(target,deps),targetSiblings];
       const targetProof = [targetMeta,tree,targetState.rows,originalExcerpts];
       const sourceProof = [from.content,from.note.noteTitle,from.merged,parentId,projectedRoots.includes(sourceId),placement,
         protectedRead.readRows(from.note)];
+      if (from.originProof) sourceProof.push(from.originProof,from.originOwners);
       const protectedStateValid = tree.every(([, , node]) => node.studySetId === studySet) &&
         originalExcerpts.every(([, , owners]) => !owners || (
           owners.map(key).includes(key(id(target))) && owners.every(owner => !owner || key(owner) === key(id(target)))));
-      return {target,from,sourceId,parent,placement,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
+      return {target,from,sourceId,physicalId,parent,placement,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
         targetDigest:hash(deps,targetProof),sourceDigest:hash(deps,sourceProof)};
     }
     const details = snap => ({
-      targetNoteId:id(snap.target),resultNoteId:id(snap.target),sourceNoteId:snap.sourceId,
+      targetNoteId:id(snap.target),resultNoteId:id(snap.target),sourceNoteId:snap.physicalId,
       sourceParentNoteId:id(snap.parent) || null,
       sourceOwnerNoteId:snap.from.merged ? id(snap.target) : null,
       excerptIndex:snap.matches.length === 1 ? snap.matches[0] + 1 : null,
@@ -207,10 +254,10 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const pending = deps.readReceipt(intentFile);
     if (pending && pending.phase !== 'closed') {
       const previous = deps.readReceipt(deps.receiptPath(context,pending.rpcId));
-      const samePair = pending.targetNoteId === id(initial.target) && pending.sourceNoteId === initial.sourceId;
+      const samePair = pending.targetNoteId === id(initial.target) && pending.sourceNoteId === initial.physicalId;
       const observed = samePair && snapshot(pending.placement);
       if (!previous || previous.studySetId !== studySet || previous.targetNoteId !== id(initial.target) ||
-          previous.sourceNoteId !== initial.sourceId || !previous.mergeEvidence ||
+          previous.sourceNoteId !== initial.physicalId || !previous.mergeEvidence ||
           !['completed','error'].includes(previous.state) || previous.requiresUndo ||
           !observed || !same(previous.mergeEvidence,[observed.targetDigest,observed.sourceDigest])) {
         const error = new Error('BRIDGE_MERGE_RECONCILIATION_REQUIRED');
@@ -228,7 +275,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       error.receipt = {changed:null,excerptIndex:details(initial).excerptIndex};
       throw error;
     }
-    if (initial.from.note.comments?.length !== 0) fail('SOURCE_UNAVAILABLE');
+    if (list(initial.from.note.comments).length !== 0) fail('SOURCE_UNAVAILABLE');
     const ready = allowed();
     const manager = deps.undoManager();
     const alreadyGrouped = () => deps.undoDepth() > 0;
@@ -250,7 +297,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     if (!preview || preview.rpcId !== params.previewRpcId || preview.anchorNoteId !== anchorId ||
         preview.state !== 'completed' || preview.action !== params.action || preview.mode !== 'preview' ||
         preview.mergeStatus !== 'previewed' || preview.studySetId !== studySet || preview.targetNoteId !== id(initial.target) ||
-        preview.sourceNoteId !== initial.sourceId || !same(signature(preview),proposed) ||
+        preview.sourceNoteId !== initial.physicalId || !same(signature(preview),proposed) ||
         !Array.isArray(preview.previewEvidence)) fail('PREVIEW_MISMATCH');
     if (!ready) fail('WRITE_DISABLED');
     function recheck(snap) {
@@ -273,12 +320,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       if (!snap.from.merged || snap.parent || snap.sourceProof[4] || !same(snap.matches,[0]) ||
           !snap.protectedStateValid || !same(snap.placement.parentPosition,placement.parentPosition) ||
           !same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)) ||
-          !same(snap.sourceProof[6],initial.sourceProof[6]) ||
+          !same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8)) ||
           !same(snap.placement.siblings,expectedSiblings) || !same(snap.targetProof,expectedProof)) {
         fail('RESULT_UNVERIFIED');
       }
     }
-    journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.sourceId,placement,previewEvidence:preview.previewEvidence});
+    journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,placement,previewEvidence:preview.previewEvidence});
     let accepts = true, calls = 0, attempted = false, failure, added;
     try {
       manager.undoGrouping('MNKB mergeSingleExcerpt ' + rpcId, studySet, () => {
@@ -293,7 +340,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           attempted = true;
           target.merge(oldSource);
           const mergedTarget = host();
-          const mergedSource = source(mergedTarget);
+          const mergedSource = source(mergedTarget, placement);
           const withNew = commentState(mergedTarget);
           const index = initial.targetState.rows.length;
           const row = withNew.comments[index];
@@ -355,10 +402,10 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { restored = false; }
       if (!restored) {
         const unknown = new Error('BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
-        unknown.receipt = {targetNoteId:id(initial.target),sourceNoteId:initial.sourceId,changed:null,requiresUndo:true};
+        unknown.receipt = {targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:null,requiresUndo:true};
         throw unknown;
       }
-      error.receipt = {targetNoteId:id(initial.target),sourceNoteId:initial.sourceId,changed:false,requiresUndo:false,
+      error.receipt = {targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:false,requiresUndo:false,
         mergeEvidence:[initial.targetDigest,initial.sourceDigest]};
       error.afterJournal = () => journal('closed');
       throw error;

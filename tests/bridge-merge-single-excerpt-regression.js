@@ -67,7 +67,7 @@ function fixture() {
     writeReceipt:(path,value)=>files.set(path,structuredClone(value)),
     getApplication:()=>app,undoDepth:()=>f.nested ? 1 : 0,getMedia:id=>id==='image-id' ? {length:8} : null,
     getTopic:()=>({topicId:'BOOK',notes:[...objects.values()]}),
-    getMindMapNodes:()=>[...objects.values()].filter(n=>!n.parentNote&&!n.groupNoteId)
+    getMindMapNodes:()=>[...objects.values()].filter(n=>n.notebookId==='BOOK'&&!n.hidden&&!n.parentNote&&!n.groupNoteId)
       .sort((left,right)=>(left.rootOrder || 0) - (right.rootOrder || 0)).map(note=>({note})),
     getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
       assert.equal(note,host); assert.equal(field,'摘录'); assert.equal(bottom,false);
@@ -127,7 +127,7 @@ function fixture() {
   });
 }
 if (require.main !== module) {
-  module.exports = {fixture};
+  module.exports = {fixture,documentImage};
   return;
 }
 const zeroBusinessWrites = f => assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0});
@@ -200,6 +200,110 @@ test('a true top-level image can merge into an empty host and preserves root ord
   f.source.excerptPic={paint:'image-id',selLst:[{rect:{x:1,y:2,width:3,height:4},imgRect:{x:2,y:3,width:4,height:5}}]};
   f.host.comments=[];
   assert(f.execute(f.preview()).ok); assert.equal(f.host.comments[0].noteid,'EXCERPT');
+});
+
+function documentImage(f) {
+  const rect = '{{-4.5, 2.25}, {30.5, 40}}';
+  f.source.excerptPic = {paint:'image-id',selLst:[{rect, pageNo:7, rotation:270}]};
+  f.source.excerptText = '';
+  const origin = f.note('DOCUMENT-EXCERPT');
+  Object.assign(origin, {notebookId:'DOCUMENT-BOOK', hidden:true, docMd5:f.source.docMd5,
+    startPage:7, endPage:7, excerptPic:f.source.excerptPic,
+    realGroupNoteIdForTopicId(topic) {
+      assert.equal(topic,'BOOK');
+      return f.source.groupNoteId || f.source.noteId;
+    }});
+  f.source.originNoteId = origin.noteId;
+  f.deps.getMedia = hash => hash === 'image-id' ? {
+    size:8,
+    length() { return this.size; },
+  } : null;
+  return origin;
+}
+
+test('JSB document image with NSData.length() and NSValue rect merges its verified study-set reference',t=>{
+  const f = fixture(), origin = documentImage(f);
+  const rect = origin.excerptPic.selLst[0].rect;
+  const nativeRect = new (class NSValue {})();
+  origin.excerptPic.selLst[0].rect = nativeRect;
+  const [selection] = origin.excerptPic.selLst;
+  origin.excerptPic.selLst = new (class NSArray {
+    count() { return 1; }
+    objectAtIndex(index) { assert.equal(index, 0); return selection; }
+  })();
+  global.Database = {transArrayToJSCompatible([value]) {
+    assert.equal(value,nativeRect);
+    return [rect];
+  }};
+  t.after(() => delete global.Database);
+  f.host.hashtags = {count:()=>1, objectAtIndex:()=> 'definition'};
+  Object.defineProperty(f.host, 'tags', {enumerable:false, get() { assert.fail('tags is an MNNote wrapper getter'); }});
+  const evidence = JSON.parse(KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(origin)[0]);
+  assert.deepEqual(evidence[0].selLst, [{imgRect:'',pageNo:'7',rect:['-4.5','2.25','30.5','40'],rotation:'270'}]);
+  assert.equal(f.preview('HOST', f.source.noteId).receipt.errorCode, 'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+  const preview = f.preview('HOST', origin.noteId);
+  assert(preview.ok, JSON.stringify(preview.receipt));
+  assert.equal(preview.receipt.sourceNoteId, origin.noteId);
+  zeroBusinessWrites(f);
+  const merged = f.execute(preview);
+  assert(merged.ok, JSON.stringify(merged.receipt));
+  assert.equal(merged.receipt.sourceNoteId, origin.noteId);
+  assert.equal(merged.receipt.sourceOwnerNoteId, f.host.noteId);
+  assert.equal(f.host.comments[0].noteid, f.source.noteId);
+  assert.deepEqual(f.host.childNotes.map(note=>note.noteId), ['PROOF-A','PROOF-B']);
+  assert.equal(f.execute(preview).receipt.mergeStatus, 'alreadyMerged');
+  assert.equal(f.stats.merges, 1);
+});
+
+test('document-image preview fails closed for broken geometry, unreadable NSData or an unsafe mapped card',()=>{
+  for (const [mutate,code] of [
+    [(f,origin)=>origin.excerptPic.selLst[0].rect='{{0, 0}, {0, 4}}','SOURCE_NOT_PHYSICAL'],
+    [(f,origin)=>origin.excerptPic.selLst[0].imgRect='invalid','SOURCE_NOT_PHYSICAL'],
+    [(f,origin)=>origin.excerptPic.selLst[0].pageNo=10001,'SOURCE_NOT_PHYSICAL'],
+    [f=>f.deps.getMedia=()=>null,'SOURCE_NOT_PHYSICAL'],
+    [f=>f.deps.getMedia=()=>({length:()=>0}),'SOURCE_NOT_PHYSICAL'],
+    [f=>f.deps.getMedia=()=>({length() { throw new Error('unreadable'); }}),'SOURCE_NOT_PHYSICAL'],
+    [f=>delete f.source.originNoteId,'SOURCE_UNAVAILABLE'],
+    [f=>f.source.groupNoteId='OTHER-HOST','SOURCE_UNAVAILABLE'],
+    [f=>f.source.childNotes.push(f.proof),'SOURCE_HAS_CHILDREN'],
+    [f=>f.source.comments.push({type:'TextNote',text:'keep'}),'SOURCE_UNAVAILABLE'],
+    [(f,origin)=>origin.comments.push({type:'TextNote',text:'keep'}),'SOURCE_UNAVAILABLE'],
+  ]) {
+    const f = fixture(), origin = documentImage(f);
+    mutate(f,origin);
+    const {receipt} = f.preview('HOST',origin.noteId);
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_'+code);
+    assert.equal(receipt.mode,'preview');
+    zeroBusinessWrites(f);
+  }
+});
+
+test('merge modes are correlated in source, preclaim validation and commit error receipts',()=>{
+  const f = fixture();
+  const missing = f.preview('HOST', 'MISSING');
+  assert.equal(missing.receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+  assert.equal(missing.receipt.mode,'preview');
+  const old = {...missing.receipt};
+  delete old.mode;
+  f.files.set(missing.requested, old);
+  assert.deepEqual(f.run(missing.message,missing.requested).receipt,missing.receipt);
+  assert.equal(f.files.get(missing.requested).mode,undefined);
+
+  const invalid = f.run('mnknowledgebase?action=mergeSingleExcerpt&noteId=HOST&sourceNoteId=HOST&mode=preview').receipt;
+  assert.equal(invalid.errorCode,'BRIDGE_INVALID_PARAMS');
+  assert.equal(invalid.mode,'preview');
+  assert.equal(invalid.targetNoteId,'HOST');
+  assert.equal(invalid.sourceNoteId,'HOST');
+  const duplicate = f.run('mnknowledgebase?action=mergeSingleExcerpt&noteId=HOST&mode=merge&mode=preview').receipt;
+  assert.equal(duplicate.errorCode,'BRIDGE_INVALID_PARAMS');
+  assert.equal(duplicate.mode,undefined);
+
+  const preview = f.preview();
+  f.oldUndo = true;
+  const commit = f.execute(preview).receipt;
+  assert.equal(commit.errorCode,'BRIDGE_MERGE_UNDO_UNAVAILABLE');
+  assert.equal(commit.mode,'merge');
+  zeroBusinessWrites(f);
 });
 for (const field of ['badChild','badPosition','badEmptyPrimary','failMove','failSaveOnce','twice'])
   test(field+' restores native objects and leaves no success receipt',()=>{

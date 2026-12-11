@@ -357,7 +357,9 @@
       const control = getWritableTarget(id, context.studySetId, deps);
       if (!control || ((terminal || action === 'ensureProofApplicationLinks') && control.summary) ||
           (actionMessage().isExcerptAction(action) && excerptWorkflow().excludes(control))) return null;
-      return {context,params:params || {action,noteId:terminal ? null : id,invalid:true},message,rpcId,
+      const invalid = {action,noteId:terminal ? null : id,invalid:true};
+      if (!params && action === 'mergeSingleExcerpt') Object.assign(invalid, actionMessage().mergeReceiptIdentity(message));
+      return {context,params:params || invalid,message,rpcId,
         terminal: Boolean(terminal), controlKey: JSON.stringify([context.database,id]), file:deps.receiptPath(context,rpcId)};
     }
     const target = params && getWritableTarget(params.noteId, context.studySetId, deps);

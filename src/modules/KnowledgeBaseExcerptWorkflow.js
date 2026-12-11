@@ -235,12 +235,27 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         if (expectedPhysical) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
         continue;
       }
-      const evidence = io.physical(raw);
-      if (evidence[0] == null || !String(raw.docMd5 || '').trim()) {
+      // A study-set LinkNote can name the outline reference while the PDF
+      // coordinates and image live on its original document note.
+      const originId = String(raw.originNoteId || '');
+      let backing = raw;
+      if (validId(originId) && originId.toUpperCase() !== id.toUpperCase()) {
+        backing = deps.getNote(originId) || deps.getNote(originId.toUpperCase());
+        if (!backing) {
+          if (expectedPhysical || io.physical(raw)[0] != null) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+          continue;
+        }
+      }
+      const evidence = io.physical(backing);
+      if (evidence[0] == null || !String(backing.docMd5 || '').trim()) {
         if (expectedPhysical) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
         continue;
       }
       if (noteId(raw).toUpperCase() !== id.toUpperCase() || typeof raw.realGroupNoteIdForTopicId !== 'function')
+        fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      if (backing !== raw && (noteId(backing).toUpperCase() !== originId.toUpperCase() ||
+          typeof backing.realGroupNoteIdForTopicId !== 'function' ||
+          ![id.toUpperCase(), owner].includes(String(backing.realGroupNoteIdForTopicId(book) || '').toUpperCase())))
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
       const owners = [raw.groupNoteId, raw.realGroupNoteIdForTopicId(book)].filter(Boolean)
         .map(value => String(value).toUpperCase()).filter(value => value !== id.toUpperCase());
@@ -248,9 +263,9 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         if (expectedPhysical && owners.length) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
         continue;
       }
-      if (owners.some(value => value !== owner) || raw.parentNote || raw.startPage == null ||
-          !Number.isSafeInteger(Number(raw.startPage)) || Number(raw.startPage) < 0 ||
-          (!raw.excerptPic && (!raw.startPos || !raw.endPos)) || physical.some(item => item.id === id.toUpperCase()))
+      if (owners.some(value => value !== owner) || raw.parentNote || backing.startPage == null ||
+          !Number.isSafeInteger(Number(backing.startPage)) || Number(backing.startPage) < 0 ||
+          (!backing.excerptPic && (!backing.startPos || !backing.endPos)) || physical.some(item => item.id === id.toUpperCase()))
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
       physical.push({id: id.toUpperCase(), evidence});
     }

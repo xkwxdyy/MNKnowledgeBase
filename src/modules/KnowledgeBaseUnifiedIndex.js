@@ -67,9 +67,10 @@ var KnowledgeBaseUnifiedIndex = (function () {
     const rows = index.cards.filter(row => row.id === id)
     if (rows.length !== 1 || (expectedEntry && !KnowledgeBasePlanCore.same(rows[0], expectedEntry))) return null
     const {usageScore, indexSource, ...content} = rows[0]
+    const generation = base.manifest?.metadata?.generation
     return {
       mode: base.actualMode || null,
-      generation: base.manifest?.metadata?.generation || null,
+      generation: typeof generation === 'string' && generation ? generation : null,
       overlayGeneration: index.metadata?.baseGeneration || null,
       digest: KnowledgeBasePlanDigest.sha256(KnowledgeBasePlanCore.canonical(content)),
     }

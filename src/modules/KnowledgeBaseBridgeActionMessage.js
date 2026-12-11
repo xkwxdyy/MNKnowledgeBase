@@ -32,6 +32,32 @@ var KnowledgeBaseBridgeActionMessage = (() => {
 
   const withoutFragment = message => message.split('#', 1)[0];
 
+  // Invalid requests can still carry unambiguous receipt correlation fields.
+  function mergeReceiptIdentity(raw) {
+    if (typeof raw !== 'string' || raw.length > 8192) return {};
+    const message = withoutFragment(raw);
+    const values = new Map(), duplicates = new Set();
+    for (const pair of message.slice(message.indexOf('?') + 1).split('&')) {
+      const separator = pair.indexOf('=');
+      try {
+        const name = decodeURIComponent(separator < 0 ? pair : pair.slice(0, separator));
+        if (!['mode', 'noteId', 'sourceNoteId'].includes(name)) continue;
+        if (values.has(name)) duplicates.add(name);
+        values.set(name, '');
+        if (separator >= 0) values.set(name, decodeURIComponent(pair.slice(separator + 1)));
+      } catch (_) { /* A malformed field carries no usable identity. */ }
+    }
+    const read = name => !duplicates.has(name) && values.get(name) || '';
+    const identity = {};
+    for (const name of ['noteId', 'sourceNoteId']) {
+      const value = read(name);
+      if (/^[A-Za-z0-9_-]{1,128}$/.test(value)) identity[name] = value;
+    }
+    const mode = read('mode');
+    if (['preview', 'merge'].includes(mode)) identity.mode = mode;
+    return identity;
+  }
+
   // Detect reserved actions before the old URL parser folds duplicate keys or values.
   function terminalAction(raw) {
     if (typeof raw !== 'string') return null;
@@ -253,6 +279,6 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     return params;
   }
 
-  return {parse:parseBridgeActionMessage, terminalAction, withoutFragment, isExcerptAction: action => excerptActions.has(action)};
+  return {parse:parseBridgeActionMessage, terminalAction, mergeReceiptIdentity, withoutFragment, isExcerptAction: action => excerptActions.has(action)};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseBridgeActionMessage;

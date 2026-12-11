@@ -85,6 +85,7 @@ var KnowledgeBaseBridgeResults = (() => {
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
     const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId,studySetId:context.studySetId};
+    if (params.action === 'mergeSingleExcerpt' && ['preview', 'merge'].includes(params.mode)) base.mode = params.mode;
     const assertContext = () => {
       const current = currentContext();
       if (current?.database !== context.database || current?.studySetId !== context.studySetId) throw new Error('BRIDGE_CONTEXT_CHANGED');
@@ -100,7 +101,7 @@ var KnowledgeBaseBridgeResults = (() => {
     const previous = deps.readReceipt(file);
     if (previous) {
       if (!canReplay(request,anchorId,previous)) return false;
-      publish(anchor,previous);
+      publish(anchor,base.mode && previous.mode === undefined ? {...previous,mode:base.mode} : previous);
       return previous.state === 'completed';
     }
     base.requestMessage = message;

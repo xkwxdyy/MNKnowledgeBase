@@ -23933,11 +23933,12 @@ class KnowledgeBaseIndexer {
     const usageScore = this.normalizeUsageScore(
       options && options.usageScore !== undefined ? options.usageScore : 0,
     );
+    const parentId = note.parentNoteId;
     let entry = {
-      id: note.noteId,
+      id: String(note.noteId),
       type: undefined,
       title: this.decodeHtmlEntities(this.cleanHighlightMarkers(note.title || "")),
-      parentId: note.parentNoteId || null,
+      parentId: KnowledgeBaseTemplate.isNSNullLike(parentId) ? null : String(parentId) || null,
       usageScore,
     };
 
@@ -24804,7 +24805,9 @@ class KnowledgeBaseIndexer {
 
   static readIncrementalFile(path) {
     if (!MNUtil.isfileExists(path)) return null;
-    return this.validateIncrementalData(MNUtil.readJSON(path));
+    // The persisted JSON is the index contract. NSJSONSerialization can
+    // surface native dictionaries and NSNull objects through JSB.
+    return this.validateIncrementalData(JSON.parse(MNUtil.readText(path)));
   }
 
   static validateIncrementalData(data) {

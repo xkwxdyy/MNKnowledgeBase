@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {test} = require('node:test');
 const {resolveRuntimePath} = require('./support/runtime-paths');
-const {fixture: mergeFixture} = require('./bridge-merge-single-excerpt-regression');
+const {fixture: mergeFixture, documentImage} = require('./bridge-merge-single-excerpt-regression');
 const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
 const workflow = require(resolveRuntimePath('KnowledgeBaseExcerptWorkflow.js'));
 const actionMessage = require(resolveRuntimePath('KnowledgeBaseBridgeActionMessage.js'));
@@ -472,10 +472,10 @@ test('refresh accepts once, replays the receipt, and missing target never calls 
   assert.equal(f.refreshCalls, 1);
 });
 
-function productionIndex(f) {
+function productionIndex(f, fixtureIO = {}) {
   const messages = [], reads = [];
   const native = {...f.storage.native, currentWindow:f.owner.window, currentNotebookId:'BOOK',
-    showHUD: message => messages.push(message), delay: async () => {}};
+    showHUD: message => messages.push(message), delay: async () => {}, ...fixtureIO};
   const noUI = () => assert.fail('Unexpected UI or card mutation');
   const scope = vm.createContext({
     MNKnowledgeBaseClass: class {},
@@ -495,7 +495,8 @@ function productionIndex(f) {
   scope.T.getNoteType = () => '命题';
   scope.T.isClassificationNote = () => false;
   scope.T.isKnowledgeNote = () => true;
-  scope.Main.buildIndexEntry = note => ({id:note.noteId, searchText:note.noteTitle, type:'命题'});
+  scope.Main.buildIndexEntry = note => ({id:note.noteId, parentId:null, searchText:note.noteTitle, type:'命题',
+    searchEvidence:[{field:'title',text:note.noteTitle}]});
   scope.Secondary.buildIndexEntry = scope.Main.buildIndexEntry;
   scope.Main.showProgressHUD = () => {};
   const main = script('main.js');
@@ -544,6 +545,58 @@ test('production Bridge merge of an absent_verified target publishes a silent lo
   assert.equal(JSON.parse(f.metadata.bridgeRpcResult).errorCode, 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
   assert.deepEqual(index.main.loadIncrementalIndex(), before);
   assert.deepEqual(index.messages, []);
+});
+
+test('Bridge refresh verifies persisted JSON when native JSON reads would return NSDictionary and NSNull', async () => {
+  const f = fixture();
+  class NSDictionary {
+    constructor(fields) { Object.assign(this, fields); }
+    objectForKey(key) { return this[key]; }
+  }
+  class NSNull {
+    toString() { return '[object NSNull]'; }
+  }
+  function nativeJSON(value) {
+    if (value === null) return new NSNull();
+    if (Array.isArray(value)) return value.map(nativeJSON);
+    if (typeof value !== 'object') return value;
+    return new NSDictionary(Object.fromEntries(Object.entries(value).map(([key, child]) => [key, nativeJSON(child)])));
+  }
+  let nativeReads = 0;
+  f.deps.readReceipt = f.storage.plan.readJSON;
+  f.deps.writeReceipt = f.storage.plan.writeJSON;
+  const {main, messages} = productionIndex(f, {
+    readJSON(path) {
+      nativeReads++;
+      return nativeJSON(f.storage.native.readJSON(path));
+    },
+  });
+  const seed = {id:'EXISTING',type:'命题',parentId:null,searchText:'retained'};
+  assert.throws(() => core.canonical(nativeJSON(seed)), /plain-json-object-required/);
+  assert(main.saveIncrementalIndex({metadata:{},cards:[seed]}));
+  assert(f.beginRefresh());
+  await f.flush();
+  const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+  assert.equal(receipt.state, 'completed');
+  assert.equal(receipt.resultNoteId, 'HOST');
+  assert.equal(f.storage.plan.readJSON('refresh').state,'completed');
+  assert.equal(main.loadIncrementalIndex().cards[1].parentId, null);
+  assert.equal(main.loadIncrementalIndex().cards[0].id, 'EXISTING');
+  assert.equal(nativeReads, 0);
+  assert.deepEqual(messages, []);
+});
+
+test('pending state completes after merging a reference whose PDF content is stored on its document origin', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const origin = documentImage(f);
+  delete f.source.excerptPic;
+  assert(f.initialize().ok);
+  const preview = f.preview('HOST', origin.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  assert(f.execute(preview).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState,'completed');
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
 });
 
 test('a second complete replica accepts a verified handoff, refreshes the real index, and can write', async () => {
