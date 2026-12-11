@@ -191,3 +191,59 @@ for (const invalidAfterDelay of [false,true]) test('deferred verification never 
   assert.equal(f.stats.saves,1);
   assert.equal(f.stats.refreshes,1);
 });
+
+for (const [label,mutate,restoreOnRetry,check] of [
+  ['temporary comment edit',f=>{f.host.comments[1].text='changed';},true,'original_comments'],
+  ['persistent comment edit',f=>{f.host.comments[1].text='changed';},false,'original_comments'],
+  ['temporary proof reorder',f=>{f.host.childNotes.reverse();},true,'host_subtree'],
+]) test('stale projection cannot hide a '+label,async ()=>{
+  const {f,originalView} = delayedDocumentView();
+  f.keepStaleView = true;
+  const preview = f.previewDocument();
+  const {text} = f.host.comments[0];
+  const children = f.host.childNotes.slice();
+  let waits = 0;
+  f.deps.waitForMergeView = async () => {
+    waits++;
+    if (waits === 1) mutate(f);
+    if (waits === 2 && restoreOnRetry) {
+      f.host.comments[1].text = text;
+      f.host.childNotes = children;
+      f.projected = originalView.filter(node=>node.note !== f.source);
+    }
+  };
+  f.waitForTerminal = () => new Promise(setImmediate);
+  const {receipt} = await f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(receipt.changed,null);
+  assert.equal(receipt.requiresUndo,true);
+  assert.equal(waits,1);
+  assert.equal(receipt.mergeDiagnostic.followupCauseError,'BRIDGE_MERGE_RESULT_UNVERIFIED');
+  assert.equal(receipt.mergeDiagnostic.followupFailedChecks,check);
+  assert.equal(f.stats.undo,0);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,1);
+  assert([...f.files.values()].some(value=>value.phase === 'running' && value.rpcId === receipt.rpcId));
+});
+
+test('the first post-refresh read rejects a stale view coupled with a changed comment',()=>{
+  const {f} = delayedDocumentView();
+  f.keepStaleView = true;
+  f.oldUndo = true;
+  const refresh = f.deps.refreshStudySet;
+  f.deps.refreshStudySet = study => {
+    refresh(study);
+    f.host.comments[1].text = 'changed during refresh';
+  };
+  let waits = 0;
+  f.deps.waitForMergeView = async () => { waits++; };
+  const {receipt} = f.execute(f.previewDocument());
+  assert.equal(waits,0);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(receipt.mergeDiagnostic.causeError,'BRIDGE_MERGE_RESULT_UNVERIFIED');
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'original_comments');
+  assert.equal(receipt.mergeDiagnostic.mindmapRootCount,null);
+  assert.equal(f.stats.undo,0);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,1);
+});

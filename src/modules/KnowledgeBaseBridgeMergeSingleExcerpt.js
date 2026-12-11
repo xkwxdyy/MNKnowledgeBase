@@ -253,24 +253,18 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       verify({model_root_identity:new Set(roots.map(key)).size === roots.length},'NATIVE_STATE_UNAVAILABLE');
       return roots;
     }
-    function rootOrder(roots, transition) {
+    const rootMembers = order => order.map(key).sort();
+    const sameRootMembers = (left,right) => same(rootMembers(left),rootMembers(right));
+    function mindmapRoots() {
       const nodes = list(deps.getMindMapNodes()).filter(node => !present(node.parentNode));
       const projected = names(nodes.map(node => node.note?.note || node.note));
       mindmapRootCount = projected.length;
-      const members = order => order.map(key).sort();
-      if (!transition) {
-        verify({model_view_root_membership:same(members(roots),members(projected))},'NATIVE_STATE_UNAVAILABLE');
-        return projected;
-      }
-      const {expected, stale, waitingFor} = transition;
-      const modelMatches = same(members(roots),members(expected));
-      const viewMatches = same(projected,expected);
-      viewStillStale = modelMatches && !viewMatches && !!waitingFor && same(projected,waitingFor);
-      verify({model_root_membership:modelMatches,
-        mindmap_root_order:viewMatches || (stale && same(projected,stale))},'NATIVE_STATE_UNAVAILABLE');
-      // During the write, the prior projection may still include the retired
-      // source. All other membership and ordering changes remain invalid.
-      return expected;
+      return projected;
+    }
+    function rootOrder(roots) {
+      const projected = mindmapRoots();
+      verify({model_view_root_membership:sameRootMembers(roots,projected)},'NATIVE_STATE_UNAVAILABLE');
+      return projected;
     }
     function ancestry(initial, roots) {
       const seen = new Set(), path = [];
@@ -348,7 +342,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { unavailable(); }
       return {comments,revision,rows:protectedRead.readRows(note)};
     }
-    function snapshot(priorPlacement, transition) {
+    function snapshot(priorPlacement, readRootOrder = rootOrder) {
       assertControl();
       const target = host();
       const from = source(target, priorPlacement);
@@ -366,7 +360,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         if (chain.some(item => key(item.noteId) === key(id(target)))) fail('SOURCE_PROTECTED');
       }
       const placementKind = priorPlacement?.kind || (parent ? 'child' : from.merged ? 'retired' : 'root');
-      const projectedRoots = rootOrder(roots,transition);
+      const projectedRoots = readRootOrder(roots);
       const oldParent = placementKind === 'child' ? read(priorPlacement?.parentId || parentId) : null;
       if (placementKind === 'child' && !oldParent) unavailable();
       const placement = {kind:placementKind,parentId:id(oldParent),
@@ -513,7 +507,18 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
 
     const placement = initial.placement;
     const expectedRoots = initial.projectedRoots.filter(root => root !== initial.sourceId);
-    const duringWrite = {expected:expectedRoots,stale:initial.projectedRoots};
+    function modelRootOrder(roots) {
+      verify({model_root_membership:sameRootMembers(roots,expectedRoots)},'NATIVE_STATE_UNAVAILABLE');
+      return expectedRoots;
+    }
+    function rootOrderDuringWrite(roots) {
+      const projected = mindmapRoots();
+      modelRootOrder(roots);
+      // Until refresh, only the exact pre-merge projection may lag the model.
+      verify({mindmap_root_order:same(projected,expectedRoots) || same(projected,initial.projectedRoots)},
+        'NATIVE_STATE_UNAVAILABLE');
+      return expectedRoots;
+    }
     function afterWrite(snap, newRow) {
       const expectedSiblings = placement.siblings.filter(value => value !== initial.sourceId);
       const expectedMeta = initial.targetMeta.slice();
@@ -608,12 +613,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
             const oldParent = read(placement.parentId);
             if (!oldParent || remainingParent !== id(oldParent) ||
                 String(mergedSource.note.groupNoteId) !== id(mergedTarget) ||
-                !same(ancestry(oldParent,rootOrder(modelRoots(),duringWrite)),placement.parentPosition) ||
+                !same(ancestry(oldParent,rootOrderDuringWrite(modelRoots())),placement.parentPosition) ||
                 !same(names(children(oldParent)),placement.siblings) ||
                 !deps.detachSource(mergedSource.note,mergedTarget,oldParent)) fail('RESULT_UNVERIFIED');
             const reloadedParent = read(placement.parentId);
             if (!reloadedParent || id(read(initial.sourceId)?.parentNote) ||
-                !same(ancestry(reloadedParent,rootOrder(modelRoots(),duringWrite)),placement.parentPosition) ||
+                !same(ancestry(reloadedParent,rootOrderDuringWrite(modelRoots())),placement.parentPosition) ||
                 !same(names(children(reloadedParent)),placement.siblings.filter(value => value !== initial.sourceId)))
               fail('RESULT_UNVERIFIED');
           }
@@ -630,7 +635,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           added = withNew.rows[index];
           if (!template.moveCommentsArrToField(movedTarget,[index],'摘录',false)) fail('RESULT_UNVERIFIED');
           stage = 'after_move';
-          afterWrite(snapshot(placement,duringWrite),added);
+          afterWrite(snapshot(placement,rootOrderDuringWrite),added);
         } catch (error) { failure = error; }
         finally {
           inCallback = false;
@@ -645,14 +650,19 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       stage = 'save_database';
       if (deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       stage = 'after_save';
-      afterWrite(snapshot(placement,duringWrite),added);
+      afterWrite(snapshot(placement,rootOrderDuringWrite),added);
       verify({undo_group_closed:groupClosed()});
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
       const verifyRefreshed = () => {
         stage = 'after_refresh';
-        const persisted = snapshot(placement,{expected:expectedRoots,waitingFor:initial.projectedRoots});
+        mindmapRootCount = null;
+        const persisted = snapshot(placement,modelRootOrder);
         afterWrite(persisted,added);
+        const projected = mindmapRoots();
+        const viewMatches = same(projected,expectedRoots);
+        viewStillStale = !viewMatches && same(projected,initial.projectedRoots);
+        verify({mindmap_root_order:viewMatches},'NATIVE_STATE_UNAVAILABLE');
         return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
           mergeEvidence:[persisted.targetDigest,persisted.sourceDigest],afterJournal:() => journal('closed')};
       };
