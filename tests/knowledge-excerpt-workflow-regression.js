@@ -596,6 +596,37 @@ test('pending state completes after merging a reference whose PDF content is sto
   assert(f.execute(preview).ok);
   await f.flush();
   assert.equal(f.query().excerptWorkflowState,'completed');
+  assert(f.beginRefresh('HOST','origin-only-image-index'));
+  await f.flush();
+  assert.equal(JSON.parse(f.metadata.bridgeRpcResult).excerptWorkflowState,'completed');
+  assert.equal(f.query().excerptWorkflowState,'completed');
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
+});
+
+for (const [label, corrupt] of [
+  ['zero-width selection',picture=>picture.selLst[0].rect='{{0,0},{0,4}}'],
+  ['unavailable media',picture=>picture.paint='missing-reference-media'],
+  ['different valid selection',picture=>picture.selLst[0].rect='{{0,0},{2,4}}'],
+]) test('reference with '+label+' cannot complete with a healthy document origin', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const origin = documentImage(f);
+  f.source.excerptPic = structuredClone(origin.excerptPic);
+  const originalPicture = structuredClone(origin.excerptPic);
+  assert(f.initialize().ok);
+  assert(f.execute(f.preview('HOST',origin.noteId)).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState,'completed');
+
+  corrupt(f.source.excerptPic);
+  assert.deepEqual(origin.excerptPic, originalPicture);
+  assert.equal(f.preview('HOST',origin.noteId).receipt.errorCode,'BRIDGE_MERGE_SOURCE_NOT_PHYSICAL');
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
+  assert(f.beginRefresh('HOST','invalid-reference-image-index'));
+  await f.flush();
+  const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+  assert.equal(receipt.state,'completed', 'the local index write can succeed');
+  assert.equal(receipt.excerptWorkflowState,'awaiting_verification');
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
   assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
 });
 

@@ -272,6 +272,10 @@ var KnowledgeBaseExcerptWorkflow = (() => {
           !Number.isSafeInteger(Number(backing.startPage)) || Number(backing.startPage) < 0 ||
           (!backing.excerptPic && (!backing.startPos || !backing.endPos)) || physical.some(item => item.id === id.toUpperCase()))
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      if (backing !== raw) {
+        const reference = verifiedPhysical(raw);
+        if (reference[0] !== null && reference[0] !== evidence[0]) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      }
       physical.push({id: id.toUpperCase(), evidence});
     }
     return physical;
