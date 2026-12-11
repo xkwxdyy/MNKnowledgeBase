@@ -70,6 +70,7 @@ function fixture() {
     getApplication:()=>app,undoDepth:()=>f.nested ? 1 : 0,getMedia:id=>id==='image-id' ? {length:8} : null,
     getTopic:()=>({...book,notes:[...objects.values()]}),
     getNotebook:id=>notebooks.get(id),
+    allNotebooks:()=>[...notebooks.values()],
     getMindMapNodes:()=>[...objects.values()].filter(n=>n.notebookId==='BOOK'&&!n.hidden&&!n.parentNote&&!n.groupNoteId)
       .sort((left,right)=>(left.rootOrder || 0) - (right.rootOrder || 0)).map(note=>({note})),
     getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
@@ -218,8 +219,9 @@ function documentImage(f) {
       return f.source.groupNoteId || f.source.noteId;
     }});
   f.source.originNoteId = origin.noteId;
-  f.notebooks.set(origin.notebookId, {topicId:origin.notebookId,flags:1,mainDocMd5:origin.docMd5});
+  f.notebooks.set(origin.notebookId, {topicId:origin.notebookId,flags:1,mainDocMd5:origin.docMd5,notes:[origin]});
   f.book.options.bookGroupNotes[origin.docMd5] = {notebookId:origin.notebookId};
+  f.book.documents = [{docMd5:origin.docMd5}];
   f.deps.getMedia = hash => hash === 'image-id' ? {
     size:8,
     length() { return this.size; },
@@ -289,7 +291,7 @@ test('only the active study set document group can authorize a physical source o
     (f,origin)=>f.notebooks.get(origin.notebookId).flags=2,
     (f,origin)=>f.notebooks.get(origin.notebookId).mainDocMd5='another-document',
     (f,origin)=>f.notebooks.get(origin.notebookId).topicId='different-notebook',
-    (f,origin)=>delete f.book.options.bookGroupNotes[origin.docMd5],
+    f=>f.book.documents=[],
     (f,origin)=>f.book.options.bookGroupNotes[origin.docMd5].notebookId='different-notebook',
     f=>f.book.flags=1,
   ]) {
@@ -312,6 +314,47 @@ test('native dictionary document options resolve the authorized document group',
   assert(f.execute(preview).ok);
 });
 
+test('ungrouped fallback verifies native notebook membership and rejects duplicate document notebooks',()=>{
+  const f = fixture(), origin = documentImage(f);
+  f.book.options.bookGroupNotes[origin.docMd5] = {};
+  const preview = f.preview('HOST',origin.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+
+  const notebook = f.notebooks.get(origin.notebookId);
+  notebook.notes = [];
+  assert.equal(f.preview('HOST',origin.noteId).receipt.sourceDiagnostic,'doc_origin_not_in_notebook');
+  // Reproduce an alternative notebook with the same PDF and an otherwise valid reverse reference.
+  origin.notebookId = 'SECOND-DOCUMENT-BOOK';
+  f.notebooks.set(origin.notebookId,{topicId:origin.notebookId,flags:1,mainDocMd5:origin.docMd5,notes:[origin]});
+  for (const run of [()=>f.preview('HOST',origin.noteId),()=>f.execute(preview)]) {
+    const {receipt} = run();
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+    assert.equal(receipt.sourceDiagnostic,'doc_notebook_ambiguous');
+  }
+  f.book.options.bookGroupNotes[origin.docMd5] = {notebookId:notebook.topicId};
+  assert.equal(f.preview('HOST',origin.noteId).receipt.sourceDiagnostic,'doc_group_mismatch');
+  zeroBusinessWrites(f);
+
+  f.book.options.bookGroupNotes[origin.docMd5] = {notebookId:origin.notebookId};
+  assert(f.execute(f.preview('HOST',origin.noteId)).ok);
+});
+
+for (const [diagnostic, picture] of [
+  ['host_existing_excerpt_image_media_unreadable',{paint:'missing',selLst:[{rect:'{{0,0},{4,4}}'}]}],
+  ['host_existing_excerpt_image_selection_invalid',{paint:'image-id',selLst:[{rect:'{{0,0},{0,4}}'}]}],
+]) test(diagnostic+' identifies the host backing note in an otherwise valid merge',()=>{
+  const f = fixture(), origin = documentImage(f);
+  const prior = f.note('EXISTING-EXCERPT');
+  Object.assign(prior,{groupNoteId:f.host.noteId,docMd5:'earlier-doc',excerptPic:picture});
+  f.host.comments.unshift({type:'LinkNote',noteid:prior.noteId,q_hpic:picture});
+  const {receipt} = f.preview('HOST',origin.noteId);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_HOST_EXISTING_EXCERPT_INVALID');
+  assert.equal(receipt.sourceDiagnostic,diagnostic);
+  assert.equal(receipt.hostExcerptNoteId,prior.noteId);
+  assert.equal(receipt.sourceNoteId,origin.noteId);
+  zeroBusinessWrites(f);
+});
+
 test('native prototype document group properties retain the exact notebook binding',()=>{
   const f = fixture(), origin = documentImage(f);
   const inherited = fields => Object.create(fields);
@@ -331,6 +374,7 @@ for (const [label, configure, scoped] of [
     book.documents = {count:()=>1, objectAtIndex:()=>({docMd5:origin.docMd5})};
   }, () => null],
   ['pipe-separated docList', (book, origin) => {
+    delete book.documents;
     book.docList = 'another-document|' + origin.docMd5 + '|';
   }, () => ''],
   ['self-scoped original', (book, origin) => {
@@ -435,7 +479,7 @@ for (const [label, corrupt] of [
   assert.equal(f.stats.moves,0);
   assert.equal(f.stats.saves,1);
   assert.equal(f.stats.refreshes,0);
-  assert.equal(receipt.sourceDiagnostic,label === 'unreadable mapped ID' ? 'doc_scoped_missing' : 'doc_reference_changed');
+  assert.equal(receipt.sourceDiagnostic,label === 'unreadable mapped ID' ? 'doc_scoped_missing' : 'doc_reference_identity');
   assert.deepEqual(f.host.comments,originalComments);
   assert.deepEqual(f.host.childNotes,originalChildren);
   assert.deepEqual(f.oldParent.childNotes,originalSiblings);

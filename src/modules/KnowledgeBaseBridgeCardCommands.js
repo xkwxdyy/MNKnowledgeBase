@@ -315,6 +315,7 @@
       getTemplate: () => KnowledgeBaseTemplate,
       getTopic: () => MNUtil.currentNotebook,
       getNotebook: id => Database.sharedInstance().getNotebookById(id),
+      allNotebooks: () => Database.sharedInstance().allNotebooks(),
       getMindMapNodes: () => MNUtil.mindmapView?.mindmapNodes,
       getApplication: () => MNUtil.app,
       getMedia: hash => MNUtil.getMediaByHash(hash),

@@ -12,6 +12,8 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   const key = (book, id) => JSON.stringify([book, id]);
   const canonical = value => (typeof KnowledgeBasePlanCore !== 'undefined' ? KnowledgeBasePlanCore
     : require('./KnowledgeBasePlanCore')).canonical(value);
+  const mergeExecutor = () => typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
+    : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
   const same = (a, b) => a === b || (a != null && b != null && canonical(a) === canonical(b));
   const activeToolbarRequests = new Set();
   function bindingOf(note) {
@@ -281,6 +283,11 @@ var KnowledgeBaseExcerptWorkflow = (() => {
           !Number.isSafeInteger(Number(backing.startPage)) || Number(backing.startPage) < 0 ||
           (!backing.excerptPic && (!backing.startPos || !backing.endPos)) || physical.some(item => item.id === id.toUpperCase()))
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      if (bookId(backing) !== book) {
+        const topic = book === env.context.studySetId ? deps.getTopic() : deps.getNotebook(book);
+        const resolved = mergeExecutor().resolveDocumentReference(backing,target,topic,deps);
+        if (nativeId(resolved.note.noteId) !== nativeId(id)) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+      }
       if (backing !== raw) {
         const reference = verifiedPhysical(raw);
         if (reference[0] !== null && reference[0] !== evidence[0]) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
@@ -639,8 +646,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const base = {rpcId, anchorNoteId: anchorId, action, targetNoteId, sourceNoteId, studySetId};
     const env = {anchorId, context, deps, getTarget, save,
       assertControl: assertContext, assertContext};
-    const merge = typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
-      : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
+    const merge = mergeExecutor();
     if (activeToolbarRequests.has(file)) throw new Error('BRIDGE_MERGE_RECONCILIATION_REQUIRED');
     const previous = deps.readReceipt(file);
     if (previous) {

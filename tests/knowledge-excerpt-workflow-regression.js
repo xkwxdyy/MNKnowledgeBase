@@ -622,6 +622,33 @@ test('merged reference with unresolved native mapping keeps the pending workflow
   assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
 });
 
+for (const [diagnostic, invalidate] of [
+  ['doc_not_mounted',f=>f.book.documents=[]],
+  ['doc_reference_ambiguous',(f,origin)=>f.note('SECOND-REFERENCE').originNoteId=origin.noteId],
+  ['doc_notebook_ambiguous',(f,origin)=>{
+    f.book.options.bookGroupNotes[origin.docMd5] = {};
+    f.notebooks.set('OTHER-DOCUMENT', {topicId:'OTHER-DOCUMENT',flags:1,mainDocMd5:origin.docMd5,notes:[]});
+  }],
+]) test(diagnostic+' invalidates the workflow certificate through the production index refresh', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const origin = documentImage(f);
+  assert(f.initialize().ok);
+  assert(f.execute(f.preview('HOST',origin.noteId)).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState,'completed');
+
+  invalidate(f,origin);
+  assert.equal(f.preview('HOST',origin.noteId).receipt.sourceDiagnostic,diagnostic);
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
+  assert(f.beginRefresh('HOST','invalid-document-binding'));
+  await f.flush();
+  const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+  assert.equal(receipt.state,'completed');
+  assert.equal(receipt.excerptWorkflowState,'awaiting_verification');
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
+});
+
 for (const [label, corrupt] of [
   ['zero-width selection',picture=>picture.selLst[0].rect='{{0,0},{0,4}}'],
   ['unavailable media',picture=>picture.paint='missing-reference-media'],
