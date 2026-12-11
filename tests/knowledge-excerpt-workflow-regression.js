@@ -52,7 +52,6 @@ function fixture() {
     },
     attach(parent, child) { parent.childNotes.push(child); child.parentNote = parent; },
     append(branch, text) { branch.comments.push({type:'TextNote', text}); },
-    physical: global.KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot,
   };
   f.deps.confirmExcerptMerge = async () => { f.confirms++; return f.confirm !== false; };
   const index = new Map();
@@ -188,6 +187,7 @@ test('first native save failure can resume the persisted bootstrap after restart
 
   // Use a freshly loaded runtime with the same native note identity and persisted journal.
   const context = vm.createContext({KnowledgeBasePlanCore:core});
+  vm.runInContext(script('KnowledgeBaseMergeTransaction.js'), context);
   vm.runInContext(script('KnowledgeBaseExcerptWorkflow.js'), context);
   f.deps.saveDatabase = save;
   const restarted = context.KnowledgeBaseExcerptWorkflow;
@@ -596,6 +596,31 @@ test('pending state completes after merging a reference whose PDF content is sto
   assert(f.execute(preview).ok);
   await f.flush();
   assert.equal(f.query().excerptWorkflowState,'completed');
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
+});
+
+for (const [label, corrupt] of [
+  ['zero-width selection',(_f,origin)=>origin.excerptPic.selLst[0].rect='{{0,0},{0,4}}'],
+  ['unavailable image media',f=>f.deps.getMedia=()=>null],
+  ['empty image media',f=>f.deps.getMedia=()=>({length:()=>0})],
+]) test(label+' invalidates attached excerpt evidence even when the production index refresh succeeds', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const origin = documentImage(f);
+  delete f.source.excerptPic;
+  assert(f.initialize().ok);
+  assert(f.execute(f.preview('HOST',origin.noteId)).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState,'completed');
+
+  corrupt(f, origin);
+  assert.equal(f.preview('HOST',origin.noteId).receipt.errorCode,'BRIDGE_MERGE_SOURCE_NOT_PHYSICAL');
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
+  assert(f.beginRefresh('HOST','invalid-native-image-index'));
+  await f.flush();
+  const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+  assert.equal(receipt.state,'completed', 'the local index write can succeed');
+  assert.equal(receipt.excerptWorkflowState,'awaiting_verification');
+  assert.equal(f.query().excerptWorkflowState,'awaiting_verification');
   assert.equal(index.main.loadIncrementalIndex().cards[0].id,'HOST');
 });
 

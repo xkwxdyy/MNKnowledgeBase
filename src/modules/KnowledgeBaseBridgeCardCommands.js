@@ -314,6 +314,7 @@
       digest: value => KnowledgeBasePlanDigest.sha256(value),
       getTemplate: () => KnowledgeBaseTemplate,
       getTopic: () => MNUtil.currentNotebook,
+      getNotebook: id => Database.sharedInstance().getNotebookById(id),
       getMindMapNodes: () => MNUtil.mindmapView?.mindmapNodes,
       getApplication: () => MNUtil.app,
       getMedia: hash => MNUtil.getMediaByHash(hash),

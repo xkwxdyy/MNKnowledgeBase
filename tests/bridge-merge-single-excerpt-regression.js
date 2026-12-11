@@ -47,7 +47,9 @@ function fixture() {
   const recordsBefore = () => [...objects.values()].filter(n=>n!==control).map(n =>
     [n,{...n,comments:structuredClone(n.comments),childNotes:n.childNotes.slice()}]);
   let before, hasUndo = false, serial = 0;
-  const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata,note};
+  const book = {topicId:'BOOK',flags:2,options:{bookGroupNotes:{}}};
+  const notebooks = new Map([[book.topicId,book]]);
+  const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata,note,book,notebooks};
   host.merge = item => {
     assert.equal(item,source);
     stats.merges++; event.push('merge');
@@ -66,7 +68,8 @@ function fixture() {
     receiptPath:(_,id)=>id,readReceipt:path=>files.get(path) ?? null,
     writeReceipt:(path,value)=>files.set(path,structuredClone(value)),
     getApplication:()=>app,undoDepth:()=>f.nested ? 1 : 0,getMedia:id=>id==='image-id' ? {length:8} : null,
-    getTopic:()=>({topicId:'BOOK',notes:[...objects.values()]}),
+    getTopic:()=>({...book,notes:[...objects.values()]}),
+    getNotebook:id=>notebooks.get(id),
     getMindMapNodes:()=>[...objects.values()].filter(n=>n.notebookId==='BOOK'&&!n.hidden&&!n.parentNote&&!n.groupNoteId)
       .sort((left,right)=>(left.rootOrder || 0) - (right.rootOrder || 0)).map(note=>({note})),
     getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
@@ -204,6 +207,7 @@ test('a true top-level image can merge into an empty host and preserves root ord
 
 function documentImage(f) {
   const rect = '{{-4.5, 2.25}, {30.5, 40}}';
+  f.source.docMd5 = '403e411332c46c526ee862eadda131e4b3d67ad967231758f7f8035f0da3a73e';
   f.source.excerptPic = {paint:'image-id',selLst:[{rect, pageNo:7, rotation:270}]};
   f.source.excerptText = '';
   const origin = f.note('DOCUMENT-EXCERPT');
@@ -214,6 +218,8 @@ function documentImage(f) {
       return f.source.groupNoteId || f.source.noteId;
     }});
   f.source.originNoteId = origin.noteId;
+  f.notebooks.set(origin.notebookId, {topicId:origin.notebookId,flags:1,mainDocMd5:origin.docMd5});
+  f.book.options.bookGroupNotes[origin.docMd5] = {notebookId:origin.notebookId};
   f.deps.getMedia = hash => hash === 'image-id' ? {
     size:8,
     length() { return this.size; },
@@ -276,6 +282,61 @@ test('document-image preview fails closed for broken geometry, unreadable NSData
     assert.equal(receipt.mode,'preview');
     zeroBusinessWrites(f);
   }
+});
+
+test('only the active study set document group can authorize a physical source outside the study set',()=>{
+  for (const mutate of [
+    (f,origin)=>f.notebooks.get(origin.notebookId).flags=2,
+    (f,origin)=>f.notebooks.get(origin.notebookId).mainDocMd5='another-document',
+    (f,origin)=>f.notebooks.get(origin.notebookId).topicId='different-notebook',
+    (f,origin)=>delete f.book.options.bookGroupNotes[origin.docMd5],
+    (f,origin)=>f.book.options.bookGroupNotes[origin.docMd5].notebookId='different-notebook',
+    f=>f.book.flags=1,
+  ]) {
+    const f = fixture(), origin = documentImage(f);
+    const preview = f.preview('HOST',origin.noteId);
+    assert(preview.ok);
+    mutate(f,origin);
+    assert.equal(f.preview('HOST',origin.noteId).receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+    assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+    zeroBusinessWrites(f);
+  }
+});
+
+test('native dictionary document options resolve the authorized document group',()=>{
+  const f = fixture(), origin = documentImage(f);
+  const dict = fields => ({objectForKey: key => fields[key]});
+  f.book.options = dict({bookGroupNotes:dict({[origin.docMd5]:dict({notebookId:origin.notebookId})})});
+  const preview = f.preview('HOST',origin.noteId);
+  assert(preview.ok,JSON.stringify(preview.receipt));
+  assert(f.execute(preview).ok);
+});
+
+for (const [label, corrupt] of [
+  ['unreadable mapped ID',(f,origin)=>origin.realGroupNoteIdForTopicId=()=> 'MISSING'],
+  ['LinkNote points to physical card',(f,origin)=>f.host.comments.at(-1).noteid=origin.noteId],
+]) test(label+' after native merge triggers isolated undo even when readback throws',()=>{
+  const f = fixture(), origin = documentImage(f);
+  const preview = f.preview('HOST',origin.noteId);
+  const originalComments = structuredClone(f.host.comments);
+  const originalChildren = f.host.childNotes.slice();
+  const originalSiblings = f.oldParent.childNotes.slice();
+  f.onMerge = ()=>corrupt(f,origin);
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.state,'error');
+  assert.equal(receipt.changed,false);
+  assert.equal(receipt.requiresUndo,false);
+  assert.equal(f.stats.merges,1);
+  assert.equal(f.stats.undo,1);
+  assert.equal(f.stats.moves,0);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,0);
+  assert.deepEqual(f.host.comments,originalComments);
+  assert.deepEqual(f.host.childNotes,originalChildren);
+  assert.deepEqual(f.oldParent.childNotes,originalSiblings);
+  assert.equal(f.source.groupNoteId,undefined);
+  assert.equal(origin.realGroupNoteIdForTopicId('BOOK'),f.source.noteId);
+  assert(f.preview('HOST',origin.noteId).ok);
 });
 
 test('merge modes are correlated in source, preclaim validation and commit error receipts',()=>{

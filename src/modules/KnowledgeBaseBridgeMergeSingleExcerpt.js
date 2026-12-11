@@ -47,20 +47,10 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       .filter(value => value && value !== key(id(note))))];
   }
   function physical(note, deps) {
-    const picture = note.excerptPic;
-    if (!picture || !present(picture)) return KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(note);
-    const hash = text(picture.paint).trim();
-    const validRect = KnowledgeBaseMergeTransaction.bridgeImageRectIsValid;
     try {
-      const selections = KnowledgeBaseMergeTransaction.bridgeImageSelections(picture);
-      if (!hash || !selections.length || selections.some(selection =>
-        !validRect(selection?.rect) || (present(selection.imgRect) && !validRect(selection.imgRect)) ||
-        (present(selection.pageNo) && (!Number.isSafeInteger(Number(selection.pageNo)) ||
-          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('SOURCE_NOT_PHYSICAL');
-      const media = deps.getMedia(hash);
-      const length = typeof media?.length === 'function' ? media.length() : media?.length;
-      if (!Number.isSafeInteger(length) || length < 1) fail('SOURCE_NOT_PHYSICAL');
-      return [...KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(note),hash];
+      const snapshot = KnowledgeBaseMergeTransaction.verifiedBridgeExcerptSnapshot(note, deps.getMedia);
+      if (present(note.excerptPic)) snapshot.push(text(note.excerptPic.paint).trim());
+      return snapshot;
     } catch (_) {
       fail('SOURCE_NOT_PHYSICAL');
     }
@@ -81,6 +71,22 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const read = requested => lookup(deps, requested);
     const template = deps.getTemplate();
     const protectedRead = KnowledgeBaseSummaryCard;
+    const field = (map, name) => typeof map?.objectForKey === 'function'
+      ? map.objectForKey(name) : (map && Object.prototype.hasOwnProperty.call(map, name) ? map[name] : undefined);
+
+    function assertDocumentNotebook(origin) {
+      const topic = deps.getTopic();
+      const notebookId = text(origin.notebookId);
+      const docMd5 = text(origin.docMd5);
+      const document = notebookId && deps.getNotebook(notebookId);
+      // MbTopic flags follow MNNotebook.type. The MD5-keyed group must
+      // point back to this exact document notebook in the current study set.
+      const groups = field(topic?.options, 'bookGroupNotes');
+      const group = field(groups, docMd5);
+      if (topic?.flags !== 2 || text(topic.topicId) !== studySet || document?.flags !== 1 ||
+          key(document.topicId) !== key(notebookId) || !docMd5 || text(document.mainDocMd5) !== docMd5 ||
+          key(field(group, 'notebookId')) !== key(notebookId)) fail('SOURCE_UNAVAILABLE');
+    }
 
     function modelRoots() {
       const topic = deps.getTopic();
@@ -124,13 +130,15 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const origin = read(params.sourceNoteId);
       if (!origin || origin.summary || origin.flashcard || hasSubmap(origin) ||
           (text(origin.originNoteId) && key(origin.originNoteId) !== key(id(origin)))) fail('SOURCE_UNAVAILABLE');
+      const documentSource = text(origin.notebookId) !== studySet;
+      if (documentSource) assertDocumentNotebook(origin);
       if (children(origin).length) fail('SOURCE_HAS_CHILDREN');
       const content = physical(origin, deps);
       if (content[0] === null || !text(origin.docMd5).trim() ||
           !present(origin.startPage) || !Number.isSafeInteger(Number(origin.startPage)) || Number(origin.startPage) < 0 ||
           (!present(origin.excerptPic) && (!text(origin.startPos) || !text(origin.endPos)))) fail('SOURCE_NOT_PHYSICAL');
       let note = origin, originProof = null, originOwners = [];
-      if (String(origin.notebookId) !== studySet) {
+      if (documentSource) {
         // A document excerpt is stored outside the study set. Its native
         // scoped mapping and the outline card's reverse origin must agree.
         originOwners = ownerFields(origin, studySet);
@@ -389,8 +397,14 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       accepts = false;
       let restored;
       try {
-        let current = attempted && snapshot(placement);
+        let current;
+        // A malformed post-merge link or mapping can make the snapshot
+        // unreadable. Undo the isolated write before checking the original.
+        if (attempted) {
+          try { current = snapshot(placement); } catch (_) {}
+        }
         if (attempted && !matchesInitial(current)) {
+          env.assertContext();
           if (alreadyGrouped() || manager.canUndo() !== true || manager.canRedo() !== false) fail('ROLLBACK_UNVERIFIED');
           manager.undo();
           current = snapshot(placement);

@@ -81,7 +81,6 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         return typeof db?.setNotebookSyncDirty === 'function' && typeof db?.savedb === 'function';
       },
       dirty: studySet => Database.sharedInstance().setNotebookSyncDirty(studySet),
-      physical: raw => KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(raw),
     };
   }
   function journal(context, deps) {
@@ -220,8 +219,14 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       pendingWrite:snap.local.pendingWrite ?? null, ...changes};
     if (!same(next, snap.local)) snap.storage.write(next);
   }
-  function physicalExcerpts(target, env, io) {
+  function physicalExcerpts(target, env) {
     const {deps} = env, book = bookId(target), owner = noteId(target).toUpperCase();
+    const transaction = typeof KnowledgeBaseMergeTransaction !== 'undefined' ? KnowledgeBaseMergeTransaction
+      : require('./KnowledgeBaseMergeTransaction');
+    const verifiedPhysical = raw => {
+      try { return transaction.verifiedBridgeExcerptSnapshot(raw, deps.getMedia); }
+      catch (_) { fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE'); }
+    };
     const rows = list(target.comments);
     if (rows.some(row => !row?.type)) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
     const physical = [];
@@ -242,11 +247,11 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       if (validId(originId) && originId.toUpperCase() !== id.toUpperCase()) {
         backing = deps.getNote(originId) || deps.getNote(originId.toUpperCase());
         if (!backing) {
-          if (expectedPhysical || io.physical(raw)[0] != null) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
+          if (expectedPhysical || verifiedPhysical(raw)[0] != null) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
           continue;
         }
       }
-      const evidence = io.physical(backing);
+      const evidence = verifiedPhysical(backing);
       if (evidence[0] == null || !String(backing.docMd5 || '').trim()) {
         if (expectedPhysical) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
         continue;
@@ -271,11 +276,11 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     }
     return physical;
   }
-  function project(target, event, indexed, env, io) {
+  function project(target, event, indexed, env) {
     if (!event) return {excerptWorkflowState: 'unmarked'};
     if (event.kind === 'cleared') return {excerptWorkflowState: 'cleared'};
     try {
-      const sources = physicalExcerpts(target, env, io).filter(item => !event.baselineExcerptIds.includes(item.id));
+      const sources = physicalExcerpts(target, env).filter(item => !event.baselineExcerptIds.includes(item.id));
       if (!sources.length) return {excerptWorkflowState: 'pending_excerpt'};
       const revision = target.commentState?.();
       if (revision?.ok !== true || String(revision.noteid) !== noteId(target) || !revision.revision)
@@ -300,12 +305,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       fail('BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
     return raw;
   }
-  function resultFor(target, snap, env, io) {
+  function resultFor(target, snap, env) {
     const host = key(bookId(target), noteId(target));
     const event = snap.chains.get(host)?.at(-1);
     if (!canReadRegistry(snap)) return unavailable(null, event ?? snap.local.seen[host]?.event);
     return {registryStatus: event ? 'found' : 'absent_verified', eventId: event?.eventId || null,
-      reason: event?.reason || '', ...project(target, event, snap.local.indexed[host], env, io)};
+      reason: event?.reason || '', ...project(target, event, snap.local.indexed[host], env)};
   }
   function query(id, env, io = nativeDeps()) {
     const target = targetNote(id, env, io, true);
@@ -317,7 +322,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         return unavailable(null, snap.local.seen[key(bookId(target), id)]?.event || pending);
       }
       remember(snap, env.deps);
-      return resultFor(target, snap, env, io);
+      return resultFor(target, snap, env);
     } catch (error) {
       let cached;
       try { cached = journal(env.context, io).read().seen[key(bookId(target), id)]?.event; } catch (_) {}
@@ -338,7 +343,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         let status;
         try {
           const target = targetNote(targetNoteId, env, io, true);
-          if (bookId(target) === studySetId) status = resultFor(target, snap, env, io);
+          if (bookId(target) === studySetId) status = resultFor(target, snap, env);
         } catch (_) {}
         status ||= unavailable(null, event);
         if (status.excerptWorkflowState !== 'completed') cards.push({targetNoteId, studySetId, ...status});
@@ -532,19 +537,19 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       snap = snapshot(env, io);
       if (!same(snap.chains.get(host)?.at(-1), unfinished)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
       remember(snap, deps, {pendingWrite:null});
-      return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env, io)};
+      return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env)};
     }
     const chain = snap.chains.get(host) || [];
     const previous = chain.at(-1);
     const changed = !(previous?.kind === kind && previous.reason === reason);
-    if (!previous && !params.pending) return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env, io)};
+    if (!previous && !params.pending) return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env)};
     if (changed) {
       env.assertControl();
       target = targetNote(params.noteId, env, io);
       const event = {version: 1, targetNoteId: params.noteId, studySetId: context.studySetId,
         eventId: io.uniqueId(), previousEventId: previous?.eventId || '', operationId: rpcId, kind, reason,
         baselineExcerptIds: kind === 'cleared' ? [] : previous?.kind === kind
-          ? previous.baselineExcerptIds : physicalExcerpts(target, env, io).map(item => item.id)};
+          ? previous.baselineExcerptIds : physicalExcerpts(target, env).map(item => item.id)};
       histories([...chain, event]);
       if (chain.some(item => item.operationId === rpcId)) fail('BRIDGE_EXCERPT_REGISTRY_CONFLICT', 'conflict');
       snap.storage.write({...snap.local, pendingWrite: event});
@@ -554,7 +559,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       if (!same(snap.chains.get(host)?.at(-1), event)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
     }
     remember(snap, deps, {pendingWrite:null});
-    return {resultNoteId: params.noteId, changed, ...resultFor(target, snap, env, io)};
+    return {resultNoteId: params.noteId, changed, ...resultFor(target, snap, env)};
   }
   async function refresh(id, env, io = nativeDeps()) {
     env.assertControl();

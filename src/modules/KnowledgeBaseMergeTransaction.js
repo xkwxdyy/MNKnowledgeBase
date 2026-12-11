@@ -114,6 +114,23 @@ var KnowledgeBaseMergeTransaction = (() => {
         Number(coords[2]) > 0 && Number(coords[3]) > 0;
     } catch (_) { return false; }
   }
+  function verifiedBridgeExcerptSnapshot(note, getMedia) {
+    const picture = note.excerptPic;
+    const present = value => value !== false && text(value) !== '';
+    if (present(picture)) {
+      const hash = text(picture.paint).trim();
+      const selections = bridgeImageSelections(picture);
+      if (!hash || !selections.length || selections.some(selection =>
+        !bridgeImageRectIsValid(selection?.rect) ||
+        (present(selection.imgRect) && !bridgeImageRectIsValid(selection.imgRect)) ||
+        (present(selection.pageNo) && (!Number.isSafeInteger(Number(selection.pageNo)) ||
+          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('invalid-native-excerpt-image');
+      const media = getMedia(hash);
+      const length = typeof media?.length === 'function' ? media.length() : media?.length;
+      if (!Number.isSafeInteger(length) || length < 1) fail('invalid-native-excerpt-image');
+    }
+    return bridgeExcerptSnapshot(note);
+  }
   function assertPrimaryExcerpt(sourceId, expected) {
     if (expected === null) return;
     const source = nativeNote(sourceId);
@@ -784,7 +801,7 @@ var KnowledgeBaseMergeTransaction = (() => {
   }
   return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt,
     captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt, bridgeExcerptSnapshot,
-    bridgeImageSelections, bridgeImageRectIsValid,
+    verifiedBridgeExcerptSnapshot,
     hasUndoReceipts: () => receiptsByContext.has(currentMergeContext()),
     getUndoReceipts: () => Array.from(receiptsByContext.get(currentMergeContext())?.values() || []), forgetUndoReceipt };
 })();
