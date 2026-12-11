@@ -91,10 +91,10 @@ async function assertSafeSubtreeTraversal() {
   assert.ok(delays.length >= 2, 'large traversals must cooperatively yield');
   assert.deepStrictEqual(logs, []);
 
-  Object.defineProperty(root, 'descendantNodes', { get() { throw new Error('native traversal failed'); } });
+  Object.defineProperty(root, 'descendantNodes', { get() { assert.fail('recursive native traversal must not run'); } });
   const recovered = await collect(root);
   assert.deepStrictEqual(Array.from(recovered.notes, note => note.noteId), ['root', 'knowledge', 'nested']);
-  assert.strictEqual(recovered.childReadErrorCount, 0, 'the complete fallback recovers from a native traversal failure');
+  assert.strictEqual(recovered.childReadErrorCount, 0, 'direct-child traversal remains complete without recursively reading native descendants');
 }
 
 async function assertBatchUpsertIsAtomicPerEntryAndDeduped() {
@@ -184,13 +184,13 @@ async function assertSelectedSubtreeExportAndUpdate() {
   const events = [];
   const hud = [];
   const root = { noteId: 'ROOT', kind: 'classification' };
-  root.descendantNodes = { descendant: [
+  root.childNotes = [
     { noteId: 'CHILD', kind: 'knowledge', parentNoteId: 'ROOT' },
     { noteId: 'child', kind: 'knowledge' },
     { noteId: 'ORDINARY', kind: 'ordinary' },
     { noteId: 'EMPTY', kind: 'knowledge', fail: true },
     { noteId: 'WORKFLOW', kind: 'classification' },
-  ] };
+  ];
   const runtime = { selection: [root], writeExport: true, writeIndex: true, switchDatabase: false };
   const context = vm.createContext({
     events,

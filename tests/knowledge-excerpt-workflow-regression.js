@@ -35,7 +35,7 @@ function fixture() {
   const root = f.note('ROOT');
   const other = f.note('OTHER');
   const owner = {window: {}};
-  Object.assign(f, {root, other, owner, storage, refreshCalls: 0, dirtyCalls: 0, confirms: 0});
+  Object.assign(f, {root, other, owner, storage, registryCreates:0, refreshCalls:0, dirtyCalls:0, confirms:0});
   let ids = 0;
   f.deps.excerptIO = {
     rootId: () => f.noRoot ? '' : root.noteId,
@@ -46,7 +46,7 @@ function fixture() {
     dirty(book) { assert.equal(book, 'BOOK'); f.dirtyCalls++; },
     create(title, book) {
       assert.equal(book, 'BOOK');
-      const branch = f.note('REGISTRY');
+      const branch = f.note(f.registryCreates++ === 0 ? 'REGISTRY' : 'REGISTRY-' + f.registryCreates);
       branch.noteTitle = title;
       return branch;
     },
@@ -72,6 +72,8 @@ function fixture() {
   f.list = () => bridge.readExcerptWorkflow(owner, undefined, f.deps);
   f.mark = (pending = true, suffix = '', id = 'HOST') =>
     f.run('mnknowledgebase?action=markExcerptPending&targetNoteId='+id+'&pending='+pending+suffix);
+  f.handoff = (mode, suffix = '', requestId) =>
+    f.run('mnknowledgebase?action=handoffExcerptRegistry&targetNoteId=ROOT&mode='+mode+suffix, requestId);
   f.local = () => bridge.attachToolbarExcerpt(owner, {
     targetNoteId:'HOST', sourceNoteId:'EXCERPT', studySetId:'BOOK', windowId:owner.window, ...f.payload,
   }, f.deps);
@@ -124,6 +126,55 @@ test('a previously saved empty local bootstrap can continue with the production-
   assert.equal(f.mark().receipt.excerptWorkflowState, 'pending_excerpt');
   assert.equal(branch.comments.length, 2);
   assert.equal(f.storage.plan.readJSON(registryJournal).initializedEpoch, binding.epoch);
+});
+
+test('an attached registry note arriving before its binding blocks a second bootstrap', () => {
+  const f = fixture();
+  assert(f.mark().ok);
+  const branch = f.root.childNotes[0], original = branch.comments.splice(0);
+  f.storage.files.delete(registryJournal);
+  assert.equal(f.query().registryStatus, 'registry_unavailable');
+  const result = f.mark();
+  assert.equal(result.receipt.registryStatus, 'registry_unavailable');
+  assert.equal(result.receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.root.childNotes, [branch]);
+  assert.equal(branch.comments.length, 0);
+  branch.comments.push(...original);
+  assert.equal(f.query().lastKnownIntent, 'pending_excerpt');
+});
+
+test('first native save failure can resume the persisted bootstrap after restart with a new request', () => {
+  const f = fixture();
+  const save = f.deps.saveDatabase;
+  f.deps.saveDatabase = () => false;
+  const first = f.mark();
+  assert.equal(first.receipt.errorCode, 'BRIDGE_EXCERPT_SAVE_UNVERIFIED');
+  const branch = f.root.childNotes[0];
+  assert.equal(branch.comments.length, 1);
+  const persisted = f.storage.plan.readJSON(registryJournal);
+  assert.equal(persisted.pendingInitialization.binding.branchNoteId, branch.noteId);
+  assert.equal(f.query().registryStatus, 'registry_unavailable');
+
+  // Use a freshly loaded runtime with the same native note identity and persisted journal.
+  const context = vm.createContext({KnowledgeBasePlanCore:core});
+  vm.runInContext(script('KnowledgeBaseExcerptWorkflow.js'), context);
+  f.deps.saveDatabase = save;
+  const restarted = context.KnowledgeBaseExcerptWorkflow;
+  const scope = {database:'/fixture', studySetId:'BOOK'};
+  const result = restarted.run({action:'markExcerptPending', noteId:'HOST', pending:true}, {
+    deps:f.deps, context:scope, rpcId:'after-restart', anchorId:'CONTROL', assertControl(){},
+    getTarget(id, book, deps) {
+      const note = deps.getNote(id);
+      return note && (book === null || note.notebookId === book) ? note : null;
+    },
+  });
+  assert.equal(result.excerptWorkflowState, 'pending_excerpt');
+  assert.equal(f.registryCreates, 1);
+  assert.deepEqual(f.root.childNotes, [branch]);
+  assert.equal(branch.comments.length, 2);
+  assert.equal(JSON.parse(branch.comments[1].text.split('V1:')[1]).operationId, 'after-restart');
+  assert.equal(f.storage.plan.readJSON(registryJournal).pendingInitialization, null);
 });
 
 test('a second device with only the binding cannot declare absence or write a competing first event', () => {
@@ -303,11 +354,13 @@ function productionIndex(f) {
     beginCircularReferenceNotificationSession() {}, endCircularReferenceNotificationSession() {}});
   scope.T.getNoteType = () => '命题';
   scope.T.isClassificationNote = () => false;
+  scope.T.isKnowledgeNote = () => true;
   scope.Main.buildIndexEntry = note => ({id:note.noteId, searchText:note.noteTitle, type:'命题'});
   scope.Secondary.buildIndexEntry = scope.Main.buildIndexEntry;
   scope.Main.showProgressHUD = () => {};
   const main = script('main.js');
-  for (const name of ['selectMainManifestForWebView', 'readExcerptIndexEvidence', '_refreshSearchCardIndex', 'buildHistoryCardIndex']) {
+  for (const name of ['selectMainManifestForWebView', 'readExcerptIndexEvidence', '_refreshSearchCardIndex',
+    'buildHistoryCardIndex', 'collectSupplementarySubtreeIndexNotes']) {
     const start = main.indexOf('  MNKnowledgeBaseClass.prototype.' + name + ' =');
     const end = main.indexOf('\n  }\n', start);
     assert(start >= 0 && end > start, name);
@@ -326,11 +379,12 @@ function productionIndex(f) {
       expectedDbFolder:context.database, showErrorHUD:false, showSuccessHUD:false, assertControl:check});
   };
   const unified = scope.KnowledgeBaseUnifiedIndex;
-  const build = roots => unified.build(roots, 'main', 'light', {
-    main:scope.Main, template:scope.T, folder:'/fixture/data', read:native.readJSON, write:native.writeJSON,
-    minimalDiagnostics:true, mergedNotes: () => [], shouldIndexMain: () => true, yield: native.delay,
+  const build = (roots, source = 'main') => unified.build(roots, source, 'light', {
+    main:scope.Main, secondary:scope.Secondary, template:scope.T, folder:'/fixture/data', read:native.readJSON, write:native.writeJSON,
+    minimalDiagnostics:true, buildOptions:{titleOnly:true}, mergedNotes: () => [], isProject:() => false,
+    shouldIndexMain: () => true, yield: native.delay,
   });
-  return {owner, main:scope.Main, messages, reads, build};
+  return {owner, main:scope.Main, secondary:scope.Secondary, messages, reads, build};
 }
 
 test('production Bridge merge of an absent_verified target publishes a silent local index row', async () => {
@@ -350,6 +404,64 @@ test('production Bridge merge of an absent_verified target publishes a silent lo
   assert.equal(JSON.parse(f.metadata.bridgeRpcResult).errorCode, 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
   assert.deepEqual(index.main.loadIncrementalIndex(), before);
   assert.deepEqual(index.messages, []);
+});
+
+test('a second complete replica accepts a verified handoff, refreshes the real index, and can write', async () => {
+  const f = fixture(), index = productionIndex(f);
+  assert(f.mark().ok);
+  assert(f.execute(f.preview()).ok);
+  await f.flush();
+  assert.equal(f.query().excerptWorkflowState, 'completed');
+  const branch = f.root.childNotes[0], pendingEvent = branch.comments[1];
+  const files = f.storage.files;
+  const sourceJournal = files.get(registryJournal);
+  files.delete(registryJournal);
+  assert.equal(index.main.removeFromIncrementalIndex('HOST').success, true);
+  const identify = f.handoff('identify');
+  assert.equal(identify.receipt.state, 'completed');
+  const receiver = identify.receipt.replicaId;
+  const recipientJournal = files.get(registryJournal);
+  assert.equal(f.query().excerptWorkflowState, 'awaiting_verification');
+
+  files.set(registryJournal, sourceJournal);
+  const save = f.deps.saveDatabase;
+  f.deps.saveDatabase = () => false;
+  assert.equal(f.handoff('release', '&targetReplicaId='+receiver).receipt.errorCode, 'BRIDGE_EXCERPT_SAVE_UNVERIFIED');
+  const releasedId = f.storage.plan.readJSON(registryJournal).pendingHandoff.id;
+  assert.equal(f.mark(false).receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  f.deps.saveDatabase = save;
+  const release = f.handoff('release', '&targetReplicaId='+receiver);
+  assert.equal(release.receipt.transferId, releasedId);
+  assert.equal(branch.comments.length, 3, 'retry must reuse the original native handoff record');
+  assert.equal(f.handoff('release', '&targetReplicaId='+receiver).receipt.transferId, releasedId);
+  assert.equal(f.mark(false).receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  const releasedJournal = files.get(registryJournal);
+
+  files.set(registryJournal, recipientJournal);
+  branch.comments.splice(1, 1);
+  assert.equal(f.handoff('accept', '&transferId='+releasedId).receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  branch.comments.splice(1, 0, pendingEvent);
+  assert(f.handoff('accept', '&transferId='+releasedId).ok);
+  assert.equal(f.query().excerptWorkflowState, 'excerpt_attached_index_pending');
+  assert(f.beginRefresh());
+  await f.flush();
+  assert.equal(JSON.parse(f.metadata.bridgeRpcResult).excerptWorkflowState, 'completed');
+  assert.equal(f.query().excerptWorkflowState, 'completed');
+  assert.equal(f.list().cards.length, 0);
+  assert.equal(index.main.loadIncrementalIndex().cards[0].id, 'HOST');
+  assert.equal(f.mark(false).receipt.excerptWorkflowState, 'cleared');
+  assert.equal(branch.comments.length, 4);
+  assert.ok(f.handoff('accept', '&transferId='+releasedId).ok);
+  const acceptedJournal = files.get(registryJournal);
+
+  // Neither a released journal nor a pre-release backup can reclaim write authority.
+  for (const previous of [releasedJournal, sourceJournal]) {
+    files.set(registryJournal, previous);
+    assert.equal(f.mark().receipt.errorCode, 'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+  }
+  files.set(registryJournal, acceptedJournal);
+  assert.equal(f.query().excerptWorkflowState, 'cleared');
 });
 
 test('production index removal and generation replacement both invalidate a saved completed state', async () => {
@@ -385,6 +497,36 @@ test('production history traversal prunes a renamed registry before counting or 
   const manifest = await index.owner.buildHistoryCardIndex([f.root, branch]);
   assert.equal(manifest?.metadata.totalCards, 2);
   assert(index.reads.some(row => String(row[1]).includes('安全遍历固定队列: 2 个')));
+});
+
+test('registry-only process rebuild leaves the published manifest, parts and incremental file untouched', async () => {
+  const f = fixture(), index = productionIndex(f);
+  assert(f.mark().ok);
+  const branch = f.root.childNotes[0];
+  const published = await index.build([f.other], 'intermediate');
+  assert.equal(published.metadata.totalCards, 1);
+  const pendingEntry = {...f.host, title:f.host.noteTitle};
+  assert.equal(index.secondary.upsertIncrementalIndexEntry(pendingEntry, {showErrorHUD:false}).success, true);
+  const original = [...f.storage.files.entries()];
+  await assert.rejects(index.build([branch], 'intermediate'), /没有可用根卡片/);
+  assert.deepEqual([...f.storage.files.entries()], original);
+});
+
+test('selected supplementary traversal never expands registry descendants', async () => {
+  const f = fixture(), index = productionIndex(f);
+  assert(f.mark().ok);
+  const branch = f.root.childNotes[0];
+  const ordinary = f.note('ORDINARY', f.root);
+  ordinary.noteTitle = branch.noteTitle;
+  branch.noteTitle = '迁移后的登记分支';
+  let recursiveReads = 0, hiddenChildReads = 0;
+  Object.defineProperty(f.root, 'descendantNodes', {get() { recursiveReads++; return null; }});
+  Object.defineProperty(branch, 'childNotes', {get() { hiddenChildReads++; return []; }});
+  const result = await index.owner.collectSupplementarySubtreeIndexNotes(f.root);
+  assert.equal(recursiveReads, 0);
+  assert.equal(hiddenChildReads, 0);
+  assert.equal(result.visitedCount, 2);
+  assert.deepEqual(Array.from(result.notes, note => note.noteId), ['ROOT','ORDINARY']);
 });
 
 test('Toolbar preflights and confirms in the source window before using the existing merge journal', async () => {
@@ -456,6 +598,7 @@ test('existing Toolbar owner notification carries the new action while reserved 
   for (const [action, suffix] of [
     ['markExcerptPending','&targetNoteId=HOST&pending=true'],
     ['refreshSearchCardIndex','&targetNoteId=HOST'],
+    ['handoffExcerptRegistry','&targetNoteId=ROOT&mode=identify'],
     ['mergeSingleExcerpt','&noteId=HOST&sourceNoteId=EXCERPT&mode=preview'],
     ['ensureTemplateFields','&noteId=HOST&noteType=命题&%72esultMode=terminal'],
   ]) {

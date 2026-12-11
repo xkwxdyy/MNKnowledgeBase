@@ -5,7 +5,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
     'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly', 'pending',
   ]);
-  const excerptActions = new Set(['markExcerptPending', 'refreshSearchCardIndex']);
+  const excerptActions = new Set(['markExcerptPending', 'refreshSearchCardIndex', 'handoffExcerptRegistry']);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
@@ -16,6 +16,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
       'expectedTargetRevision', 'expectedTargetCommentCount', 'expectedChildIdsHash', 'expectedTargetSubtreeHash']),
     markExcerptPending: new Set(['action', 'targetNoteId', 'pending', 'note', 'reason', 'resultMode']),
     refreshSearchCardIndex: new Set(['action', 'targetNoteId', 'resultMode']),
+    handoffExcerptRegistry: new Set(['action', 'targetNoteId', 'mode', 'targetReplicaId', 'transferId', 'resultMode']),
     moveComments: new Set(['action', 'noteId', 'id', 'indices', 'toIndex', 'expectedCount']),
     moveCommentToField: new Set(['action', 'noteId', 'id', 'field', 'index']),
     renewLinks: new Set(['action', 'noteId', 'id']),
@@ -139,6 +140,13 @@ var KnowledgeBaseBridgeActionMessage = (() => {
       if (typeof params.pending !== 'boolean' || (params.note !== undefined && params.reason !== undefined) ||
           (params.note || params.reason || '').length > 512) return null;
       return params;
+    }
+    if (action === 'handoffExcerptRegistry') {
+      const id = value => /^[A-Za-z0-9_-]{1,128}$/.test(value || '');
+      if (params.mode === 'identify' && !params.targetReplicaId && !params.transferId) return params;
+      if (params.mode === 'release' && id(params.targetReplicaId) && !params.transferId) return params;
+      if (params.mode === 'accept' && id(params.transferId) && !params.targetReplicaId) return params;
+      return null;
     }
     if (action === 'queryReviewDue') {
       if (typeof params.deckId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.deckId)) return null;

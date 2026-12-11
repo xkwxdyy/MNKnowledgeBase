@@ -3806,120 +3806,41 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.collectSupplementarySubtreeIndexNotes = async function(rootNote, options = {}) {
     const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
-    if (excluded(rootNote)) return { notes: [], visitedCount: 0, skippedTypeCount: 0, childReadErrorCount: 0 }
     const notes = []
     const visitedIds = new Set()
     const yieldEvery = Math.max(1, Number(options.yieldEvery) || 100)
     const showProgressHUD = options.showProgressHUD !== false
     let skippedTypeCount = 0
     let childReadErrorCount = 0
-    let descendantResult = null
+    const queue = []
+    const enqueue = note => {
+      if (!note || excluded(note)) return
+      const id = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note.noteId)
+      if (!id || visitedIds.has(id)) return
+      visitedIds.add(id)
+      queue.push(note)
+    }
 
-    if (rootNote) {
-      const rootNoteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(rootNote.noteId)
-      if (rootNoteId) {
-        visitedIds.add(rootNoteId)
-        if (KnowledgeBaseTemplate.isClassificationNote(rootNote) || KnowledgeBaseTemplate.isKnowledgeNote(rootNote)) {
-          notes.push(rootNote)
-        } else {
-          skippedTypeCount += 1
-        }
-      }
-
+    // Inspect direct children only, with the registry pruned before any expansion.
+    enqueue(rootNote)
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const note = queue[cursor]
+      if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) notes.push(note)
+      else skippedTypeCount += 1
       try {
-        descendantResult = rootNote.descendantNodes
+        const children = note.childNotes
+        if (Array.isArray(children)) children.forEach(enqueue)
       } catch (error) {
-        KnowledgeBaseUtils.addErrorLog(
-          error,
-          'collectSupplementarySubtreeIndexNotes.descendantNodes',
-        )
+        childReadErrorCount += 1
+        KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.childNotes')
       }
-    }
-
-    // 优先使用 descendantNodes 获取的后代列表
-    // 如果 descendantNodes 不可用（如测试 mock），退回到 childNotes BFS
-    let descendants
-    let traversalMethod
-    if (descendantResult && Array.isArray(descendantResult.descendant)) {
-      descendants = descendantResult.descendant
-      traversalMethod = 'descendantNodes'
-    } else {
-      // 退回 BFS
-      descendants = []
-      traversalMethod = 'childNotes-bfs-fallback'
-      // 根卡片已处理，只把根卡片的直接子节点加入队列
-      const queue = []
-      if (rootNote) {
-        try {
-          const rootChildren = rootNote.childNotes
-          if (Array.isArray(rootChildren)) rootChildren.forEach(child => { if (child) queue.push(child) })
-        } catch (error) {
-          childReadErrorCount += 1
-          KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.rootChildren')
-        }
-      }
-      let cursorFallback = 0
-      while (cursorFallback < queue.length) {
-        const note = queue[cursorFallback]
-        cursorFallback += 1
-        const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-        if (!noteId || visitedIds.has(noteId) || excluded(note)) continue
-        visitedIds.add(noteId)
-        if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
-          notes.push(note)
-        } else {
-          skippedTypeCount += 1
-        }
-        try {
-          const childNotes = note.childNotes
-          if (Array.isArray(childNotes)) childNotes.forEach(child => { if (child) queue.push(child) })
-        } catch (error) {
-          childReadErrorCount += 1
-          KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.childNotes')
-        }
-        if (visitedIds.size % yieldEvery === 0) {
-          if (showProgressHUD) {
-            MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${visitedIds.size} 张，符合 ${notes.length} 张`)
-          }
-          await MNUtil.delay(0.001)
-        }
-      }
-      return {
-        notes,
-        visitedCount: visitedIds.size,
-        skippedTypeCount,
-        childReadErrorCount,
-        traversalMethod,
-      }
-    }
-
-    for (let i = 0; i < descendants.length; i++) {
-      const note = descendants[i]
-      const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-      if (!noteId || visitedIds.has(noteId) || excluded(note)) continue
-      visitedIds.add(noteId)
-
-      if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
-        notes.push(note)
-      } else {
-        skippedTypeCount += 1
-      }
-
-      if (visitedIds.size % yieldEvery === 0) {
-        if (showProgressHUD) {
-          MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${visitedIds.size} 张，符合 ${notes.length} 张`)
-        }
+      if ((cursor + 1) % yieldEvery === 0) {
+        if (showProgressHUD) MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${cursor + 1} 张，符合 ${notes.length} 张`)
         await MNUtil.delay(0.001)
       }
     }
 
-    return {
-      notes,
-      visitedCount: visitedIds.size,
-      skippedTypeCount,
-      childReadErrorCount,
-      traversalMethod,
-    }
+    return { notes, visitedCount: visitedIds.size, skippedTypeCount, childReadErrorCount, traversalMethod: 'childNotes-bfs' }
   }
 
   MNKnowledgeBaseClass.prototype.publishSupplementarySubtreeIndexPatch = function(indexResult, options = {}) {
@@ -4393,7 +4314,7 @@ JSB.newAddon = function(mainPath){
         if (scopeError) throw scopeError
         deps.assertCurrent()
         const rootNotes = KnowledgeBaseUnifiedIndex.roots(rootIds, resolveAvailableNote)
-        if (!rootNotes.length) throw new Error('索引范围尚未配置，原有索引已保留')
+        if (!rootNotes.length) throw new Error('索引范围没有可用根卡片，原有索引已保留')
         const manifest = await KnowledgeBaseUnifiedIndex.build(rootNotes, source, mode, deps)
         if (source === 'main') KnowledgeBaseConfig.recordLastIndexMode(mode)
         return manifest

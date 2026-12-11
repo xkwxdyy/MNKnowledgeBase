@@ -15,12 +15,14 @@ var KnowledgeBaseUnifiedIndex = (function () {
   }
   function roots(values, resolve) {
     var seen = new Set(), notes = []
+    const notRegistry = registryFilter()
     ;(values || []).forEach(function (value) {
       var key = normalize(value)
       if (!key || seen.has(key)) return
       var note = resolve(value)
       if (!note || !id(note)) throw new Error('索引根卡片无法读取：' + key)
-      seen.add(key); notes.push(note)
+      seen.add(key)
+      if (notRegistry(note)) notes.push(note)
     })
     return notes
   }
@@ -202,6 +204,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
   async function buildGeneration(rootNotes, source, mode, deps) {
     const notRegistry = registryFilter()
     rootNotes = rootNotes.filter(notRegistry)
+    if (!rootNotes.length) throw new Error('索引范围没有可用根卡片，原有索引已保留')
     if (deps.assertCurrent) deps.assertCurrent()
     var prefix = source === 'main' ? 'kb-search-index-' + mode : source === 'intermediate' ? 'intermediate-kb-index' : 'literature-classification-kb-index'
     var path = deps.folder + '/' + prefix + '-manifest.json'
@@ -240,6 +243,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     }
     await report(deps, 'saving', items.length, items.length, manifest.metadata.totalCards)
     await deps.yield()
+    if (rootNotes.some(note => !notRegistry(note))) throw new Error('索引根卡片已变化，原有索引已保留')
     flush()
     if (deps.assertCurrent) deps.assertCurrent()
     if (JSON.stringify(deps.read(incrementalPath)) !== baseline || JSON.stringify(deps.read(path)) !== previousSignature) throw new Error('索引期间已有索引更新，请重新执行')

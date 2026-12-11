@@ -69,7 +69,8 @@ var KnowledgeBaseBridgeResults = (() => {
     return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
       : require('./KnowledgeBaseExcerptWorkflow');
   }
-  const excerptAction = action => ['markExcerptPending', 'refreshSearchCardIndex'].includes(action);
+  const excerptAction = action => (typeof KnowledgeBaseBridgeActionMessage !== 'undefined' ? KnowledgeBaseBridgeActionMessage
+    : require('./KnowledgeBaseBridgeActionMessage')).isExcerptAction(action);
   function runTerminal(params, env) {
     if (excerptAction(params.action)) return excerptWorkflow().run(params, env);
     if (params.action === 'mergeSingleExcerpt') {
@@ -111,7 +112,7 @@ var KnowledgeBaseBridgeResults = (() => {
       base.errorCode = null;
       base.fieldVerification = {status:params.action === 'mergeSingleExcerpt' ? 'notApplicable' : 'notChecked',noteType:null,missingFields:[]};
     }
-    if (terminal && excerptAction(params.action)) base.excerptWorkflowState = 'awaiting_verification';
+    if (terminal && ['markExcerptPending', 'refreshSearchCardIndex'].includes(params.action)) base.excerptWorkflowState = 'awaiting_verification';
     const env = {anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor,assertContext};
     let receipt;
     let detail;
