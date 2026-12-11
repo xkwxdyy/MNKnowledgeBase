@@ -3,6 +3,9 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   'use strict';
   const candidateStamp = null;
   const activeDatabases = new Set();
+  const undoGroupWillBegin = 'MbUndoManagerWillBeginUndoGroupNotification';
+  const undoGroupDidEnd = 'MbUndoManagerDidEndUndoGroupNotification';
+  let UndoGroupObserver;
   const present = value => {
     if (value == null || value === false || value === '') return false;
     try { return !['[object NSNull]', '<null>'].includes(String(value)); }
@@ -87,6 +90,49 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   function field(map, name) {
     if (!present(map) || ['__proto__','constructor','prototype'].includes(name)) return undefined;
     return typeof map.objectForKey === 'function' ? map.objectForKey(name) : map[name];
+  }
+
+  function nativeBool(value) {
+    // MarginNote also exports these flags with ObjC signed-char encoding.
+    if (value === true || value === 1) return true;
+    if (value === false || value === 0) return false;
+    return null;
+  }
+  function hasUndoMethod(manager, name) {
+    try { return typeof manager?.[name] === 'function'; }
+    catch (_) { return false; }
+  }
+  function readUndoFlag(manager, name) {
+    let hasMethod = false;
+    try {
+      hasMethod = typeof manager?.[name] === 'function';
+      const value = hasMethod ? manager[name]() : undefined;
+      return {hasMethod, type: value === null ? 'null' : typeof value,
+        value: typeof value === 'boolean' || Number.isFinite(value) ? value : null};
+    } catch (_) { return {hasMethod, type:'throws', value:null}; }
+  }
+  function undoCenter() {
+    if (typeof JSB === 'undefined' || typeof JSB.defineClass !== 'function' ||
+        typeof NSNotificationCenter === 'undefined') return null;
+    const center = NSNotificationCenter.defaultCenter();
+    return typeof center?.addObserverSelectorName === 'function' && typeof center?.removeObserver === 'function'
+      ? center : null;
+  }
+  function watchUndoGroup(center, handler) {
+    if (!UndoGroupObserver) UndoGroupObserver = JSB.defineClass('MNKBSingleExcerptUndoObserver : NSObject', {
+      onUndoGroupNotification: function (notification) { self.undoGroupHandler?.(notification); },
+    });
+    const observer = UndoGroupObserver.new();
+    observer.undoGroupHandler = handler;
+    const stop = () => {
+      observer.undoGroupHandler = null;
+      center.removeObserver(observer);
+    };
+    try {
+      center.addObserverSelectorName(observer, 'onUndoGroupNotification:', undoGroupWillBegin);
+      center.addObserverSelectorName(observer, 'onUndoGroupNotification:', undoGroupDidEnd);
+    } catch (error) { stop(); throw error; }
+    return stop;
   }
 
   function assertDocumentNotebook(origin, topic, studySet, deps) {
@@ -381,16 +427,26 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     }
     if (list(initial.from.note.comments).length !== 0) rejectSource('source_has_comments');
     const ready = allowed();
-    const manager = deps.undoManager();
-    const alreadyGrouped = () => deps.undoDepth() > 0;
-    const canStartGroup = () => !alreadyGrouped() &&
-      typeof manager?.undoGrouping === 'function' && typeof manager?.undo === 'function' &&
-      typeof manager?.canUndo === 'function' && typeof manager?.canRedo === 'function' &&
-      manager.canUndo() === false && manager.canRedo() === false;
-    if (params.mode === 'preview') return {...details(initial),mode:'preview',mergeStatus:'previewed',changed:false,
-      canMerge:ready && canStartGroup(),writeErrorCode:!ready ? 'BRIDGE_MERGE_WRITE_DISABLED'
-        : canStartGroup() ? null : 'BRIDGE_MERGE_UNDO_UNAVAILABLE',
-      previewEvidence:[initial.targetDigest,initial.sourceDigest]};
+    let manager, center, undoDepth;
+    if (ready) {
+      try { manager = deps.undoManager(); } catch (_) {}
+      try { center = undoCenter(); } catch (_) {}
+      try { undoDepth = deps.undoDepth(); } catch (_) {}
+    }
+    const canUndo = readUndoFlag(manager,'canUndo'), canRedo = readUndoFlag(manager,'canRedo');
+    const undoDiagnostic = {undoDepth:Number.isSafeInteger(undoDepth) ? undoDepth : null,
+      hasManager:present(manager),hasUndoGrouping:hasUndoMethod(manager,'undoGrouping'),
+      hasUndo:hasUndoMethod(manager,'undo'),hasUndoGroupObserver:!!center,
+      hasCanUndo:canUndo.hasMethod,canUndoType:canUndo.type,canUndoValue:canUndo.value,
+      hasCanRedo:canRedo.hasMethod,canRedoType:canRedo.type,canRedoValue:canRedo.value};
+    const canStartGroup = undoDepth === 0 && undoDiagnostic.hasUndoGrouping && undoDiagnostic.hasUndo &&
+      !!center && nativeBool(canUndo.value) !== null && nativeBool(canRedo.value) !== null;
+    if (params.mode === 'preview') {
+      const writeErrorCode = !ready ? 'BRIDGE_MERGE_WRITE_DISABLED' : canStartGroup ? null : 'BRIDGE_MERGE_UNDO_UNAVAILABLE';
+      return {...details(initial),mode:'preview',mergeStatus:'previewed',changed:false,canMerge:writeErrorCode === null,
+        writeErrorCode,...(ready && !canStartGroup ? {undoDiagnostic} : {}),
+        previewEvidence:[initial.targetDigest,initial.sourceDigest]};
+    }
 
     if (params.previewRpcId === rpcId) fail('PREVIEW_MISMATCH');
     const preview = deps.readReceipt(deps.receiptPath(context,params.previewRpcId));
@@ -411,7 +467,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     }
     recheck(initial);
     const wrapped = deps.wrapNote(initial.target);
-    if (!canStartGroup() || typeof wrapped?.merge !== 'function' ||
+    if (!canStartGroup || typeof wrapped?.merge !== 'function' ||
         typeof template.moveCommentsArrToField !== 'function') fail('UNDO_UNAVAILABLE');
 
     const placement = initial.placement;
@@ -430,11 +486,36 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       }
     }
     journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,placement,previewEvidence:preview.previewEvidence});
-    let accepts = true, calls = 0, attempted = false, failure, added;
+    const actionName = 'MNKB mergeSingleExcerpt ' + rpcId;
+    let accepts = true, calls = 0, attempted = false, failure, added, stopWatching;
+    let opened = false, closed = false, obscured = false, inCallback = false;
+    function observeUndoGroup(notification) {
+      try {
+        if (notification.object !== manager) return;
+        // The host identifies the group with actionName and info.topicid.
+        const info = notification.userInfo;
+        const matches = text(field(info,'actionName')) === actionName &&
+          text(field(field(info,'info'),'topicid')) === studySet;
+        const begins = text(notification.name) === undoGroupWillBegin;
+        if (matches && begins && !opened && !calls) opened = true;
+        else if (matches && !begins && opened && calls && !closed && !inCallback) closed = true;
+        else if (matches || (calls && !inCallback)) obscured = true;
+      } catch (_) { obscured = true; }
+    }
+    function ownsUndoEntry() {
+      // canUndo alone could refer to a previous edit. The host must close
+      // this named group, with no later group observed on the same manager.
+      return closed && !obscured && deps.undoDepth() === 0 &&
+        nativeBool(readUndoFlag(manager,'canUndo').value) === true &&
+        nativeBool(readUndoFlag(manager,'canRedo').value) === false;
+    }
     try {
-      manager.undoGrouping('MNKB mergeSingleExcerpt ' + rpcId, studySet, () => {
+      try { stopWatching = watchUndoGroup(center,observeUndoGroup); } catch (_) { fail('UNDO_UNAVAILABLE'); }
+      manager.undoGrouping(actionName, studySet, () => {
         if (!accepts || ++calls !== 1) return;
+        inCallback = true;
         try {
+          if (!opened || obscured || deps.undoDepth() !== 0) fail('UNDO_UNAVAILABLE');
           initial = snapshot(placement);
           recheck(initial);
           const target = deps.wrapNote(initial.target);
@@ -478,13 +559,16 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           if (!template.moveCommentsArrToField(movedTarget,[index],'摘录',false)) fail('RESULT_UNVERIFIED');
           afterWrite(snapshot(placement),added);
         } catch (error) { failure = error; }
+        finally { inCallback = false; }
       });
       accepts = false;
       if (failure) throw failure;
       if (calls !== 1 || !attempted || added === undefined) fail('UNDO_NOT_ENTERED');
+      if (!ownsUndoEntry()) fail('RESULT_UNVERIFIED');
       if (deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       const persisted = snapshot(placement);
       afterWrite(persisted,added);
+      if (!ownsUndoEntry()) fail('RESULT_UNVERIFIED');
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
       return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
@@ -501,7 +585,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         }
         if (attempted && !matchesInitial(current)) {
           env.assertContext();
-          if (alreadyGrouped() || manager.canUndo() !== true || manager.canRedo() !== false) fail('ROLLBACK_UNVERIFIED');
+          if (!ownsUndoEntry()) fail('ROLLBACK_UNVERIFIED');
           manager.undo();
           current = snapshot(placement);
           if (!matchesInitial(current) || deps.saveDatabase() === false) fail('ROLLBACK_UNVERIFIED');
@@ -519,6 +603,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         mergeEvidence:[initial.targetDigest,initial.sourceDigest]};
       error.afterJournal = () => journal('closed');
       throw error;
+    } finally {
+      try { stopWatching?.(); } catch (_) {}
     }
 
     function matchesInitial(snap) {

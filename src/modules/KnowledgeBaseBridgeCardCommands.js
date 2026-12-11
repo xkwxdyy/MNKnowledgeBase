@@ -319,7 +319,7 @@
       getMindMapNodes: () => MNUtil.mindmapView?.mindmapNodes,
       getApplication: () => MNUtil.app,
       getMedia: hash => MNUtil.getMediaByHash(hash),
-      undoDepth: () => MNUtil._undoGroupingDepth || 0,
+      undoDepth: () => MNUtil._undoGroupingDepth ?? 0,
       refreshStudySet: id => MNUtil.app.refreshAfterDBChanged(id),
       detachSource: (source, target, parent) => MNNote.detachMergedSourceFromParent(source, target, parent),
       undoManager: () => UndoManager.sharedInstance(),

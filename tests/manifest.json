@@ -168,6 +168,7 @@
     "unified-knowledge-index-regression.js"
   ],
   "integration": [
+    "bridge-merge-python-receipt-regression.js",
     "definition-concept-toolbar-regression.js",
     "ai-card-search-model-rerank-regression.js",
     "dangerous-path-logging-regression.js",

@@ -26,7 +26,7 @@ npm test
 npm run test:integration
 ```
 
-运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`mntoolbar` 可指向包含 `xdyy_custom_actions_registry.js` 的插件目录或它的父目录。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。
+运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager`、`mathresearchos` 和 `internal`。`mntoolbar` 可指向包含 `xdyy_custom_actions_registry.js` 的插件目录或它的父目录。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。`mathresearchos` 指向包含 `system/scripts` 的 MathResearchOS 根目录，供 `bridge-merge-python-receipt-regression.js` 通过 Python 3 验证真实 CLI 的回执对账与提交拦截。
 
 该入口仅验证已配置源码的互操作契约。缺少路径配置时，测试明确失败；公开持续集成不运行该套件，不要求访问私有源码。
 
@@ -58,6 +58,8 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 `mergeSingleExcerpt` 只接受显式卡片命令，默认把唯一指定的物理摘录放在原生评论首槽。使用真正的物理 ID，在独立普通控制卡上先提交 `mnknowledgebase?action=mergeSingleExcerpt&mode=preview&noteId=<HOST>&sourceNoteId=<PHYSICAL_ID>`。文档摘录与学习集脑图卡分属两个原生身份时，插件核对当前学习集映射及引用卡反向指向的物理 ID。预检只写回执元数据。提交时同一控制卡另用编号，将 `mode` 改为 `merge`，加入 `previewRpcId`，并将预检中的 `targetRevision`、`targetCommentCount`、`targetChildIdsHash` 和 `targetSubtreeHash` 分别原样编码为 `expectedTargetRevision`、`expectedTargetCommentCount`、`expectedChildIdsHash` 和 `expectedTargetSubtreeHash`。成功和错误终态均回显可唯一解析的顶层 `mode`。外部评论列表的修订号不用于该命令。核对实际物理归属、首槽及原证明子树。遇到 `requiresUndo:true` 时保留现场及未决记录，先在隔离环境对账或执行获准的原生撤销，再读取原对象并核验恢复。
 
 **主库启用前必先在隔离学习集完成一次真机合并与撤销首验。** 写入许可位于当前数据库的 `data/mnkb-organization/bridge-rpc/merge-single-excerpt-allow.json`，格式为含 `entries` 数组的对象。由本机维护者在许可中登记学习集、`scope`、宿主 `appVersion`、`appBuild`、`platform` 和验包报告中的 `candidateFingerprint`。首验仅登记 `scope=isolated`，实机确认相同构建和包后才可登记 `verified`。公开包、未授权构建、换包以及缺少验真字段均保持禁止写入。候选构建和离线回归与实机验收分别记录。
+
+既有撤销与重做记录允许通过预检。合并时，插件按请求组名和学习集核对原生撤销组通知。确认本组关闭且其后没有其他分组后，才允许在失败时执行一次撤销，并在保存前后核对原始快照。预检若返回 `writeErrorCode: "BRIDGE_MERGE_UNDO_UNAVAILABLE"`，`undoDiagnostic` 记录分组深度、接口可用性和宿主撤销查询的类型及标量值。
 
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 

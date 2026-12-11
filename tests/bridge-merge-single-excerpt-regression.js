@@ -11,14 +11,11 @@ global.KnowledgeBaseMergeTransaction = require(resolveRuntimePath('KnowledgeBase
 require(resolveRuntimePath('KnowledgeBaseOrganizationRuntime.js'));
 const moduleSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeMergeSingleExcerpt.js'), 'utf8');
 const fingerprint = 'a'.repeat(64);
-function loadMerge(value) {
-  vm.runInThisContext(moduleSource.replace(/const candidateStamp = [^\n]+;/,
-    `const candidateStamp = ${JSON.stringify({fingerprint:value})};`));
-}
+const undoBegin = 'MbUndoManagerWillBeginUndoGroupNotification';
+const undoEnd = 'MbUndoManagerDidEndUndoGroupNotification';
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 function fixture() {
-  loadMerge(fingerprint);
   const metadata = {}, files = new Map(), objects = new Map(), event = [];
   const control = {noteId:'CONTROL',notebookId:'BOOK',options:{[bridge.ADDON_OPTIONS_KEY]:metadata},
     setAddonValueForKey(value,k) { if (value === null) delete metadata[k]; else metadata[k] = value; return true; }};
@@ -50,6 +47,69 @@ function fixture() {
   const book = {topicId:'BOOK',flags:2,options:{bookGroupNotes:{}}};
   const notebooks = new Map([[book.topicId,book]]);
   const f = {host,source,oldParent,siblings,objects,files,event,stats,app,proof,control,metadata,note,book,notebooks};
+  const observers = new Map();
+  const center = {
+    addObserverSelectorName(observer,selector,name) {
+      assert.equal(selector,'onUndoGroupNotification:');
+      if (f.observerFailure === name) throw new Error('observer registration failed');
+      observers.set(name,observer);
+    },
+    removeObserver(observer) {
+      for (const [name,current] of observers) if (current === observer) observers.delete(name);
+    },
+  };
+  const nativeJSB = {defineClass(signature, methods) {
+    assert.equal(signature,'MNKBSingleExcerptUndoObserver : NSObject');
+    return {new:()=>Object.create(methods)};
+  }};
+  let scope;
+  function loadMerge(value) {
+    scope = vm.createContext({
+      KnowledgeBaseSummaryCard,KnowledgeBaseMergeTransaction,KnowledgeBaseOrganizationRuntime,
+      JSB:nativeJSB,NSNotificationCenter:{defaultCenter:()=>f.missingObserver ? null : center},
+    });
+    vm.runInContext(moduleSource.replace(/const candidateStamp = [^\n]+;/,
+      `const candidateStamp = ${JSON.stringify({fingerprint:value})};`), scope);
+    global.KnowledgeBaseBridgeMergeSingleExcerpt = scope.KnowledgeBaseBridgeMergeSingleExcerpt;
+  }
+  loadMerge(fingerprint);
+  const objcMap = values => ({objectForKey:name=>values[name]});
+  function notify(name, label, study, sender = manager) {
+    const observer = observers.get(name);
+    if (!observer) return;
+    const prior = scope.self;
+    scope.self = observer;
+    try { observer.onUndoGroupNotification({name,object:sender,
+      userInfo:objcMap({actionName:label,info:objcMap({topicid:study}),runLoop:1})}); }
+    finally { scope.self = prior; }
+  }
+  const flag = value => f.numericUndo ? Number(value) : value;
+  let redo = false;
+  const manager = {
+    canUndo:()=>flag(hasUndo || !!f.oldUndo),
+    canRedo:()=>flag(redo || (!hasUndo && !!f.oldRedo)),
+    undoGrouping(label, study, fn) {
+      stats.groups++; before = recordsBefore();
+      if (!f.missingOpen) notify(undoBegin,label,study);
+      if (f.inGroup) f.inGroup();
+      if (f.late) { f.lateCallback = fn; return; }
+      fn(); if (f.twice) fn();
+      if (!f.unknownUndo) notify(undoEnd,f.foreignClose ? 'other edit' : label,
+        f.wrongStudyClose ? 'OTHER' : study,f.wrongSenderClose ? {} : manager);
+      f.afterGrouping?.();
+    },
+    undo() {
+      stats.undo++;
+      if (!hasUndo) { f.oldUndo = false; f.undidPriorEdit = true; return; }
+      hasUndo = false;
+      redo = true;
+      for (const [item,old] of before) {
+        for (const k of Object.keys(item)) if (!(k in old)) delete item[k];
+        Object.assign(item,old);
+      }
+      f.afterUndo?.();
+    },
+  };
   host.merge = item => {
     assert.equal(item,source);
     stats.merges++; event.push('merge');
@@ -84,23 +144,7 @@ function fixture() {
       parent.childNotes = parent.childNotes.filter(n=>n!==item);
       item.parentNote = null; return true;
     },
-    undoManager:()=>({
-      canUndo:()=>hasUndo || !!f.oldUndo,canRedo:()=>false,
-      undoGrouping(_label,_study,fn) {
-        stats.groups++; before = recordsBefore();
-        if (f.inGroup) f.inGroup();
-        if (f.late) { f.lateCallback = fn; return; }
-        fn(); if(f.twice) fn();
-      },
-      undo() {
-        stats.undo++; hasUndo = false;
-        for (const [item,old] of before) {
-          for (const k of Object.keys(item)) if (!(k in old)) delete item[k];
-          Object.assign(item,old);
-        }
-        f.afterUndo?.();
-      },
-    }),
+    undoManager:()=>manager,
     saveDatabase() {
       stats.saves++;event.push('save');
       if (stats.saves === 1) f.afterFirstSave?.();
@@ -110,10 +154,11 @@ function fixture() {
     logError:()=>{},
   };
   return Object.assign(f,{
-    deps, permit,
+    deps, permit, manager, notify, loadMerge,
     run(message, requested = 'rpc-' + ++serial) {
       Object.assign(metadata,{bridgeRpcId:requested,bridgeRpcMessage:message,bridgeRpcPending:'1'});
       const result = bridge.runCardCommandForNote({},bridge.COMMAND_ID,control.noteId,deps);
+      assert.equal(observers.size,0);
       assert.equal(metadata.bridgeRpcResultId,requested);
       assert.equal(metadata.bridgeRpcPending,undefined);
       return {ok:result,receipt:JSON.parse(metadata.bridgeRpcResult),message,requested};
@@ -135,6 +180,51 @@ if (require.main !== module) {
   return;
 }
 const zeroBusinessWrites = f => assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0});
+for (const [label,flags] of [
+  ['signed-char BOOL on empty stacks',{numericUndo:true}],
+  ['control staging adds an undo before commit',{numericUndo:true}],
+  ['previous user undo',{oldUndo:true}],
+  ['previous user undo and redo',{numericUndo:true,oldUndo:true,oldRedo:true}],
+]) test(label+' permits an isolated merge',()=>{
+  const f = Object.assign(fixture(),flags), before = f.preview();
+  assert.equal(before.receipt.canMerge,true);
+  assert.equal(before.receipt.writeErrorCode,null);
+  assert.equal(before.receipt.undoDiagnostic,undefined);
+  zeroBusinessWrites(f);
+  if (label === 'control staging adds an undo before commit') f.oldUndo = true;
+  assert.equal(f.execute(before).receipt.mergeStatus,'merged');
+  assert.equal(f.stats.undo,0);
+  assert.equal(f.host.comments[0].noteid,'EXCERPT');
+});
+test('an undo rejection serializes scalar host diagnostics without probing a write',()=>{
+  const f = Object.assign(fixture(),{numericUndo:true,nested:true,oldUndo:true});
+  const receipt = f.preview().receipt;
+  assert.equal(receipt.canMerge,false);
+  assert.equal(receipt.writeErrorCode,'BRIDGE_MERGE_UNDO_UNAVAILABLE');
+  assert.deepEqual(receipt.undoDiagnostic,{
+    undoDepth:1,hasManager:true,hasUndoGrouping:true,hasUndo:true,hasUndoGroupObserver:true,
+    hasCanUndo:true,canUndoType:'number',canUndoValue:1,hasCanRedo:true,canRedoType:'number',canRedoValue:0,
+  });
+  assert.deepEqual(f.files.get(receipt.rpcId).undoDiagnostic,receipt.undoDiagnostic);
+  f.nested = false;
+  const recursive = {secret:'private host object'};
+  recursive.circular = recursive;
+  f.manager.canUndo = () => recursive;
+  f.manager.canRedo = () => { throw new Error('private native error'); };
+  const rejected = f.preview().receipt;
+  assert.equal(rejected.canMerge,false);
+  assert.deepEqual(rejected.undoDiagnostic,{...receipt.undoDiagnostic,undoDepth:0,
+    canUndoType:'object',canUndoValue:null,canRedoType:'throws',canRedoValue:null});
+  f.missingObserver = true;
+  f.deps.undoManager = () => { throw new Error('unavailable'); };
+  const missing = f.preview().receipt.undoDiagnostic;
+  assert.equal(missing.hasManager,false);
+  assert.equal(missing.hasUndo,false);
+  assert.equal(missing.hasUndoGroupObserver,false);
+  assert.equal(missing.hasCanUndo,false);
+  assert.equal(missing.canUndoValue,null);
+  zeroBusinessWrites(f);
+});
 test('previews native revision and merges only the specified excerpt before the header',()=>{
   const f=fixture(), preview=f.preview('host','excerpt');
   assert(preview.ok); assert.match(preview.receipt.targetRevision,/opaque\/\+/); zeroBusinessWrites(f);
@@ -154,9 +244,8 @@ test('previews native revision and merges only the specified excerpt before the 
 for (const [label,change,code] of [
   ['same version different build',f=>f.app.build='51008','WRITE_DISABLED'],
   ['missing build',f=>delete f.app.build,'WRITE_DISABLED'],
-  ['same protocol replacement package',()=>loadMerge('b'.repeat(64)),'WRITE_DISABLED'],
+  ['same protocol replacement package',f=>f.loadMerge('b'.repeat(64)),'WRITE_DISABLED'],
   ['different platform',f=>f.app.osType=0,'WRITE_DISABLED'],
-  ['existing undo stack',f=>f.oldUndo=true,'UNDO_UNAVAILABLE'],
   ['nested undo',f=>f.nested=true,'UNDO_UNAVAILABLE'],
   ['same count edit',f=>f.host.comments[1].text='new','TARGET_CHANGED'],
   ['same children different order',f=>f.host.childNotes.reverse(),'TARGET_CHANGED'],
@@ -554,11 +643,60 @@ test('merge modes are correlated in source, preclaim validation and commit error
   assert.equal(duplicate.mode,undefined);
 
   const preview = f.preview();
-  f.oldUndo = true;
+  f.nested = true;
   const commit = f.execute(preview).receipt;
   assert.equal(commit.errorCode,'BRIDGE_MERGE_UNDO_UNAVAILABLE');
   assert.equal(commit.mode,'merge');
   zeroBusinessWrites(f);
+});
+test('a failed write with numeric flags undoes its own group once and preserves the prior undo entry',()=>{
+  const f = Object.assign(fixture(),{numericUndo:true,oldUndo:true,failMove:true});
+  const prior = structuredClone(f.host.comments);
+  const {receipt} = f.execute(f.preview());
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_RESULT_UNVERIFIED');
+  assert.equal(receipt.changed,false);
+  assert.equal(receipt.requiresUndo,false);
+  assert.equal(f.stats.undo,1);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,0);
+  assert.deepEqual(f.host.comments,prior);
+  assert.equal(f.manager.canUndo(),1);
+  assert.equal(f.manager.canRedo(),1);
+  assert.equal(f.undidPriorEdit,undefined);
+});
+test('a native no-op leaves the prior undo entry untouched',()=>{
+  const f = Object.assign(fixture(),{numericUndo:true,oldUndo:true,noMerge:true});
+  const {receipt} = f.execute(f.preview());
+  assert.equal(receipt.changed,false);
+  assert.equal(receipt.requiresUndo,false);
+  assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
+  assert.equal(f.manager.canUndo(),1);
+});
+for (const change of ['unknownUndo','foreignClose','wrongStudyClose','wrongSenderClose','newerGroup']) {
+  test(change+' never consumes a previous user edit',()=>{
+    const f = Object.assign(fixture(),{oldUndo:true,failMove:true,[change]:true});
+    if (change === 'newerGroup') f.afterGrouping = () => {
+      f.notify(undoBegin,'user edit','BOOK');
+      f.notify(undoEnd,'user edit','BOOK');
+    };
+    const preview = f.preview(), {receipt} = f.execute(preview);
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+    assert.equal(receipt.changed,null);
+    assert.equal(receipt.requiresUndo,true);
+    assert.equal(f.stats.merges,1);
+    assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
+    assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
+  });
+}
+test('a missing open event or an observer registration failure leaves business state untouched',()=>{
+  for (const flags of [{missingOpen:true},{observerFailure:undoEnd}]) {
+    const f = Object.assign(fixture(),{oldUndo:true,...flags});
+    const {receipt} = f.execute(f.preview());
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_UNDO_UNAVAILABLE');
+    assert.equal(receipt.changed,false);
+    assert.equal(f.stats.merges+f.stats.undo+f.stats.saves,0);
+    assert.equal(f.undidPriorEdit,undefined);
+  }
 });
 for (const field of ['badChild','badPosition','badEmptyPrimary','failMove','failSaveOnce','twice'])
   test(field+' restores native objects and leaves no success receipt',()=>{
@@ -621,6 +759,7 @@ for (const [label,arrange] of protectionCases) for (const phase of ['inGroup','o
 }
 test('rollback cannot close the intent if the old excerpt owner still differs after undo',()=>{
   const f=fixture(), mutate=changeExistingExcerptOwner(f), preview=f.preview();
+  f.oldUndo=true; f.numericUndo=true;
   f.onMerge=mutate; f.afterUndo=mutate;
   const {receipt}=f.execute(preview);
   assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
@@ -628,4 +767,5 @@ test('rollback cannot close the intent if the old excerpt owner still differs af
   assert.equal(f.stats.undo,1);
   assert.equal(f.stats.saves,0);
   assert.equal(f.stats.refreshes,0);
+  assert.equal(f.manager.canUndo(),1);
 });
