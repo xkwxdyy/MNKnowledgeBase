@@ -673,7 +673,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       save(file, {...base, state: 'running'}, deps);
       let result, settle;
       try {
-        const {afterJournal, ...merged} = merge.run({...params, mode: 'merge', previewRpcId,
+        const {afterJournal, ...merged} = await merge.run({...params, mode: 'merge', previewRpcId,
           expectedTargetRevision: preview.targetRevision, expectedTargetCommentCount: preview.targetCommentCount,
           expectedChildIdsHash: preview.targetChildIdsHash, expectedTargetSubtreeHash: preview.targetSubtreeHash},
         {...env, rpcId, file});

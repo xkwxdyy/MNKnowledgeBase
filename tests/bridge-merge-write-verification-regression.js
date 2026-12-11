@@ -142,3 +142,52 @@ test('a closing error does not override an earlier callback error',()=>{
     assert.equal(f.stats.undo+f.stats.saves+f.stats.refreshes,0);
   }
 });
+
+test('the Bridge leaves the receipt pending while the native refresh is queued',async ()=>{
+  const {f,originalView} = delayedDocumentView();
+  f.keepStaleView = true;
+  const preview = f.previewDocument();
+  let publishProjection;
+  f.deps.waitForMergeView = () => new Promise(resolve => {
+    publishProjection = () => {
+      f.projected = originalView.filter(node=>node.note !== f.source);
+      resolve();
+    };
+  });
+  f.waitForTerminal = () => new Promise(setImmediate);
+  const pending = f.execute(preview);
+  assert.equal(f.metadata.bridgeRpcStatus,'running');
+  assert.equal(f.metadata.bridgeRpcResultId,undefined);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,1);
+  publishProjection();
+  const {receipt} = await pending;
+  assert.equal(receipt.mergeStatus,'merged',JSON.stringify(receipt));
+  assert.equal(f.metadata.bridgeRpcStatus,'completed');
+  assert.equal(f.stats.refreshes,1);
+});
+
+for (const invalidAfterDelay of [false,true]) test('deferred verification never undoes a late failure '+invalidAfterDelay,async ()=>{
+  const {f,originalView} = delayedDocumentView();
+  f.keepStaleView = true;
+  const preview = f.previewDocument();
+  let waits = 0;
+  f.deps.waitForMergeView = async () => {
+    waits++;
+    if (invalidAfterDelay) {
+      f.projected = originalView.filter(node=>node.note !== f.source);
+      f.host.comments[0].commentId = 'later user edit';
+    }
+  };
+  f.waitForTerminal = () => new Promise(setImmediate);
+  const {receipt} = await f.execute(preview);
+  assert.equal(waits,invalidAfterDelay ? 1 : 4);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(receipt.changed,null);
+  assert.equal(receipt.requiresUndo,true);
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'mindmap_root_order');
+  assert.equal(receipt.mergeDiagnostic.followupFailedChecks,invalidAfterDelay ? 'link_payload' : 'mindmap_root_order');
+  assert.equal(f.stats.undo,0);
+  assert.equal(f.stats.saves,1);
+  assert.equal(f.stats.refreshes,1);
+});

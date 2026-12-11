@@ -152,6 +152,7 @@ function fixture() {
       return !(f.failSaveOnce && stats.saves === 1);
     },
     refreshStudySet() { stats.refreshes++;event.push('refresh'); },
+    waitForMergeView:undefined,
     logError:()=>{},
   };
   return Object.assign(f,{
@@ -159,10 +160,13 @@ function fixture() {
     run(message, requested = 'rpc-' + ++serial) {
       Object.assign(metadata,{bridgeRpcId:requested,bridgeRpcMessage:message,bridgeRpcPending:'1'});
       const result = bridge.runCardCommandForNote({},bridge.COMMAND_ID,control.noteId,deps);
-      assert.equal(observers.size,0);
-      assert.equal(metadata.bridgeRpcResultId,requested);
-      assert.equal(metadata.bridgeRpcPending,undefined);
-      return {ok:result,receipt:JSON.parse(metadata.bridgeRpcResult),message,requested};
+      const receipt = () => {
+        assert.equal(observers.size,0);
+        assert.equal(metadata.bridgeRpcResultId,requested);
+        assert.equal(metadata.bridgeRpcPending,undefined);
+        return {ok:result,receipt:JSON.parse(metadata.bridgeRpcResult),message,requested};
+      };
+      return f.waitForTerminal ? f.waitForTerminal().then(receipt) : receipt();
     },
     preview(target = 'HOST',physical = 'EXCERPT') {
       return f.run(`mnknowledgebase?action=mergeSingleExcerpt&noteId=${target}&sourceNoteId=${physical}&mode=preview`);

@@ -9,8 +9,9 @@ assert(root && path.isAbsolute(root), 'MNKB_PROJECT_ROOTS must provide an absolu
 const f = Object.assign(fixture(),{nested:true,numericUndo:true,oldUndo:true});
 const {receipt} = f.preview();
 const writing = Object.assign(fixture(),{oldUndo:true,failMove:true});
-const preview = writing.preview().receipt;
-const merged = writing.execute({receipt:preview,message:preview.requestMessage}).receipt;
+const writingPreview = writing.preview();
+const {receipt:preview} = writingPreview;
+const {receipt:merged} = writing.execute(writingPreview);
 const result = spawnSync('python3',['-B','-c',String.raw`
 import json
 import sys

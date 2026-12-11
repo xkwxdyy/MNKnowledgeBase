@@ -321,6 +321,7 @@
       getMedia: hash => MNUtil.getMediaByHash(hash),
       undoDepth: () => MNUtil._undoGroupingDepth ?? 0,
       refreshStudySet: id => MNUtil.app.refreshAfterDBChanged(id),
+      waitForMergeView: () => MNUtil.delay(0.25),
       detachSource: (source, target, parent) => MNNote.detachMergedSourceFromParent(source, target, parent),
       undoManager: () => UndoManager.sharedInstance(),
       saveDatabase: () => Database.sharedInstance().savedb(),
@@ -673,7 +674,7 @@
         const current = deps.context(owner);
         if (current?.database !== request.context.database || current?.studySetId !== request.context.studySetId) return false;
         const result = resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
-        if (request.params.action === 'refreshSearchCardIndex' && typeof result?.then === 'function') {
+        if (typeof result?.then === 'function') {
           asynchronous = true;
           void result.catch(deps.logError).finally(release);
           return true;

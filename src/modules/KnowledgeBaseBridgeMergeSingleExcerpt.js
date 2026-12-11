@@ -212,8 +212,13 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const database = env.context.database;
     if (activeDatabases.has(database)) fail('RECONCILIATION_REQUIRED');
     activeDatabases.add(database);
-    try { return runExclusive(params,env); }
-    finally { activeDatabases.delete(database); }
+    const release = () => { activeDatabases.delete(database); };
+    let waiting = false;
+    try {
+      const result = runExclusive(params,env);
+      waiting = typeof result?.then === 'function';
+      return waiting ? result.finally(release) : result;
+    } finally { if (!waiting) release(); }
   }
   function runExclusive(params, env) {
     const { deps, context, anchorId, rpcId, save, getTarget, assertControl } = env;
@@ -224,6 +229,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const template = deps.getTemplate();
     const protectedRead = KnowledgeBaseSummaryCard;
     let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null;
+    let viewStillStale = false;
     let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
 
     function verify(checks, code = 'RESULT_UNVERIFIED') {
@@ -256,9 +262,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         verify({model_view_root_membership:same(members(roots),members(projected))},'NATIVE_STATE_UNAVAILABLE');
         return projected;
       }
-      const {expected, stale} = transition;
-      verify({model_root_membership:same(members(roots),members(expected)),
-        mindmap_root_order:same(projected,expected) || (stale && same(projected,stale))},'NATIVE_STATE_UNAVAILABLE');
+      const {expected, stale, waitingFor} = transition;
+      const modelMatches = same(members(roots),members(expected));
+      const viewMatches = same(projected,expected);
+      viewStillStale = modelMatches && !viewMatches && !!waitingFor && same(projected,waitingFor);
+      verify({model_root_membership:modelMatches,
+        mindmap_root_order:viewMatches || (stale && same(projected,stale))},'NATIVE_STATE_UNAVAILABLE');
       // During the write, the prior projection may still include the retired
       // source. All other membership and ordering changes remain invalid.
       return expected;
@@ -541,6 +550,28 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         nativeBool(readUndoFlag(manager,'canUndo').value) === true &&
         nativeBool(readUndoFlag(manager,'canRedo').value) === false && !polluted;
     }
+    function unverifiedRollback(error, diagnostic) {
+      const unknown = new Error('BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+      unknown.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,
+        changed:null,requiresUndo:true,mergeDiagnostic:diagnostic};
+      return unknown;
+    }
+    async function waitForProjection(firstError, verifyRefreshed) {
+      const first = mergeDiagnostic(firstError);
+      let error = firstError;
+      // The native refresh observer can schedule its mind-map update 0.2 s
+      // later. Once yielding, the original undo entry can no longer be trusted.
+      for (let attempt = 0; attempt < 4 && viewStillStale; attempt++) {
+        viewStillStale = false;
+        failedChecks = null;
+        try {
+          await deps.waitForMergeView();
+          return verifyRefreshed();
+        } catch (later) { error = later; }
+      }
+      const last = mergeDiagnostic(error);
+      throw unverifiedRollback(error,{...first,followupCauseError:last.causeError,followupFailedChecks:last.failedChecks});
+    }
     try {
       stage = 'undo_group_open';
       try { stopWatching = watchUndoGroup(center,observeUndoGroup); } catch (_) { fail('UNDO_UNAVAILABLE'); }
@@ -618,11 +649,18 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       verify({undo_group_closed:groupClosed()});
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
-      stage = 'after_refresh';
-      const persisted = snapshot(placement,{expected:expectedRoots});
-      afterWrite(persisted,added);
-      return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
-        mergeEvidence:[persisted.targetDigest,persisted.sourceDigest],afterJournal:() => journal('closed')};
+      const verifyRefreshed = () => {
+        stage = 'after_refresh';
+        const persisted = snapshot(placement,{expected:expectedRoots,waitingFor:initial.projectedRoots});
+        afterWrite(persisted,added);
+        return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
+          mergeEvidence:[persisted.targetDigest,persisted.sourceDigest],afterJournal:() => journal('closed')};
+      };
+      try { return verifyRefreshed(); }
+      catch (error) {
+        if (!viewStillStale || typeof deps.waitForMergeView !== 'function') throw error;
+        return waitForProjection(error,verifyRefreshed);
+      }
     } catch (error) {
       accepts = false;
       error = failure || error;
@@ -646,12 +684,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         }
         restored = !attempted || matchesInitial(current);
       } catch (_) { restored = false; }
-      if (!restored) {
-        const unknown = new Error('BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
-        unknown.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:null,requiresUndo:true,
-          mergeDiagnostic:diagnostic};
-        throw unknown;
-      }
+      if (!restored) throw unverifiedRollback(error,diagnostic);
       error.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:false,requiresUndo:false,
         mergeEvidence:[initial.targetDigest,initial.sourceDigest],mergeDiagnostic:diagnostic};
       error.afterJournal = () => journal('closed');

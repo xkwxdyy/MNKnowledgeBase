@@ -129,7 +129,7 @@ var KnowledgeBaseBridgeResults = (() => {
       if (params.invalid) throw new Error('BRIDGE_INVALID_PARAMS');
       if (terminal) {
         const result = runTerminal(params, env);
-        if (params.action === 'refreshSearchCardIndex' && typeof result?.then === 'function') {
+        if (typeof result?.then === 'function') {
           return result.then(completed, failed).then(publishReceipt);
         }
         completed(result);
