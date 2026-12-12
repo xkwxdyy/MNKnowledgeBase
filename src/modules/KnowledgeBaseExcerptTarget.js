@@ -317,9 +317,13 @@ var KnowledgeBaseExcerptTarget = (() => {
       }
       for (const seen of path) connected.add(seen);
     }
-    const roots = inventory.roots(view.mapId);
-    check(equal(view.mapId ? view.rootOrder : view.rootOrder.slice().sort(),roots),
-      view.mapId ? 'view_root_order' : 'model_view_root_membership');
+    // Native projection order reflects rendering and selection. The model
+    // keeps the entry card's child order independently in inventory.roots().
+    const roots = new Set(inventory.roots(view.mapId));
+    const projected = new Set(view.rootOrder);
+    check(projected.size === view.rootOrder.length && projected.size === roots.size &&
+      [...projected].every(id => roots.has(id)),
+      'model_view_root_membership');
     check([view.focusId,view.visibleFocusId].every(noteId => !noteId || inventory.byId.has(noteId)),
       'view_map_membership');
     return view;

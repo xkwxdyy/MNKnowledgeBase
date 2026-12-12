@@ -231,6 +231,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const template = deps.getTemplate();
     const protectedRead = KnowledgeBaseSummaryCard, positions = targetAPI();
     let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null;
+    let changedFields = [];
     let viewStillStale = false;
     let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
 
@@ -243,7 +244,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     function mergeDiagnostic(error) {
       const message = error?.message;
       const causeError = typeof message === 'string' && message ? message.slice(0,256) : 'Error';
-      return {stage,causeError,failedChecks,opened,closed,polluted,emptyUndoStacks,modelRootCount,mindmapRootCount};
+      return {stage,causeError,failedChecks,opened,closed,polluted,emptyUndoStacks,modelRootCount,mindmapRootCount,
+        ...(changedFields.length ? {changedFields} : {})};
     }
 
     function position(readPosition, code = 'NATIVE_STATE_UNAVAILABLE') {
@@ -367,9 +369,13 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const ancestry = note => position(() => positions.ancestry(note,inventory,read));
       const hostPath = ancestry(target);
       const tree = KnowledgeBaseOrganizationRuntime.bridgeSubtree(target, read, children);
+      // Keep the ordered tree in the persisted reconciliation digest byte-compatible.
+      const proofs = [];
       for (const [, , node] of tree) {
         const raw = read(node.noteId);
         node.mapId = positions.mapIdOf(raw);
+        if (node.noteId !== id(target)) proofs.push([raw.noteTitle,raw.colorIndex,raw.fillIndex,
+          KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(raw),protectedRead.readRows(raw)]);
         verify({host_subtree:same(inventory.shapes.get(node.noteId),positions.shape(raw)) &&
           same(inventory.childIds(node.noteId),node.childIds)},'NATIVE_STATE_UNAVAILABLE');
       }
@@ -429,7 +435,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         originalExcerpts.every(([, , owners]) => !owners || (
           owners.map(key).includes(key(id(target))) && owners.every(owner => !owner || key(owner) === key(id(target)))));
       assertControl();
-      return {target,from,sourceId,physicalId,parent,parentId,placement,view,partitions,hostPath,sourcePath,sourceMap,classification,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
+      return {target,from,sourceId,physicalId,parent,parentId,placement,view,partitions,hostPath,sourcePath,sourceMap,classification,matches,targetMeta,targetProof,sourceProof,tree,proofs,targetState,protectedStateValid,
         targetDigest:hash(deps,[...targetProof,view]),sourceDigest:hash(deps,sourceProof)};
     }
     const details = snap => ({
@@ -441,6 +447,22 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       targetChildIdsHash:hash(deps,snap.tree[0][1].slice().sort()),
       targetSubtreeHash:hash(deps,snap.tree.map(([nodeId,childIds]) => [nodeId,childIds])),
     });
+    function previewChecks(snap) {
+      const [metadata,subtree,rows,excerpts,path,partitions] = snap.targetProof;
+      const {mapId,nodes,selectionIds,focusId,visibleFocusId} = snap.view;
+      const isControl = row => key(row[0]) === key(anchorId);
+      // Publishing a receipt can reorder its control node between RPCs.
+      // Keep its membership and parent, and the order of every other node.
+      return {
+        host_metadata:hash(deps,metadata),host_subtree:hash(deps,[subtree,snap.proofs]),host_comments:hash(deps,rows),
+        existing_excerpts:hash(deps,excerpts),ancestor_path:hash(deps,path),partition_membership:hash(deps,partitions),
+        active_view:hash(deps,[mapId,nodes.find(isControl) ?? null,nodes.filter(row => !isControl(row)),
+          selectionIds,focusId,visibleFocusId]),
+        source_placement:hash(deps,snap.sourceProof.slice(3,6)),
+        source_mapping:snap.from.originProof ? hash(deps,[snap.sourceId,text(snap.from.note.originNoteId),
+          snap.sourceProof[1],snap.sourceProof[6],snap.from.originProof[4],snap.from.originOwners]) : null,
+      };
+    }
     function allowed() {
       try {
         const app = deps.getApplication();
@@ -514,9 +536,10 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       !!center && nativeBool(canUndo.value) !== null && nativeBool(canRedo.value) !== null;
     if (params.mode === 'preview') {
       const writeErrorCode = !ready ? 'BRIDGE_MERGE_WRITE_DISABLED' : canStartGroup ? null : 'BRIDGE_MERGE_UNDO_UNAVAILABLE';
+      const checks = previewChecks(initial);
       return {...details(initial),mode:'preview',mergeStatus:'previewed',changed:false,canMerge:writeErrorCode === null,
         writeErrorCode,...(ready && !canStartGroup ? {undoDiagnostic} : {}),
-        previewEvidence:[initial.targetDigest,initial.sourceDigest]};
+        previewEvidence:[hash(deps,checks),initial.sourceDigest],previewChecks:checks};
     }
 
     if (params.previewRpcId === rpcId) fail('PREVIEW_MISMATCH');
@@ -529,10 +552,21 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         preview.state !== 'completed' || preview.action !== params.action || preview.mode !== 'preview' ||
         preview.evidenceVersion !== evidenceVersion || preview.canMerge !== true || preview.mergeStatus !== 'previewed' || preview.studySetId !== studySet || preview.targetNoteId !== id(initial.target) ||
         preview.sourceNoteId !== initial.physicalId || !same(signature(preview),proposed) ||
-        !Array.isArray(preview.previewEvidence)) fail('PREVIEW_MISMATCH');
+        !Array.isArray(preview.previewEvidence) || !preview.previewChecks) fail('PREVIEW_MISMATCH');
     if (!ready) fail('WRITE_DISABLED');
-    function recheck(snap) {
-      if (!same(signature(details(snap)),proposed) || preview.previewEvidence[0] !== snap.targetDigest) fail('TARGET_CHANGED');
+    function recheck(snap, transactionView) {
+      const fields = ['target_revision','comment_count','child_ids','subtree'];
+      const current = signature(details(snap)), checks = previewChecks(snap);
+      changedFields = fields.filter((_,index) => current[index] !== proposed[index]);
+      changedFields.push(...Object.keys(checks).filter(field => checks[field] !== preview.previewChecks[field] ||
+        (field === 'active_view' && transactionView && !same(transactionView,snap.view))));
+      if (!changedFields.length && preview.previewEvidence[0] !== hash(deps,checks))
+        changedFields.push('preview_evidence');
+      if (changedFields.length) {
+        const error = new Error('BRIDGE_MERGE_TARGET_CHANGED');
+        error.receipt = {mergeDiagnostic:mergeDiagnostic(error)};
+        throw error;
+      }
       if (preview.previewEvidence[1] !== snap.sourceDigest) fail('SOURCE_CHANGED');
       if (!allowed()) fail('WRITE_DISABLED');
     }
@@ -561,7 +595,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         source_siblings:same(snap.placement.siblings,remove(placement.siblings)),
         partition_membership:same(snap.partitions,keep ? initial.partitions : expectedPartitions),
         ancestor_path:same(snap.hostPath.slice(1),comparePath(initial.hostPath.slice(1))),
-        host_map:snap.targetMeta[6] === initial.targetMeta[6],host_subtree:same(snap.tree,initial.tree),
+        host_map:snap.targetMeta[6] === initial.targetMeta[6],
+        host_subtree:same(snap.tree,initial.tree) && same(snap.proofs,initial.proofs),
         source_payload:same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)),
         source_rows_and_origin:same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8))});
     }
@@ -629,8 +664,9 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         try {
           if (!opened || deps.undoDepth() !== 0) fail('UNDO_UNAVAILABLE');
           stage = 'before_merge';
-          initial = snapshot(placement);
-          recheck(initial);
+          const observed = snapshot(placement);
+          recheck(observed,initial.view);
+          initial = observed;
           const target = deps.wrapNote(initial.target);
           const oldSource = deps.wrapNote(initial.from.note);
           if (!target || id(target) !== id(initial.target) || !oldSource || id(oldSource) !== initial.sourceId)
@@ -744,7 +780,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     }
 
     function matchesInitial(snap) {
-      return snap && snap.targetDigest === initial.targetDigest && snap.sourceDigest === initial.sourceDigest;
+      return snap && snap.targetDigest === initial.targetDigest && snap.sourceDigest === initial.sourceDigest &&
+        same(snap.proofs,initial.proofs);
     }
   }
   return {run,resolveDocumentReference};

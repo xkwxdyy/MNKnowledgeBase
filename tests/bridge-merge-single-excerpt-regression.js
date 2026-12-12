@@ -391,8 +391,136 @@ test('a single-node submap projection requires its one native root and entry edg
   const root = f.note('SECOND-ROOT',entry);
   root.childMindMap = entry;
   const {receipt} = f.preview();
-  assert.equal(receipt.mergeDiagnostic.failedChecks,'view_root_order');
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'model_view_root_membership');
   zeroBusinessWrites(f);
+});
+
+function activeSubmapWithSelectedHost() {
+  const f = fixture(), entry = submap(f), origin = documentImage(f);
+  place(f,f.source,entry,entry);
+  const peer = f.note('PEER');
+  place(f,peer,entry,entry);
+  f.viewMap = entry.noteId;
+  f.selection = [{note:f.host}];
+  f.focus = f.visibleFocus = f.host;
+  const read = f.deps.getMindMapNodes;
+  f.deps.getMindMapNodes = () => {
+    const nodes = read();
+    return [...nodes.filter(node => node.note !== f.host),nodes.find(node => node.note === f.host)];
+  };
+  return {f,entry,origin,peer};
+}
+
+test('A accepts selected host Z-order and retires only the visible mapping', () => {
+  const {f,entry,origin,peer} = activeSubmapWithSelectedHost();
+  const roots = () => f.deps.getMindMapNodes().filter(node => !node.parentNode).map(node => node.note.noteId);
+  assert.deepEqual(roots(),[f.source.noteId,peer.noteId,f.host.noteId]);
+  assert.deepEqual(entry.childNotes,[f.host,f.source,peer]);
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  assert.equal(f.execute(preview).receipt.mergeStatus,'merged');
+  assert.deepEqual(entry.childNotes,[f.host,peer]);
+  assert.deepEqual(roots(),[peer.noteId,f.host.noteId]);
+});
+
+for (const [label,alter,check] of [
+  ['missing root',({peer},view) => view.filter(node => node.note !== peer),'model_view_root_membership'],
+  ['extra root from the main map',({f},view) => [...view,{note:f.control}],'view_map_membership'],
+]) test('A rejects a submap projection with ' + label, () => {
+  const fixture = activeSubmapWithSelectedHost(), {f,origin} = fixture;
+  const read = f.deps.getMindMapNodes;
+  f.deps.getMindMapNodes = () => alter(fixture,read());
+  const {receipt} = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+  assert.equal(receipt.mergeDiagnostic.failedChecks,check);
+  zeroBusinessWrites(f);
+});
+
+for (const [label,reorder,check] of [
+  ['entry children',({entry}) => entry.childNotes.reverse(),/partition_membership|ancestor_path/],
+  ['proof children',({f}) => f.host.childNotes.reverse(),/host_subtree/],
+]) test('A rejects reordered ' + label + ' after writing', () => {
+  const fixture = activeSubmapWithSelectedHost(), {f,entry,origin} = fixture;
+  const siblings = entry.childNotes.slice(), proofs = f.host.childNotes.slice();
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  f.afterFirstSave = () => reorder(fixture);
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.changed,false);
+  assert.match(receipt.mergeDiagnostic.failedChecks,check);
+  assert.equal(f.stats.undo,1);
+  assert.deepEqual(entry.childNotes,siblings);
+  assert.deepEqual(f.host.childNotes,proofs);
+});
+
+function mainViewWithSubmapHost(reorderControl = true) {
+  const f = fixture(), entry = submap(f), origin = documentImage(f);
+  f.proof.childNotes = [];
+  f.objects.delete('DEEP');
+  place(f,f.source,null);
+  f.selection = [{note:f.control}];
+  f.focus = f.visibleFocus = f.control;
+  const write = f.control.setAddonValueForKey;
+  f.control.setAddonValueForKey = function (value,key) {
+    if (key === 'bridgeRpcResult' && value && JSON.parse(value).mode === 'preview') {
+      if (reorderControl) this.rootOrder = 1;
+      this.modifiedDate = new Date(978307200101);
+    }
+    return write.call(this,value,key);
+  };
+  return {f,entry,origin};
+}
+
+for (const reorder of [false,true]) test('B-2 accepts a control card date change' + (reorder ? ' with Z-order change' : ''), () => {
+  const {f,entry,origin} = mainViewWithSubmapHost(reorder);
+  const roots = () => f.deps.getMindMapNodes().filter(node => !node.parentNode).map(node => node.note.noteId);
+  const before = roots();
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  const afterPreview = roots();
+  assert.equal(afterPreview.join() !== before.join(),reorder);
+  assert.equal(f.control.modifiedDate.getTime(),978307200101);
+  const repeated = f.preview(f.host.noteId,origin.noteId);
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.mergeStatus,'merged',JSON.stringify(receipt));
+  assert.deepEqual(repeated.receipt.previewEvidence,preview.receipt.previewEvidence);
+  assert.deepEqual(roots(),afterPreview.filter(noteId => noteId !== f.source.noteId));
+  assert.deepEqual(entry.childNotes,[f.host]);
+  assert.deepEqual(f.host.childNotes.map(note => note.noteId),['PROOF-A','PROOF-B']);
+  assert.equal(f.host.comments[0].noteid,f.source.noteId);
+});
+
+for (const [label,change,fields] of [
+  ['host comments',({f}) => f.host.comments.push({type:'TextNote',text:'new'}),
+    ['target_revision','comment_count','host_comments']],
+  ['proof order',({f}) => f.host.childNotes.reverse(),['subtree','host_subtree','ancestor_path']],
+  ['proof content',({f}) => { f.proof.noteTitle = 'edited proof'; },['host_subtree']],
+  ['source mapping',({f}) => { f.source.noteTitle = 'edited mapping'; },['source_mapping']],
+  ['source parent',({f}) => place(f,f.source,f.oldParent),
+    ['ancestor_path','partition_membership','active_view','source_placement']],
+  ['main-map members',({f}) => f.note('NEW-MAIN-ROOT'),
+    ['ancestor_path','partition_membership','active_view','source_placement']],
+  ['non-control Z-order',({f}) => { f.oldParent.rootOrder = 2; },['active_view']],
+]) test('B-2 reports changed ' + label + ' before opening an undo group', () => {
+  const fixture = mainViewWithSubmapHost(), {f,origin} = fixture;
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  change(fixture);
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_TARGET_CHANGED');
+  assert.deepEqual(receipt.mergeDiagnostic.changedFields,fields);
+  zeroBusinessWrites(f);
+});
+
+test('B-2 guards the original projection order once the write transaction starts', () => {
+  const {f,origin} = mainViewWithSubmapHost();
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  f.beforeGroup = () => { f.control.rootOrder = -1; };
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_TARGET_CHANGED');
+  assert.equal(receipt.mergeDiagnostic.stage,'before_merge');
+  assert.deepEqual(receipt.mergeDiagnostic.changedFields,['active_view']);
+  assert.deepEqual(f.stats,{groups:1,merges:0,moves:0,saves:0,undo:0,refreshes:0});
 });
 
 test('native entry evidence precedes SQL and the persisted bit distinguishes empty entrances', () => {
@@ -503,7 +631,8 @@ for (const saveOutcome of ['persisted','save failed','dates still stale'])
       assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
       assert.equal(receipt.changed,false);
       assert.equal(receipt.requiresUndo,false);
-      assert.deepEqual(receipt.mergeEvidence,preview.receipt.previewEvidence);
+      assert.equal(receipt.mergeEvidence[1],preview.receipt.previewEvidence[1]);
+      assert.deepEqual(f.preview().receipt.previewEvidence,preview.receipt.previewEvidence);
     } else {
       assert.equal(f.persistedDates.get('HOST'),'0.2');
       assert.equal(persistedReads,saveOutcome === 'save failed' ? 0 : 2);
@@ -543,6 +672,7 @@ for (const [label,parent,success] of [
 test('v2 refuses a legacy preview, legacy pending intent and a newly unreadable candidate', () => {
   for (const [mutate,code] of [
     [(f,p) => { delete f.files.get(p.requested).evidenceVersion; },'PREVIEW_MISMATCH'],
+    [(f,p) => { delete f.files.get(p.requested).previewChecks; },'PREVIEW_MISMATCH'],
     [(f,p) => { f.files.get(p.requested).canMerge = false; },'PREVIEW_MISMATCH'],
     [f => f.files.set('/fixture/data/mnkb-organization/bridge-rpc/merge-single-excerpt-intent.json',
       {phase:'running',rpcId:'previous'}),'RECONCILIATION_REQUIRED'],
