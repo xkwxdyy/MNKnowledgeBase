@@ -153,10 +153,10 @@ function fixture() {
                 'PRAGMA query_only': [{query_only:'1'}],
                 'PRAGMA data_version': [{data_version:'1'}],
                 'PRAGMA journal_mode': [{journal_mode:'wal'}],
-              }[sql] || (sql.startsWith('EXPLAIN') ? [{detail:'SEARCH ZBOOKNOTE USING INDEX note_id (ZNOTEID=?)'}]
+              }[sql] || (sql.startsWith('EXPLAIN') ? [{detail:'SEARCH ZBOOKNOTE USING INDEX Z_BookNote_noteid (ZNOTEID=?)'}]
                 : raw && raw.notebookId === args[1] ? [{ZNOTEID:raw.noteId,ZTOPICID:raw.notebookId,
                   ztype:'integer',ZZINDEX:String(raw.isSubMapRoot ? 0x08000000 : 0),
-                  ZCHILDMAPNOTEID:raw.childMindMap?.noteId || null,ZNOTEDATE:f.persistedDates?.get(raw.noteId) ?? '0.1'}] : []);
+                  ZCHILDMAPNOTEID:raw.childMindMap?.noteId || null,ZNOTE_DATE:f.persistedDates?.get(raw.noteId) ?? '0.1'}] : []);
               let at = -1;
               return {next:() => ++at < rows.length,stringForColumn:key => rows[at][key],close() {}};
             },

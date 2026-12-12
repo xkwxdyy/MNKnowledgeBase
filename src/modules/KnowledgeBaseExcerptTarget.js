@@ -55,8 +55,9 @@ var KnowledgeBaseExcerptTarget = (() => {
     return reverse?.has(pairKey(raw)) || list(raw.childNotes)?.some(child => mapIdOf(child) === id(raw) &&
       book(child) === book(raw));
   }
-  const pointSql = 'SELECT ZNOTEID,ZTOPICID,typeof(ZZINDEX) AS ztype,ZZINDEX,ZCHILDMAPNOTEID,ZNOTEDATE FROM ZBOOKNOTE WHERE ZNOTEID=? AND ZTOPICID=? LIMIT 2';
-  const fields = ['ZNOTEID','ZTOPICID','ztype','ZZINDEX','ZCHILDMAPNOTEID','ZNOTEDATE'];
+  // Unary + keeps the study-set filter while excluding it from index selection.
+  const pointSql = 'SELECT ZNOTEID,ZTOPICID,typeof(ZZINDEX) AS ztype,ZZINDEX,ZCHILDMAPNOTEID,ZNOTE_DATE FROM ZBOOKNOTE WHERE ZNOTEID=? AND +ZTOPICID=? LIMIT 2';
+  const fields = ['ZNOTEID','ZTOPICID','ztype','ZZINDEX','ZCHILDMAPNOTEID','ZNOTE_DATE'];
   const check = (ok, reason) => { if (!ok) throw new Error(reason); };
   function nativeDate(raw) {
     const value = raw?.modifiedDate;
@@ -66,7 +67,7 @@ var KnowledgeBaseExcerptTarget = (() => {
     let plan, result;
     try {
       plan = rows('EXPLAIN QUERY PLAN ' + pointSql, args, ['detail'], 8);
-      check(plan.length === 1 && /^SEARCH (?:TABLE )?ZBOOKNOTE USING (?:COVERING )?INDEX \S+ \(.*\bZNOTEID=\?/i.test(plan[0].detail || ''),
+      check(plan.length === 1 && /^SEARCH (?:TABLE )?ZBOOKNOTE USING (?:COVERING )?INDEX \S+ \(ZNOTEID=\?\)$/i.test(plan[0].detail || ''),
         'SCHEMA_UNAVAILABLE');
       result = rows(pointSql, args, fields, 2);
     } catch (error) {
@@ -77,9 +78,10 @@ var KnowledgeBaseExcerptTarget = (() => {
     const row = result[0], bits = Number(row.ZZINDEX);
     check(result.length === 1 && row.ZNOTEID === args[0] && row.ZTOPICID === args[1] && row.ztype === 'integer' &&
       /^-?\d+$/.test(row.ZZINDEX || '') && Number.isInteger(bits) && bits >= -2147483648 && bits <= 4294967295, 'ROW_INVALID');
-    const timeInStore = (Number(row.ZNOTEDATE) + 978307200) * 1000;
+    // Core Data seconds since 2001-01-01 retain fractional milliseconds for the comparison.
+    const timeInStore = (Number(row.ZNOTE_DATE) + 978307200) * 1000;
     check((row.ZCHILDMAPNOTEID ?? '') === map && Number.isFinite(time) &&
-      /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(row.ZNOTEDATE || '') &&
+      /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(row.ZNOTE_DATE || '') &&
       Number.isFinite(timeInStore) && Math.abs(time - timeInStore) <= 1, 'SNAPSHOT_RACED');
     return (bits & 0x08000000) !== 0;
   }
