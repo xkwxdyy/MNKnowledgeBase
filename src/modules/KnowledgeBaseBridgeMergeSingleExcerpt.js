@@ -285,7 +285,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         // scoped mapping and the outline card's reverse origin must agree.
         ({note,originOwners} = document);
         if (note.summary || note.flashcard) rejectSource('doc_reference_card_kind');
-        if (present(origin.parentNote)) rejectSource('doc_origin_has_parent');
+        if (positions.parentOf(origin) !== '') rejectSource('doc_origin_has_parent');
         if (priorPlacement?.referenceId && priorPlacement.referenceId !== id(note))
           rejectSource('doc_reference_changed');
         if (children(note).length) fail('SOURCE_HAS_CHILDREN');
@@ -325,14 +325,15 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       verify({partition_membership:topic.topicId === studySet},'NATIVE_STATE_UNAVAILABLE');
       const reverse = positions.reverseMembers(topic.notes.filter(note => text(note.notebookId) === studySet));
       if (positions.isEntrance(target,reverse)) targetFailure('submap_root');
-      let classification;
+      let classification, classificationStarted = false;
       function classify(sources) {
+        classificationStarted = true;
         for (const [index,raw] of sources.entries()) {
           if (positions.isEntrance(raw,reverse)) rejectSource(index ? 'doc_reference_submap_root' : 'source_submap_root');
         }
-        const retired = during && sources.at(-1);
+        const retired = during && during !== 'undo' && sources.at(-1);
         const cached = during && initial.classification.map(evidence =>
-          evidence.noteId === id(retired) && !present(retired.parentNote) && positions.mapIdOf(retired) === ''
+          retired && evidence.noteId === id(retired) && positions.parentOf(retired) === '' && positions.mapIdOf(retired) === ''
             ? {...evidence,mapId:''} : evidence);
         classification = positions.classifyMany([target,...sources],context,deps,reverse,cached || null);
         const [hostEvidence,...sourceEvidence] = classification;
@@ -347,12 +348,14 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       }
       let from;
       try { from = source(target, prior, topic, classify); }
-      catch (error) { if (!classification) classify([]); throw error; }
+      catch (error) { if (!classificationStarted) classify([]); throw error; }
       const sourceId = id(from.note), physicalId = id(from.origin);
       if ([key(sourceId),key(physicalId),key(id(target))].includes(key(anchorId))) throw new Error('BRIDGE_ANCHOR_MISMATCH');
       const hostMap = classification[0].mapId;
       const sourceMap = positions.mapIdOf(from.note);
-      const parentId = id(from.note.parentNote), parent = parentId ? read(parentId) : null;
+      const parentId = positions.parentOf(from.note);
+      verify({source_placement:parentId !== null},'NATIVE_STATE_UNAVAILABLE');
+      const parent = parentId ? read(parentId) : null;
       const parentCheck = parentId && positions.explainWritable(parent,parentId,studySet);
       if (parentCheck) rejectSource('source_parent_unavailable');
       if (during === 'merge' && parentId && !topic.notes.some(raw => id(raw) === sourceId)) topic.notes.push(from.note);
@@ -425,7 +428,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const protectedStateValid = tree.every(([, , node]) => node.studySetId === studySet) &&
         originalExcerpts.every(([, , owners]) => !owners || (
           owners.map(key).includes(key(id(target))) && owners.every(owner => !owner || key(owner) === key(id(target)))));
-      return {target,from,sourceId,physicalId,parent,placement,view,partitions,hostPath,sourcePath,sourceMap,classification,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
+      assertControl();
+      return {target,from,sourceId,physicalId,parent,parentId,placement,view,partitions,hostPath,sourcePath,sourceMap,classification,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
         targetDigest:hash(deps,[...targetProof,view]),sourceDigest:hash(deps,sourceProof)};
     }
     const details = snap => ({
@@ -552,7 +556,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const comparePath = path => keep ? path : positions.retireFromPath(path,initial.sourceId);
       verify({source_owner:snap.from.merged,
         source_placement:keep ? id(snap.parent) === placement.parentId && same(snap.sourceProof[4],initial.sourceProof[4])
-          : !snap.parent && !snap.sourceProof[4] && ['',initial.sourceMap].includes(snap.sourceMap),
+          : snap.parentId === '' && !snap.sourceProof[4] && ['',initial.sourceMap].includes(snap.sourceMap),
         source_parent_position:same(snap.placement.parentPosition,comparePath(placement.parentPosition)),
         source_siblings:same(snap.placement.siblings,remove(placement.siblings)),
         partition_membership:same(snap.partitions,keep ? initial.partitions : expectedPartitions),
@@ -722,7 +726,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           env.assertContext();
           if (!ownsUndoEntry()) fail('ROLLBACK_UNVERIFIED');
           manager.undo();
-          current = snapshot(placement);
+          // The native undo may restore the model before its dates reach SQLite.
+          current = snapshot(placement,'undo');
           if (!matchesInitial(current) || deps.saveDatabase() === false) fail('ROLLBACK_UNVERIFIED');
           current = snapshot(placement);
           if (!matchesInitial(current)) fail('ROLLBACK_UNVERIFIED');

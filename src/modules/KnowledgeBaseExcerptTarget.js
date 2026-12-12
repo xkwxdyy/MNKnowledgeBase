@@ -83,6 +83,50 @@ var KnowledgeBaseExcerptTarget = (() => {
       Number.isFinite(timeInStore) && Math.abs(time - timeInStore) <= 1, 'SNAPSHOT_RACED');
     return (bits & 0x08000000) !== 0;
   }
+  function refreshedMembers(deps, context, pending) {
+    const topic = deps.getTopic();
+    const notes = list(topic?.notes);
+    check(topic?.topicId === context.studySetId && notes, 'SNAPSHOT_RACED');
+    const byNote = new Map(), byOwner = new Map();
+    const add = (index, key, member) => {
+      if (!index.has(key)) index.set(key,[]);
+      index.get(key).push(member);
+    };
+    for (const member of notes) {
+      add(byNote,pairKey(member),member);
+      const owner = member?.childMindMap;
+      if (nil(owner)) continue;
+      const claim = pairKey(owner);
+      const localClaim = JSON.stringify([id(owner),book(member)]);
+      if (pending.has(claim)) add(byOwner,claim,member);
+      if (localClaim !== claim && pending.has(localClaim)) add(byOwner,localClaim,member);
+    }
+    return {byNote,byOwner};
+  }
+  function recheckEntrance(raw, deps, members) {
+    const children = list(raw.childNotes);
+    check(children, 'SNAPSHOT_RACED');
+    const seen = new Set(), witnesses = new Map();
+    for (const child of children) {
+      const pair = pairKey(child), map = mapIdOf(child);
+      const indexed = members?.byNote.get(pair);
+      check(map !== null && book(child) === book(raw) && !seen.has(pair) &&
+        (!indexed || (indexed.length === 1 && mapIdOf(indexed[0]) === map)), 'SNAPSHOT_RACED');
+      seen.add(pair);
+      if (map === id(raw)) witnesses.set(pair,child);
+    }
+    for (const child of members?.byOwner.get(pairKey(raw)) || []) {
+      const pair = pairKey(child);
+      check(mapIdOf(child) === id(raw) && book(child) === book(raw) &&
+        members.byNote.get(pair).length === 1 && (!seen.has(pair) || witnesses.has(pair)), 'SNAPSHOT_RACED');
+      witnesses.set(pair,child);
+    }
+    if (members) for (const child of witnesses.values()) {
+      const fresh = deps.getNote(id(child));
+      check(id(fresh) === id(child) && book(fresh) === book(raw) && mapIdOf(fresh) === id(raw), 'SNAPSHOT_RACED');
+    }
+    return witnesses.size > 0;
+  }
   function classifyMany(raws, context, deps, inventory, synchronous = null) {
     const reverse = inventory instanceof Set ? inventory : reverseMembers(inventory || []);
     const pending = new Map();
@@ -125,19 +169,29 @@ var KnowledgeBaseExcerptTarget = (() => {
           throw error;
         }
       }));
-      let index = 0;
-      for (const batch of pending.values()) {
+      const currentNotes = [...pending.values()].map(batch => {
         const [requested, topic] = batch.ids;
         const current = deps.getNote(requested);
         check(id(current) === requested && book(current) === topic &&
           mapIdOf(current) === batch.mapId && nativeDate(current) === batch.time &&
           batch.results.every(result => result.mapId === batch.mapId), 'SNAPSHOT_RACED');
-      }
+        return current;
+      });
+      // SQLite may still see a zero bit after the native model acquires members.
+      const members = inventory && read.some(outcome => outcome.bit === false)
+        ? refreshedMembers(deps,context,pending) : null;
+      let index = 0;
       for (const batch of pending.values()) {
-        const outcome = read[index++];
+        let outcome = read[index];
+        if (outcome.bit === false) {
+          try {
+            if (recheckEntrance(currentNotes[index],deps,members)) outcome = {bit:true,evidence:'native_members'};
+          } catch (_) { outcome = {reason:'snapshot_raced'}; }
+        }
+        index++;
         for (const result of batch.results) {
           if (outcome.reason) result.unavailableReason = outcome.reason;
-          else Object.assign(result,{isSubMapRoot:outcome.bit,evidence:'sqlite'});
+          else Object.assign(result,{isSubMapRoot:outcome.bit,evidence:outcome.evidence || 'sqlite'});
         }
       }
     } catch (error) {
@@ -147,7 +201,11 @@ var KnowledgeBaseExcerptTarget = (() => {
     return results;
   }
 
-  const parentOf = raw => nil(raw.parentNote) ? '' : book(raw.parentNote) === book(raw) ? id(raw.parentNote) || null : null;
+  function parentOf(raw) {
+    const parent = raw.parentNote;
+    if (nil(parent)) return '';
+    return validId(id(parent)) && book(parent) === book(raw) ? id(parent) : null;
+  }
   const projectable = raw => !raw.hidden && !raw.flashcard && (!raw.groupNoteId || raw.groupNoteId === id(raw));
   const shape = raw => [id(raw),mapIdOf(raw),parentOf(raw)];
   function model(topic, studySet, keepSource = '', members) {
@@ -277,7 +335,7 @@ var KnowledgeBaseExcerptTarget = (() => {
       children:row.children.filter(id => id !== sourceId)})) ?? null;
   }
 
-  return {mapIdOf,classifyMany,explainWritable,validId,uuid,nil,id,book,list,reverseMembers,isEntrance,model,ancestry,
+  return {mapIdOf,parentOf,classifyMany,explainWritable,validId,uuid,nil,id,book,list,reverseMembers,isEntrance,model,ancestry,
     readProjection,verifyProjection,retireFromView,placementEvidence,retireFromPath,shape};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseExcerptTarget;

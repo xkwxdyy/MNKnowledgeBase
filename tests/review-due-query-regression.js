@@ -14,10 +14,14 @@ const slot = path.join(temp, 'mnkb-review-due-slot'), residue = path.join(slot, 
 const suffixes = ['', '-wal', '-shm', '-journal'];
 const writes = [], statements = [];
 let flagsAvailable = true, fault, openCount = 0, closed = 0, activeSets = 0, store = file;
-let capturedSQL, pointReads = 0, connectionCloses = 0;
+let capturedSQL, pointReads = 0, connectionCloses = 0, databaseCalls = 0;
 const pointQueries = [];
 const fm = {
   fileExistsAtPath: fs.existsSync,
+  isReadableFileAtPath(p) {
+    try { fs.accessSync(p,fs.constants.R_OK); return true; }
+    catch (_) { return false; }
+  },
   isDirectoryAtPath: p => fs.statSync(p, {throwIfNoEntry:false})?.isDirectory(),
   contentsOfDirectoryAtPath: fs.readdirSync,
   attributesOfItemAtPath(p) {
@@ -27,6 +31,7 @@ const fm = {
   }
 };
 function databaseWithPath(uri) {
+  ++databaseCalls;
   const url = new URL(uri);
   assert.equal(decodeURIComponent(url.pathname), store);
   assert.equal(url.search, '?mode=ro');
@@ -278,6 +283,17 @@ try {
     assert.equal(classify(raw('ordinary'))[0].isSubMapRoot,true);
   } finally { pending.close(); }
   source.exec("UPDATE ZBOOKNOTE SET ZZINDEX=0 WHERE ZNOTEID='ordinary'");
+  const closesBeforeReread = connectionCloses;
+  lookup = note => {
+    assert.equal(connectionCloses,closesBeforeReread+1);
+    return {...note,childNotes:[raw('new-member',{childMindMap:note})]};
+  };
+  evidence = classify(raw('ordinary'))[0];
+  assert.equal(evidence.isSubMapRoot,true);
+  assert.equal(evidence.evidence,'native_members');
+  lookup = note => ({...note,childNotes:{}});
+  assert.equal(classify(raw('ordinary'))[0].unavailableReason,'snapshot_raced');
+  lookup = note => note;
   fault = 'point_race'; assert.equal(classify(raw('ordinary'))[0].unavailableReason,'snapshot_raced');
   lookup = x => ({...x,modifiedDate:new Date(+x.modifiedDate + 3)});
   assert.equal(classify(raw('ordinary'))[0].unavailableReason,'snapshot_raced');
@@ -310,5 +326,49 @@ try {
   ctx.MNUtil.dbFolder = '';
   assert.throws(() => reader.resolveStore(provider),/PATH_UNAVAILABLE/);
   assert.throws(() => reader.resolveStore({...provider,root:()=>dbDir,fm:{...fm,fileExistsAtPath() { throw Error('sandbox'); }}}),/sandbox/);
+
+  const coldDir = fs.mkdtempSync(path.join(root,'closed-wal-'));
+  store = path.join(coldDir,'MarginNotes.sqlite');
+  const cold = new DatabaseSync(store);
+  cold.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE ZBOOKNOTE(ZNOTEID TEXT,ZTOPICID TEXT,ZZINDEX INTEGER,ZCHILDMAPNOTEID TEXT,ZNOTEDATE REAL);
+    CREATE INDEX note_id ON ZBOOKNOTE(ZNOTEID);
+    INSERT INTO ZBOOKNOTE VALUES ('ordinary','map',0,NULL,14.125);`);
+  cold.close();
+  ctx.MNUtil.dbFolder = coldDir;
+  const coldRaw = raw('ordinary');
+  const coldClassify = getReadOnlyStore => target.classifyMany([coldRaw],{...context,database:coldDir},
+    {getNote:() => coldRaw,getReadOnlyStore})[0];
+  function assertUnavailable(getReadOnlyStore = reader.nativeProvider) {
+    const entries = fs.readdirSync(coldDir), before = databaseCalls;
+    const result = coldClassify(getReadOnlyStore);
+    assert.equal(result.isSubMapRoot,null);
+    assert.equal(result.unavailableReason,'store_unavailable');
+    assert.equal(databaseCalls,before);
+    assert.deepEqual(fs.readdirSync(coldDir),entries);
+  }
+  assert.deepEqual(fs.readdirSync(coldDir),['MarginNotes.sqlite']);
+  assertUnavailable();
+  fs.writeFileSync(store+'-wal','');
+  assertUnavailable();
+  fs.unlinkSync(store+'-wal');
+  fs.writeFileSync(store+'-shm','');
+  assertUnavailable();
+  fs.mkdirSync(store+'-wal');
+  assertUnavailable();
+  fs.rmdirSync(store+'-wal');
+  fs.symlinkSync(file+'-wal',store+'-wal');
+  assertUnavailable();
+  fs.unlinkSync(store+'-wal');
+  fs.writeFileSync(store+'-wal','');
+  assertUnavailable(() => ({...provider,fm:{...fm,isReadableFileAtPath:p => !p.endsWith('-shm')}}));
+  const preRaceOpens = openCount;
+  const raced = coldClassify(() => ({...provider,database(uri) {
+    fs.unlinkSync(store+'-shm');
+    return databaseWithPath(uri);
+  }}));
+  assert.equal(raced.unavailableReason,'store_unavailable');
+  assert.equal(openCount,preRaceOpens);
+  assert.deepEqual(fs.readdirSync(coldDir),['MarginNotes.sqlite','MarginNotes.sqlite-wal']);
 } finally { source.close(); fs.rmSync(root,{recursive:true,force:true}); }
 console.log('Verified direct WAL reads, read-only guards, snapshot isolation, indexed aggregation, legacy cleanup and review contract.');

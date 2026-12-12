@@ -71,7 +71,20 @@ var KnowledgeBaseReadOnlyStore = (() => {
     const {strict = true, timeout = 25} = options;
     const {root, source, canonical} = store;
     const stableRoot = () => String(provider.root() || '').replace(/\/+$/, '') === root;
+    const readyWal = () => {
+      const {fm} = provider;
+      try {
+        return stableRoot() && provider.canonical(source) === canonical &&
+          ['-wal','-shm'].every(suffix => {
+            const path = source + suffix;
+            return fm.fileExistsAtPath(path) && type(attributes(fm, path)) === 'NSFileTypeRegular' &&
+              [true,1].includes(fm.isReadableFileAtPath(path)) && provider.canonical(path) === canonical + suffix;
+          });
+      } catch (_) { return false; }
+    };
     const uri = 'file:' + source.split('/').map(encodeURIComponent).join('/') + '?mode=ro';
+    // A read-only SQLite handle can create missing WAL sidecars on first access.
+    if (strict) need(readyWal(), 'STORE_UNAVAILABLE');
     let db;
     try { db = provider.database(uri); }
     catch (error) { if (strict) throw new Error('OPEN_FAILED'); throw error; }
@@ -82,12 +95,13 @@ var KnowledgeBaseReadOnlyStore = (() => {
     try {
       const flags = typeof db.openWithFlags === 'function';
       if (strict) {
-        need(stableRoot() && provider.canonical(source) === canonical, 'STORE_UNAVAILABLE');
         if (!flags) need(!provider.fm.fileExistsAtPath('file:'), 'OPEN_FAILED');
+        need(readyWal(), 'STORE_UNAVAILABLE');
       }
       try { need(flags ? db.openWithFlags(1) : db.open(), 'OPEN_FAILED'); }
       catch (error) { if (strict) throw new Error('OPEN_FAILED'); throw error; }
       if (strict) {
+        need(readyWal(), 'STORE_UNAVAILABLE');
         const main = rows('PRAGMA database_list', [], ['name','file'], 4).filter(row => row.name === 'main');
         let openedPath;
         try { if (main.length === 1 && main[0].file?.startsWith('/')) openedPath = provider.canonical(main[0].file); }
@@ -98,6 +112,7 @@ var KnowledgeBaseReadOnlyStore = (() => {
         scalar('query_only', 'query_only') === '1', 'READ_ONLY_FAILED');
       need(db.executeStatements('PRAGMA busy_timeout = ' + timeout), 'BUSY_TIMEOUT_FAILED');
       need(db.executeStatements('PRAGMA temp_store = MEMORY'), 'TEMP_STORE_FAILED');
+      if (strict) need(readyWal(), 'STORE_UNAVAILABLE');
       const version = strict ? scalar('data_version', 'data_version') : null;
       if (strict) need(/^\d+$/.test(version || ''), 'SNAPSHOT_RACED');
       need(db.executeStatements('BEGIN DEFERRED'), 'QUERY_FAILED');
@@ -107,8 +122,7 @@ var KnowledgeBaseReadOnlyStore = (() => {
       if (strict) {
         need(db.executeStatements('ROLLBACK'), 'CLOSE_FAILED');
         transaction = false;
-        need(scalar('data_version', 'data_version') === version && stableRoot() &&
-          provider.canonical(source) === canonical, 'SNAPSHOT_RACED');
+        need(readyWal() && scalar('data_version', 'data_version') === version, 'SNAPSHOT_RACED');
       }
       return result;
     } finally {

@@ -137,7 +137,8 @@ function fixture() {
       const file = '/fixture/MarginNotes.sqlite';
       return {
         root: () => '/fixture', canonical: path => path,
-        fm:{fileExistsAtPath:path => path === file,attributesOfItemAtPath:() => ({NSFileType:'NSFileTypeRegular'})},
+        fm:{fileExistsAtPath:path => [file,file+'-wal',file+'-shm'].includes(path),
+          isReadableFileAtPath:() => true,attributesOfItemAtPath:() => ({NSFileType:'NSFileTypeRegular'})},
         database() {
           f.storeOpens = (f.storeOpens || 0) + 1;
           return {
@@ -145,6 +146,7 @@ function fixture() {
             executeStatements:() => true, lastErrorCode:() => 0, close:() => true,
             executeQueryWithArgumentsInArray(sql,args) {
               const raw = objects.get(args[0]);
+              if (sql.startsWith('SELECT ZNOTEID')) f.onPointRead?.(args[0]);
               const rows = {
                 'PRAGMA database_list': [{name:'main',file}],
                 'PRAGMA query_only': [{query_only:'1'}],
@@ -153,7 +155,7 @@ function fixture() {
               }[sql] || (sql.startsWith('EXPLAIN') ? [{detail:'SEARCH ZBOOKNOTE USING INDEX note_id (ZNOTEID=?)'}]
                 : raw && raw.notebookId === args[1] ? [{ZNOTEID:raw.noteId,ZTOPICID:raw.notebookId,
                   ztype:'integer',ZZINDEX:String(raw.isSubMapRoot ? 0x08000000 : 0),
-                  ZCHILDMAPNOTEID:raw.childMindMap?.noteId || null,ZNOTEDATE:'0.1'}] : []);
+                  ZCHILDMAPNOTEID:raw.childMindMap?.noteId || null,ZNOTEDATE:f.persistedDates?.get(raw.noteId) ?? '0.1'}] : []);
               let at = -1;
               return {next:() => ++at < rows.length,stringForColumn:key => rows[at][key],close() {}};
             },
@@ -417,6 +419,123 @@ test('source, original and document mapping independently reject entrance bits',
     assert.equal(receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
     assert.equal(receipt.sourceDiagnostic,(which === 'mapping' ? 'doc_reference' : 'source') + '_submap_root');
     zeroBusinessWrites(f);
+  }
+});
+
+test('native physical and mapped source entrances keep their diagnosis without opening SQLite', () => {
+  for (const mapped of [false,true]) {
+    const f = fixture(), origin = mapped ? documentImage(f) : f.source;
+    place(f,f.note('FOLDED'),f.source,f.source);
+    f.failOpen = true;
+    const {receipt} = f.preview('HOST',origin.noteId);
+    assert.equal(f.storeOpens ?? 0,0);
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+    assert.equal(receipt.sourceDiagnostic,mapped ? 'doc_reference_submap_root' : 'source_submap_root');
+    zeroBusinessWrites(f);
+  }
+});
+
+for (const witness of ['children','inventory','contradictory inventory','unreadable inventory'])
+  test('a post-SQL reread rechecks ' + witness + ' before accepting a persisted zero bit', () => {
+    const f = fixture(), child = f.note('FOLDED');
+    const getNote = f.deps.getNote, getTopic = f.deps.getTopic;
+    let sawSql = false, folded = false;
+    f.onPointRead = id => { if (id === f.host.noteId) sawSql = true; };
+    f.deps.getNote = id => {
+      if (id === f.host.noteId && sawSql && !folded) {
+        place(f,child,f.host,f.host);
+        folded = true;
+      }
+      if (folded && id === f.host.noteId && witness !== 'children') {
+        return {...f.host,childNotes:f.host.childNotes.filter(note => note !== child)};
+      }
+      if (folded && id === child.noteId && witness === 'contradictory inventory') return {...child,childMindMap:null};
+      return getNote(id);
+    };
+    f.deps.getTopic = () => folded && witness === 'unreadable inventory' ? {topicId:f.book.topicId} : getTopic();
+    const {receipt} = f.preview();
+    assert.equal(folded,true);
+    assert.equal(f.storeOpens,1);
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_TARGET_UNAVAILABLE');
+    assert.equal(receipt.targetDiagnostic.failedCheck,
+      ['children','inventory'].includes(witness) ? 'submap_root' : 'submap_state_unavailable');
+    zeroBusinessWrites(f);
+  });
+
+for (const saveOutcome of ['persisted','save failed','dates still stale'])
+  test('owned rollback checks restored native structure, saves, then verifies SQLite: ' + saveOutcome, () => {
+    const f = fixture(), save = f.deps.saveDatabase;
+    const snapshotDates = () => new Map([...f.objects].map(([id,raw]) =>
+      [id,String((raw.modifiedDate?.getTime() - 978307200000) / 1000)]));
+    f.persistedDates = snapshotDates();
+    const originalDates = f.persistedDates;
+    let persistedReads = 0;
+    f.onPointRead = () => { if (f.stats.saves === 2) persistedReads++; };
+    f.onMerge = () => {
+      f.host.modifiedDate = new Date(978307200200);
+      f.source.modifiedDate = new Date(978307200200);
+    };
+    f.afterFirstSave = () => {
+      f.persistedDates = snapshotDates();
+      f.focus = {noteId:'DRIFT',notebookId:'BOOK'};
+    };
+    f.afterUndo = () => { f.focus = undefined; };
+    f.deps.saveDatabase = () => {
+      const ok = save();
+      if (f.stats.saves === 1) return ok;
+      assert.equal(f.persistedDates.get('HOST'),'0.2');
+      assert.equal(f.host.modifiedDate.getTime(),978307200100);
+      assert.equal(f.source.parentNote,f.oldParent);
+      assert.deepEqual(f.host.comments.map(row => row.commentId),['statement','content']);
+      if (saveOutcome === 'persisted') f.persistedDates = snapshotDates();
+      return saveOutcome !== 'save failed';
+    };
+    const preview = f.preview();
+    assert.equal(preview.receipt.canMerge,true);
+    const {receipt} = f.execute(preview);
+    assert.equal(f.stats.undo,1);
+    assert.equal(f.stats.saves,2);
+    assert.equal(receipt.mergeDiagnostic.stage,'after_save');
+    if (saveOutcome === 'persisted') {
+      assert.deepEqual(f.persistedDates,originalDates);
+      assert.equal(persistedReads,2);
+      assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+      assert.equal(receipt.changed,false);
+      assert.equal(receipt.requiresUndo,false);
+      assert.deepEqual(receipt.mergeEvidence,preview.receipt.previewEvidence);
+    } else {
+      assert.equal(f.persistedDates.get('HOST'),'0.2');
+      assert.equal(persistedReads,saveOutcome === 'save failed' ? 0 : 2);
+      assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+      assert.equal(receipt.changed,null);
+      assert.equal(receipt.requiresUndo,true);
+    }
+  });
+
+for (const [label,parent,success] of [
+  ['native null',null,true],
+  ['NSNull',{toString:() => '<null>'},true],
+  ['opaque same-study-set parent',{notebookId:'BOOK'},false],
+  ['foreign parent',{noteId:'FOREIGN',notebookId:'OTHER'},false],
+]) test('directly rechecks the parent of a retired source outside topic.notes: ' + label, () => {
+  const f = fixture(), getTopic = f.deps.getTopic;
+  f.deps.getTopic = () => {
+    const topic = getTopic();
+    if (f.source.groupNoteId) topic.notes = topic.notes.filter(note => note !== f.source);
+    return topic;
+  };
+  f.afterFirstSave = () => { f.source.parentNote = parent; };
+  const {receipt} = f.execute(f.preview());
+  assert.equal(receipt.changed,success);
+  if (success) {
+    assert.equal(receipt.mergeStatus,'merged');
+    assert.equal(f.stats.undo,0);
+  } else {
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+    assert.equal(receipt.mergeDiagnostic.stage,'after_save');
+    assert.equal(receipt.mergeDiagnostic.failedChecks,'source_placement');
+    assert.equal(f.stats.undo,1);
+    assert.equal(f.source.parentNote,f.oldParent);
   }
 });
 
