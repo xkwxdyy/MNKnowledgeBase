@@ -230,7 +230,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const read = requested => lookup(deps, requested);
     const template = deps.getTemplate();
     const protectedRead = KnowledgeBaseSummaryCard, positions = targetAPI();
-    let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null;
+    let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null, partitionViolations = null;
     let changedFields = [];
     let viewStillStale = false;
     let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
@@ -245,12 +245,16 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       const message = error?.message;
       const causeError = typeof message === 'string' && message ? message.slice(0,256) : 'Error';
       return {stage,causeError,failedChecks,opened,closed,polluted,emptyUndoStacks,modelRootCount,mindmapRootCount,
+        ...(partitionViolations ? {partitionViolations:partitionViolations.slice(0,3)} : {}),
         ...(changedFields.length ? {changedFields} : {})};
     }
 
     function position(readPosition, code = 'NATIVE_STATE_UNAVAILABLE') {
       try { return readPosition(); }
-      catch (error) { verify({[error.message]:false},code); }
+      catch (error) {
+        if (error?.violations?.length) partitionViolations = error.violations;
+        verify({[error.message]:false},code);
+      }
     }
     function targetFailure(failedCheck, evidence) {
       const phase = ['preview_snapshot','before_merge'].includes(stage) ? 'merge_preflight' : 'merge_readback';
@@ -320,6 +324,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     }
     function snapshot(prior, during = null, includeRetiredView = false) {
       assertControl();
+      partitionViolations = null;
       const target = host();
       const liveTopic = deps.getTopic();
       const topic = {topicId:liveTopic?.topicId, notes:list(liveTopic?.notes),
@@ -362,10 +367,11 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       if (parentCheck) rejectSource('source_parent_unavailable');
       if (during === 'merge' && parentId && !topic.notes.some(raw => id(raw) === sourceId)) topic.notes.push(from.note);
       const inventory = position(() => positions.model(topic,studySet,during === 'merge' && parentId ? sourceId : '',reverse));
-      const indexedSource = inventory.byId.get(sourceId);
+      position(() => positions.assertClosure(inventory,{host:id(target),source:sourceId,hostMap,sourceMap}));
+      const indexedSource = inventory.rawOf(sourceId);
       verify({source_placement:!indexedSource || (same(positions.shape(indexedSource),positions.shape(from.note)) &&
         text(indexedSource.groupNoteId) === text(from.note.groupNoteId))},'NATIVE_STATE_UNAVAILABLE');
-      verify({host_map:inventory.shapes.get(id(target))?.[1] === hostMap},'NATIVE_STATE_UNAVAILABLE');
+      verify({host_map:inventory.shapeOf(id(target))?.[1] === hostMap},'NATIVE_STATE_UNAVAILABLE');
       const ancestry = note => position(() => positions.ancestry(note,inventory,read));
       const hostPath = ancestry(target);
       const tree = KnowledgeBaseOrganizationRuntime.bridgeSubtree(target, read, children);
@@ -377,13 +383,13 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         if (node.noteId !== id(target)) proofs.push([raw.noteTitle,raw.colorIndex,raw.fillIndex,
           present(raw.hashtags) ? list(raw.hashtags).map(text) : [],
           KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(raw),protectedRead.readRows(raw)]);
-        verify({host_subtree:same(inventory.shapes.get(node.noteId),positions.shape(raw)) &&
+        verify({host_subtree:same(inventory.shapeOf(node.noteId),positions.shape(raw)) &&
           same(inventory.childIds(node.noteId),node.childIds)},'NATIVE_STATE_UNAVAILABLE');
       }
       if (tree.some(([nodeId]) => nodeId === key(sourceId))) fail('SOURCE_PROTECTED');
       const sourcePath = !from.merged ? ancestry(from.note) : null;
       if (sourcePath?.some(item => key(item.noteId) === key(id(target)))) fail('SOURCE_PROTECTED');
-      const sourceLocation = inventory.shapes.get(sourceId) ?? null;
+      const sourceLocation = inventory.shapeOf(sourceId) ?? null;
       const placementKind = prior?.kind || (parent ? 'child' : from.merged ? 'retired' : 'root');
       const oldParentId = placementKind === 'child' ? prior?.parentId || parentId : '';
       const oldParent = oldParentId ? read(oldParentId) : null;
@@ -395,7 +401,9 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       if (sourceId !== physicalId) placement.referenceId = sourceId;
       const view = prior && from.merged && initial && !includeRetiredView ? null : readView(from.merged ? null : inventory);
       const viewMap = view?.mapId ?? initial.view.mapId;
-      modelRootCount = inventory.roots(viewMap).length;
+      modelRootCount = position(() => inventory.roots(viewMap).length);
+      position(() => positions.assertClosure(inventory,{host:id(target),source:sourceId,hostMap,sourceMap,mapId,viewMap,
+        view:view || initial?.view,hostPath,tree,placement}));
       if (!prior || !from.merged) position(() => positions.verifyProjection(view,inventory));
       if (!prior) {
         verify({background_main_host:hostMap || !view.mapId,
@@ -403,8 +411,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           source_selected:from.merged || ![...view.selectionIds,view.focusId,view.visibleFocusId].includes(sourceId),
           view_would_be_empty:from.merged || positions.retireFromView(view,sourceId).nodes.length},'NATIVE_STATE_UNAVAILABLE');
       }
-      const partitions = positions.placementEvidence(inventory,[hostMap,mapId,viewMap,...hostPath.map(row => row.mapId),
-        ...(placement.parentPosition || []).map(row => row.mapId)]);
+      const partitions = position(() => positions.placementEvidence(inventory,[hostMap,mapId,viewMap,...hostPath.map(row => row.mapId),
+        ...(placement.parentPosition || []).map(row => row.mapId)]));
       const targetState = commentState(target);
       const matches = targetState.comments.flatMap((row,index) =>
         row.type === 'LinkNote' && key(member(row)) === key(sourceId) ? [index] : []);

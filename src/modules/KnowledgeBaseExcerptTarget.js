@@ -210,41 +210,68 @@ var KnowledgeBaseExcerptTarget = (() => {
   }
   const projectable = raw => !raw.hidden && !raw.flashcard && (!raw.groupNoteId || raw.groupNoteId === id(raw));
   const shape = raw => [id(raw),mapIdOf(raw),parentOf(raw)];
+  // Partition violations are collected across the whole study set but only
+  // asserted inside the affected closure, so an unrelated residual card can
+  // no longer disable a merge. byId keeps exact ids; byKey resolves a parent
+  // that differs only in UUID letter case to the same logical card.
   function model(topic, studySet, keepSource = '', members) {
     check(topic?.topicId === studySet,'partition_membership');
     const notes = list(topic.notes);
     check(notes,'partition_membership');
-    const byId = new Map(), occupied = new Set(), shapes = new Map(), rootSets = new Map();
+    const byId = new Map(), byKey = new Map(), shapes = new Map(), shapeKeys = new Map();
+    const rootSets = new Map(), violations = [], seen = new Set(), reported = new Set();
     const scoped = notes.filter(raw => book(raw) === studySet);
+    const record = (noteId,reason,map,parent) => violations.push({noteId:validId(noteId) ? noteId : '',
+      reason,mapId:typeof map === 'string' ? map : '',parentId:typeof parent === 'string' ? parent : ''});
     for (const raw of scoped) {
       const [noteId,map,parent] = shape(raw);
-      check(validId(noteId) && !occupied.has(key(noteId)),'partition_membership');
-      occupied.add(key(noteId));
+      if (!validId(noteId)) { record('', 'invalid_id', map, parent); continue; }
+      if (seen.has(key(noteId))) { record(noteId, 'duplicate_id', map, parent); continue; }
+      seen.add(key(noteId));
       byId.set(noteId,raw);
+      byKey.set(key(noteId),raw);
       if (!projectable(raw) && noteId !== keepSource) continue;
-      check(map !== null && parent !== null && (!map || parent),'partition_membership');
+      if (map === null || parent === null) { record(noteId,'invalid_map_or_parent',map,parent); continue; }
+      if (map && !parent) record(noteId,'orphan_submap_member',map,parent);
       shapes.set(noteId,[noteId,map,parent]);
+      if (!shapeKeys.has(key(noteId))) shapeKeys.set(key(noteId),noteId);
     }
+    const rawOf = value => {
+      if (!validId(value)) return undefined;
+      return byId.get(value) || byKey.get(key(value));
+    };
+    const shapeOf = value => {
+      if (!validId(value)) return undefined;
+      const exact = shapes.get(value);
+      if (exact) return exact;
+      const canonical = shapeKeys.get(key(value));
+      return canonical ? shapes.get(canonical) : undefined;
+    };
     const reverse = members ?? reverseMembers(scoped);
     for (const [noteId,map,parent] of shapes.values()) {
-      if (map) check(shapes.has(map) && isEntrance(byId.get(map),reverse),'partition_membership');
-      if (parent) {
-        const owner = byId.get(parent);
-        check(owner && (map === parent || mapIdOf(owner) === map),'partition_membership');
+      if (map && !(shapeOf(map) && isEntrance(rawOf(map),reverse)) && !reported.has(key(map))) {
+        reported.add(key(map));
+        record(map,'entry_unprojectable',map,'');
       }
-      if ((!map && !parent) || (map && parent === map)) {
+      if (parent) {
+        const owner = rawOf(parent);
+        if (!owner) record(noteId,'parent_missing',map,parent);
+        else if (!(key(map) === key(parent) || mapIdOf(owner) === map)) record(noteId,'parent_map_mismatch',map,parent);
+      }
+      if ((!map && !parent) || (map && key(parent) === key(map))) {
         if (!rootSets.has(map)) rootSets.set(map,[]);
         rootSets.get(map).push(noteId);
       }
     }
-    const ordered = new Map();
+    const ordered = new Map(), rootState = new Map();
     function childIds(parent) {
       if (!ordered.has(parent)) {
-        const children = list(byId.get(parent)?.childNotes);
+        const children = list(rawOf(parent)?.childNotes);
         check(children,'ancestor_path');
         const ids = children.map(child => {
-          check(validId(id(child)) && book(child) === studySet && byId.has(id(child)) &&
-            equal(shape(child),shape(byId.get(id(child)))) && parentOf(child) === parent, 'ancestor_path');
+          const linked = rawOf(id(child));
+          check(validId(id(child)) && book(child) === studySet && linked &&
+            equal(shape(child),shape(linked)) && key(parentOf(child)) === key(parent), 'ancestor_path');
           return id(child);
         });
         check(new Set(ids.map(key)).size === ids.length,'ancestor_path');
@@ -255,25 +282,85 @@ var KnowledgeBaseExcerptTarget = (() => {
     function roots(map) {
       const members = (rootSets.get(map) || []).slice().sort();
       if (!map) return members;
-      const order = childIds(map).filter(child => shapes.has(child));
-      check(equal(order.slice().sort(),members),'partition_membership');
-      return order;
+      return childIds(map).filter(child => shapeOf(child));
     }
-    return {notes,byId,shapes,reverse,childIds,roots};
+    function rootMismatch(map) {
+      if (!validId(map)) return false;
+      if (!rootState.has(map)) {
+        const members = (rootSets.get(map) || []).slice().sort();
+        const order = childIds(map).filter(child => shapeOf(child));
+        rootState.set(map,!equal(order.slice().sort(),members));
+      }
+      return rootState.get(map);
+    }
+    return {notes,byId,byKey,shapes,violations,reverse,childIds,roots,rootMismatch,rawOf,shapeOf};
+  }
+  // The affected closure is host/source plus their full native parent chains,
+  // the proof subtree, the active view and every partition those objects own.
+  // Only violations that land inside that closure are asserted.
+  function assertClosure(inventory, seeds = {}) {
+    const idKeys = new Set(), maps = new Map(), visited = new Set();
+    const addId = value => { if (typeof value === 'string' && value) idKeys.add(key(value)); };
+    const addMap = value => { if (typeof value === 'string' && value) maps.set(key(value),value); };
+    addId(seeds.host); addId(seeds.source); addId(seeds.physical);
+    addMap(seeds.hostMap); addMap(seeds.sourceMap); addMap(seeds.mapId); addMap(seeds.viewMap);
+    addMap(seeds.view?.mapId);
+    for (const value of seeds.ids || []) addId(value);
+    for (const value of seeds.maps || []) addMap(value);
+    const walk = start => {
+      let raw = inventory.rawOf(start), guard = 0;
+      while (raw && guard++ < 5000) {
+        const [noteId,map,parent] = shape(raw);
+        addId(noteId); addMap(map);
+        if (!noteId || visited.has(key(noteId))) break;
+        visited.add(key(noteId));
+        if (!parent) break;
+        addId(parent);
+        raw = inventory.rawOf(parent);
+      }
+    };
+    walk(seeds.host); walk(seeds.source);
+    for (const path of [seeds.hostPath,seeds.sourcePath,seeds.placement?.parentPosition])
+      for (const row of path || []) {
+        addId(row.noteId); addId(row.parentId); addMap(row.mapId);
+        for (const value of row.siblings || []) addId(value);
+        for (const value of row.children || []) addId(value);
+      }
+    for (const [nodeId, , node] of seeds.tree || []) { addId(nodeId); addMap(node?.mapId); }
+    for (const node of seeds.view?.nodes || []) { addId(node[0]); addMap(node[1]); }
+    for (const [noteId,sh] of inventory.shapes) if (sh[1] && maps.has(key(sh[1]))) addId(noteId);
+    for (const map of maps.values()) addId(map);
+    const found = [], reported = new Set();
+    const push = item => {
+      if (!item) return;
+      const signature = [item.reason,key(item.noteId),key(item.mapId),key(item.parentId)].join('|');
+      if (reported.has(signature)) return;
+      reported.add(signature);
+      found.push({noteId:String(item.noteId || ''),reason:String(item.reason || ''),
+        mapId:String(item.mapId || ''),parentId:String(item.parentId || '')});
+    };
+    for (const item of inventory.violations)
+      if (idKeys.has(key(item.noteId)) || (item.mapId && maps.has(key(item.mapId)))) push(item);
+    if (!found.length) for (const map of maps.values())
+      if (validId(map) && inventory.rootMismatch(map)) push({noteId:map,reason:'root_set_mismatch',mapId:map,parentId:''});
+    if (!found.length) return inventory;
+    const error = new Error('partition_membership');
+    error.violations = found;
+    throw error;
   }
   function ancestry(initial, inventory, read) {
     const path = [], visited = new Set();
     let raw = initial;
     while (raw) {
       const [noteId,map,parent] = shape(raw);
-      check(!visited.has(key(noteId)) && visited.size < 5000 && equal(inventory.shapes.get(noteId),shape(raw)),
+      check(!visited.has(key(noteId)) && visited.size < 5000 && equal(inventory.shapeOf(noteId),shape(raw)),
         'ancestor_path');
       const siblings = parent ? inventory.childIds(parent) : inventory.roots(map);
       check(siblings.includes(noteId),'ancestor_path');
       path.push({noteId,mapId:map,parentId:parent,siblings,children:inventory.childIds(noteId)});
       visited.add(key(noteId));
       raw = parent ? read(parent) : null;
-      if (parent) check(id(raw) === parent && book(raw) === book(initial) &&
+      if (parent) check(key(id(raw)) === key(parent) && book(raw) === book(initial) &&
         equal((list(raw.childNotes) || []).map(id),inventory.childIds(parent)), 'ancestor_path');
     }
     return path;
@@ -287,7 +374,7 @@ var KnowledgeBaseExcerptTarget = (() => {
       const map = mapIdOf(raw);
       check(validId(id(raw)) && book(raw) === studySet && map !== null &&
         (nil(node.parentNode) || (validId(id(parent)) && book(parent) === studySet)), 'view_map_membership');
-      if (inventory) check(equal(inventory.shapes.get(id(raw)),shape(raw)),'view_map_membership');
+      if (inventory) check(equal(inventory.shapeOf(id(raw)),shape(raw)),'view_map_membership');
       return [id(raw),map,id(parent)];
     });
     const mapId = nodes[0][1], ids = new Set(nodes.map(node => key(node[0])));
@@ -307,7 +394,7 @@ var KnowledgeBaseExcerptTarget = (() => {
     const byId = new Map(view.nodes.map(node => [node[0],node]));
     const connected = new Set(view.rootOrder);
     for (const [noteId,map,parent] of view.nodes) {
-      const modelNode = inventory.shapes.get(noteId);
+      const modelNode = inventory.shapeOf(noteId);
       check(modelNode && map === modelNode[1] && parent === (modelNode[2] === map ? '' : modelNode[2]) &&
         (!parent || byId.has(parent)), 'view_map_membership');
       const path = new Set();
@@ -324,7 +411,7 @@ var KnowledgeBaseExcerptTarget = (() => {
     check(projected.size === view.rootOrder.length && projected.size === roots.size &&
       [...projected].every(id => roots.has(id)),
       'model_view_root_membership');
-    check([view.focusId,view.visibleFocusId].every(noteId => !noteId || inventory.byId.has(noteId)),
+    check([view.focusId,view.visibleFocusId].every(noteId => !noteId || inventory.rawOf(noteId)),
       'view_map_membership');
     return view;
   }
@@ -334,14 +421,14 @@ var KnowledgeBaseExcerptTarget = (() => {
   function placementEvidence(inventory, mapIds) {
     const maps = [...new Set(mapIds)].sort();
     return maps.map(map => [map,inventory.roots(map),
-      [...inventory.shapes.values()].filter(node => node[1] === map).sort((a,b) => a[0] < b[0] ? -1 : 1)]);
+      [...inventory.shapes.values()].filter(node => key(node[1]) === key(map)).sort((a,b) => a[0] < b[0] ? -1 : 1)]);
   }
   function retireFromPath(path, sourceId) {
     return path?.map(row => ({...row,siblings:row.siblings.filter(id => id !== sourceId),
       children:row.children.filter(id => id !== sourceId)})) ?? null;
   }
 
-  return {mapIdOf,parentOf,classifyMany,explainWritable,validId,uuid,nil,id,book,list,reverseMembers,isEntrance,model,ancestry,
+  return {mapIdOf,parentOf,classifyMany,explainWritable,validId,uuid,nil,id,book,list,reverseMembers,isEntrance,model,assertClosure,ancestry,
     readProjection,verifyProjection,retireFromView,placementEvidence,retireFromPath,shape};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseExcerptTarget;

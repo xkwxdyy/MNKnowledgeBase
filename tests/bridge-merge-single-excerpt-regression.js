@@ -1284,3 +1284,157 @@ test('rollback cannot close the intent if the old excerpt owner still differs af
   assert.equal(f.stats.refreshes,0);
   assert.equal(f.manager.canUndo(),0);
 });
+
+// A distant partition whose cards carry every historical residual shape. The
+// hidden bases keep the whole partition out of the active view and the main
+// root set, so only an affected closure can ever observe these violations.
+function remoteResiduals(f) {
+  const base = f.note('REMOTE-BASE');
+  base.hidden = true;
+  const entry = f.note('REMOTE-ENTRY', base);
+  entry.childMindMap = base;
+  const hiddenBase = f.note('HIDDEN-BASE');
+  hiddenBase.hidden = true;
+  const hiddenEntry = f.note('HIDDEN-ENTRY', hiddenBase);
+  hiddenEntry.childMindMap = hiddenBase;
+  hiddenEntry.hidden = true;
+  const flashBase = f.note('FLASH-BASE');
+  flashBase.hidden = true;
+  const flashEntry = f.note('FLASH-ENTRY', flashBase);
+  flashEntry.childMindMap = flashBase;
+  flashEntry.flashcard = true;
+  const groupBase = f.note('GROUP-BASE');
+  groupBase.hidden = true;
+  const groupEntry = f.note('GROUP-ENTRY', groupBase);
+  groupEntry.childMindMap = groupBase;
+  groupEntry.groupNoteId = 'GROUP-OWNER';
+  const orphan = f.note('RES-ORPHAN');
+  orphan.childMindMap = entry;
+  const missing = f.note('RES-PARENT-MISSING', entry);
+  missing.childMindMap = entry;
+  missing.parentNote = {noteId:'GHOST-REMOTE',notebookId:'BOOK'};
+  const mismatch = f.note('RES-PARENT-MISMATCH', entry);
+  mismatch.childMindMap = entry;
+  mismatch.parentNote = base;
+  const badId = f.note('bad id!', entry);
+  badId.childMindMap = entry;
+  const dupUpper = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+  const dupLower = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const first = f.note(dupUpper, entry);
+  first.childMindMap = entry;
+  const second = f.note(dupLower, entry);
+  second.childMindMap = entry;
+  const hiddenMember = f.note('RES-HIDDEN-MEMBER', hiddenEntry);
+  hiddenMember.childMindMap = hiddenEntry;
+  const flashMember = f.note('RES-FLASH-MEMBER', flashEntry);
+  flashMember.childMindMap = flashEntry;
+  const groupMember = f.note('RES-GROUP-MEMBER', groupEntry);
+  groupMember.childMindMap = groupEntry;
+  return {base,entry,hiddenEntry,flashEntry,groupEntry};
+}
+
+function closureScenario(kind) {
+  if (kind === 'B-2') return mainViewWithSubmapHost();
+  const f = fixture(), entry = submap(f, true), origin = documentImage(f);
+  const branch = f.note('SOURCE-BRANCH', entry);
+  branch.childMindMap = entry;
+  place(f, f.source, branch, entry);
+  f.viewMap = entry.noteId;
+  return {f, entry, origin};
+}
+
+test('distant historical residuals never disturb closure preview or merge evidence', () => {
+  for (const kind of ['A','B-2']) {
+    const baseline = closureScenario(kind);
+    const basePreview = baseline.f.preview(baseline.f.host.noteId, baseline.origin.noteId);
+    assert.equal(basePreview.receipt.canMerge, true, JSON.stringify(basePreview.receipt));
+    const baseMerged = baseline.f.execute(basePreview);
+    assert.equal(baseMerged.receipt.mergeStatus, 'merged', JSON.stringify(baseMerged.receipt));
+
+    const residual = closureScenario(kind), partition = remoteResiduals(residual.f);
+    assert.equal(partition.entry.childNotes.length > 0, true);
+    const preview = residual.f.preview(residual.f.host.noteId, residual.origin.noteId);
+    assert.equal(preview.receipt.canMerge, true, JSON.stringify(preview.receipt));
+    assert.deepEqual(preview.receipt.previewEvidence, basePreview.receipt.previewEvidence,
+      kind + ' preview evidence changed because of a distant residual card');
+    assert.deepEqual(preview.receipt.previewChecks, basePreview.receipt.previewChecks,
+      kind + ' preview checks changed because of a distant residual card');
+    zeroBusinessWrites(residual.f);
+    const merged = residual.f.execute(preview);
+    assert.equal(merged.receipt.mergeStatus, 'merged', JSON.stringify(merged.receipt));
+    assert.deepEqual(merged.receipt.mergeEvidence, baseMerged.receipt.mergeEvidence,
+      kind + ' write evidence changed because of a distant residual card');
+    assert.equal(residual.f.host.comments[0].noteid, residual.f.source.noteId);
+  }
+});
+
+for (const [label, arrange, expected] of [
+  ['host orphan submap member', () => {
+    const f = fixture(), entry = submap(f);
+    f.host.parentNote = null;
+    return {f, reason:'orphan_submap_member', noteId:'HOST'};
+  }],
+  ['hidden host partition entry', () => {
+    const f = fixture(), entry = submap(f);
+    entry.hidden = true;
+    return {f, reason:'entry_unprojectable', noteId:entry.noteId};
+  }],
+  ['missing source mapping parent', () => {
+    const f = fixture(), readTopic = f.deps.getTopic;
+    f.deps.getTopic = () => {
+      const topic = readTopic();
+      return {...topic, notes:topic.notes.filter(note => note !== f.oldParent)};
+    };
+    return {f, reason:'parent_missing', noteId:f.source.noteId};
+  }],
+  ['cross-map parent on a visible view node', () => {
+    const f = fixture(), entry = submap(f), origin = documentImage(f);
+    f.selection = [{note:f.control}];
+    f.focus = f.visibleFocus = f.control;
+    const other = f.note('OTHER-ENTRY');
+    const otherChild = f.note('OTHER-CHILD', other);
+    otherChild.childMindMap = other;
+    const bad = f.note('VIEW-BAD');
+    bad.parentNote = otherChild;
+    const read = f.deps.getMindMapNodes;
+    f.deps.getMindMapNodes = () => [...read(), {note:bad}];
+    return {f, origin, reason:'parent_map_mismatch', noteId:bad.noteId};
+  }],
+  ['entry childNotes disagree with the derived root set', () => {
+    const f = fixture(), entry = submap(f);
+    entry.childNotes = entry.childNotes.filter(note => note !== f.host);
+    return {f, reason:'root_set_mismatch', noteId:entry.noteId};
+  }],
+]) test('closure rejects ' + label + ' with a precise violation', () => {
+  const arranged = arrange(), {f} = arranged;
+  const source = arranged.origin ? arranged.origin.noteId : f.source.noteId;
+  const {receipt} = f.preview(f.host.noteId, source);
+  assert.equal(receipt.errorCode, 'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+  assert.equal(receipt.mergeDiagnostic.failedChecks, 'partition_membership');
+  const violations = receipt.mergeDiagnostic.partitionViolations;
+  assert.ok(Array.isArray(violations) && violations.length, JSON.stringify(receipt.mergeDiagnostic));
+  assert.ok(violations.length <= 3);
+  assert.ok(violations.some(item => item.reason === arranged.reason &&
+    item.noteId.toUpperCase() === arranged.noteId.toUpperCase()),
+    JSON.stringify(violations));
+  for (const item of violations) assert.deepEqual(Object.keys(item).sort(), ['mapId','noteId','parentId','reason']);
+  zeroBusinessWrites(f);
+});
+
+test('model resolves a UUID parent that differs only in case and rejects a real duplicate', () => {
+  const SS = 'BOOK';
+  const upper = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE', lower = upper.toLowerCase();
+  const entry = {noteId:upper,notebookId:SS,childMindMap:null,parentNote:null,childNotes:[]};
+  const member = {noteId:'MEMBER01',notebookId:SS,childMindMap:entry,
+    parentNote:{noteId:lower,notebookId:SS},childNotes:[]};
+  entry.childNotes = [member];
+  const inventory = targetAPI.model({topicId:SS,notes:[entry,member]},SS);
+  assert.equal(inventory.violations.filter(item => item.reason === 'parent_missing').length,0);
+  assert.equal(inventory.violations.filter(item => item.reason === 'parent_map_mismatch').length,0);
+  assert.doesNotThrow(() => targetAPI.assertClosure(inventory,{host:'MEMBER01',hostMap:upper}));
+  const clone = {...entry,noteId:lower,childNotes:[]};
+  const conflict = targetAPI.model({topicId:SS,notes:[entry,clone,member]},SS);
+  assert.throws(() => targetAPI.assertClosure(conflict,{host:'MEMBER01',hostMap:upper}),
+    error => error.message === 'partition_membership' &&
+      error.violations.some(item => item.reason === 'duplicate_id' && item.noteId === lower));
+});
