@@ -14,7 +14,8 @@ const slot = path.join(temp, 'mnkb-review-due-slot'), residue = path.join(slot, 
 const suffixes = ['', '-wal', '-shm', '-journal'];
 const writes = [], statements = [];
 let flagsAvailable = true, fault, openCount = 0, closed = 0, activeSets = 0, store = file;
-let capturedSQL;
+let capturedSQL, pointReads = 0, connectionCloses = 0;
+const pointQueries = [];
 const fm = {
   fileExistsAtPath: fs.existsSync,
   isDirectoryAtPath: p => fs.statSync(p, {throwIfNoEntry:false})?.isDirectory(),
@@ -31,6 +32,7 @@ function databaseWithPath(uri) {
   assert.equal(url.search, '?mode=ro');
   let db;
   function open(readOnly) {
+    if (fault === 'open_fail') return false;
     db = new DatabaseSync(uri, {readOnly});
     ++openCount;
     // Even FMDB's default-flags branch must open a genuinely read-only handle.
@@ -48,6 +50,12 @@ function databaseWithPath(uri) {
     },
     executeQueryWithArgumentsInArray(sql, args) {
       statements.push(sql);
+      if (sql.includes('ZCHILDMAPNOTEID')) {
+        pointQueries.push([sql,Array.from(args)]);
+        assert.match(sql, /WHERE ZNOTEID=\? AND ZTOPICID=\? LIMIT 2$/);
+        assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout,25);
+        if (!sql.startsWith('EXPLAIN')) pointReads++;
+      }
       if (sql.startsWith('SELECT c.')) {
         capturedSQL = sql;
         assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 1000);
@@ -56,6 +64,12 @@ function databaseWithPath(uri) {
         assert.deepEqual(Array.from(args), [args[0], args[0]]);
       }
       const data = db.prepare(sql).all(...args);
+      if (fault === 'point_race' && sql.startsWith('SELECT ZNOTEID,ZTOPICID')) {
+        fault = null;
+        source.exec("UPDATE ZBOOKNOTE SET ZZINDEX=134217728 WHERE ZNOTEID='ordinary'");
+      }
+      if (fault === 'point_throw' && sql.startsWith('SELECT ZNOTEID,ZTOPICID')) throw Error('read exception');
+      if (fault === 'wrong_file' && sql === 'PRAGMA database_list') data[0].file = file + '.other';
       if (fault === 'concurrent' && sql.startsWith('SELECT ZTITLE')) {
         source.exec("INSERT INTO ZBOOKNOTE VALUES ('concurrent','deck','s-new',NULL,32768)");
       }
@@ -67,10 +81,16 @@ function databaseWithPath(uri) {
       }, stringForColumn(key) {
         if (fault === 'verify' && key === 'query_only') return '0';
         return data[n][key] == null ? null : String(data[n][key]);
-      }, close() { --activeSets; }};
+      }, close() { --activeSets; if (fault === 'row_close') return false; }};
     },
     lastErrorCode: () => 0,
-    close() { assert.equal(activeSets, 0); db.close(); ++closed; return true; }
+    close() {
+      assert.equal(activeSets, 0);
+      ++connectionCloses;
+      if (db) { db.close(); ++closed; }
+      if (fault === 'close_throw') throw new Error('close exception');
+      return fault !== 'close_false';
+    }
   };
 }
 const ctx = vm.createContext({
@@ -82,8 +102,13 @@ const ctx = vm.createContext({
     if (fault === 'scrub' && p === residue) throw Error('unavailable');
     fs.writeFileSync(p, text); return true;
   }},
+  NSURL:{fileURLWithPath: path => ({
+    URLByResolvingSymlinksInPath: () => ({path:fs.realpathSync(path)}),
+  })},
   NSTemporaryDirectory:() => temp+'/', SQLiteDatabase:{databaseWithPath}
 });
+for (const name of ['KnowledgeBaseReadOnlyStore.js','KnowledgeBaseExcerptTarget.js'])
+  vm.runInContext(fs.readFileSync(resolveRuntimePath(name),'utf8'),ctx);
 vm.runInContext(runtime, ctx);
 function query(overrides = {}) {
   statements.length = 0;
@@ -207,5 +232,83 @@ try {
   assert.equal(query({deckId:'scale'}).summary.totalCards,1073);
   source.exec('ALTER TABLE ZACTIVITY RENAME COLUMN ZTIME TO OTHER'); assert.throws(()=>query(),/SCHEMA_MISMATCH: ZACTIVITY ZTIME/);
   source.exec('ALTER TABLE ZACTIVITY RENAME COLUMN OTHER TO ZTIME; DROP TABLE ZTOPIC'); assert.throws(()=>query(),/SCHEMA_MISMATCH: ZTOPIC/);
+  // Newly committed note flags remain in WAL. A separate uncommitted update
+  // must never become the classification read by the plugin.
+  source.exec(`ALTER TABLE ZBOOKNOTE ADD COLUMN ZCHILDMAPNOTEID TEXT;
+    ALTER TABLE ZBOOKNOTE ADD COLUMN ZNOTEDATE REAL;
+    PRAGMA wal_checkpoint(TRUNCATE);
+    INSERT INTO ZBOOKNOTE (ZNOTEID,ZTOPICID,ZZINDEX,ZNOTEDATE)
+      VALUES ('ordinary','map',0,14.125),('entry','map',134217728,14.125),
+        ('null-bit','map',NULL,14.125),('fraction-bit','map',1.5,14.125),
+        ('over-32','map',4294967296,14.125),('duplicate','map',0,14.125),('duplicate','map',0,14.125),
+        ('wrong-book','other',0,14.125),('drift','map',0,13);
+  `);
+  const {KnowledgeBaseExcerptTarget:target,KnowledgeBaseReadOnlyStore:reader} = ctx;
+  const raw = (noteId, fields) => ({noteId,notebookId:'map',modifiedDate:new Date(978307214125),childNotes:[],...fields});
+  const context = {database:dbDir,studySetId:'map'};
+  let lookup = x => x;
+  function classify(...raws) {
+    try {
+      return target.classifyMany(raws,context,{getReadOnlyStore:reader.nativeProvider,
+        getNote:id => lookup(raws.find(note => note.noteId === id))});
+    } finally {
+      assert.equal(openCount,closed);
+      assert.equal(activeSets,0);
+      assert.deepEqual(writes,[]);
+    }
+  }
+  assert(fs.statSync(file+'-wal').size > 32);
+  let evidence = classify(raw('ordinary'),raw('entry'));
+  assert.deepEqual(Array.from(evidence, row => row.isSubMapRoot),[false,true]);
+  const beforeIllegal = pointQueries.length;
+  evidence = classify(raw("test' OR 1=1"),raw('ordinary',{childMindMap:false}));
+  assert.deepEqual(Array.from(evidence, row => row.unavailableReason),['row_invalid','row_invalid']);
+  assert.equal(pointQueries.length,beforeIllegal);
+  const entry = raw('nonempty'), member = raw('ordinary',{childMindMap:entry});
+  entry.childNotes = [member];
+  assert.equal(classify(entry)[0].evidence,'native_members');
+  assert.equal(pointQueries.length,beforeIllegal);
+  assert.deepEqual(Array.from(classify(...['unflushed','wrong-book','null-bit','fraction-bit','over-32','duplicate','drift'].map(id=>raw(id))),
+    row => row.unavailableReason), ['row_missing','row_missing','row_invalid','row_invalid','row_invalid','row_invalid','snapshot_raced']);
+  const pending = new DatabaseSync(file);
+  try {
+    pending.exec("BEGIN IMMEDIATE; UPDATE ZBOOKNOTE SET ZZINDEX=134217728 WHERE ZNOTEID='ordinary'");
+    assert.equal(classify(raw('ordinary'))[0].isSubMapRoot,false);
+    pending.exec('COMMIT');
+    assert.equal(classify(raw('ordinary'))[0].isSubMapRoot,true);
+  } finally { pending.close(); }
+  source.exec("UPDATE ZBOOKNOTE SET ZZINDEX=0 WHERE ZNOTEID='ordinary'");
+  fault = 'point_race'; assert.equal(classify(raw('ordinary'))[0].unavailableReason,'snapshot_raced');
+  lookup = x => ({...x,modifiedDate:new Date(+x.modifiedDate + 3)});
+  assert.equal(classify(raw('ordinary'))[0].unavailableReason,'snapshot_raced');
+  lookup = x => x;
+  for (const [inject, reason] of Object.entries({
+    open_fail:'open_failed',wrong_file:'open_failed',set:'query_failed',verify:'query_failed',
+    row_close:'close_failed',close_false:'close_failed',close_throw:'close_failed',point_throw:'query_failed',
+  })) {
+    fault = inject;
+    const before = connectionCloses;
+    assert.equal(classify(raw('ordinary'))[0].unavailableReason,reason,inject);
+    assert.equal(connectionCloses,before+1);
+  }
+  fault = null;
+  source.exec('DROP INDEX note_id; DROP INDEX note_topic');
+  const previous = pointReads;
+  assert.equal(classify(raw('ordinary'))[0].unavailableReason,'schema_unavailable');
+  assert.equal(pointReads,previous);
+  assert(pointQueries.every(([,keys]) => keys.length === 2 && keys[1] === 'map'));
+  assert.deepEqual(writes,[]);
+  const provider = reader.nativeProvider();
+  for (const location of [dbDir,file]) {
+    ctx.MNUtil.dbFolder = location;
+    assert.equal(reader.resolveStore(provider).source,file);
+  }
+  ctx.MNUtil.dbFolder = parent;
+  assert.throws(() => reader.resolveStore(provider),/STORE_UNAVAILABLE/);
+  fs.unlinkSync(path.join(parent,'2','MarginNotes.sqlite'));
+  assert.equal(reader.resolveStore(provider).source,path.join(parent,'1','MarginNotes.sqlite'));
+  ctx.MNUtil.dbFolder = '';
+  assert.throws(() => reader.resolveStore(provider),/PATH_UNAVAILABLE/);
+  assert.throws(() => reader.resolveStore({...provider,root:()=>dbDir,fm:{...fm,fileExistsAtPath() { throw Error('sandbox'); }}}),/sandbox/);
 } finally { source.close(); fs.rmSync(root,{recursive:true,force:true}); }
 console.log('Verified direct WAL reads, read-only guards, snapshot isolation, indexed aggregation, legacy cleanup and review contract.');

@@ -680,6 +680,7 @@ test('setWidth hard host failure never emits import-rollback wording and default
       },
     },
   });
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseExcerptTarget.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeActionMessage.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeResults.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js', runtimeRoot), 'utf8'), sandbox);
@@ -1087,4 +1088,16 @@ test('summary document excerpt preview is read-only and targeted LinkNote remova
     assert.deepEqual(f.comments,before);
     assert.equal(f.dbSaves(),0);
   }
+});
+
+test('control-card receipts carry target classification failures across the existing terminal channel', () => {
+  const {fixture,submap} = require('./bridge-merge-single-excerpt-regression');
+  const f = fixture(), entry = submap(f);
+  const rejected = f.preview(entry.noteId);
+  assert.equal(rejected.receipt.state,'error');
+  assert.equal(rejected.receipt.changed,false);
+  assert.deepEqual(rejected.receipt.targetDiagnostic,{phase:'merge_preflight',failedCheck:'submap_root'});
+  assert.deepEqual(f.run(rejected.message,rejected.requested).receipt,rejected.receipt);
+  assert.equal(f.storeOpens,undefined);
+  assert.equal(f.stats.groups + f.stats.merges + f.stats.saves,0);
 });

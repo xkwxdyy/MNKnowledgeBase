@@ -15,6 +15,8 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   const mergeExecutor = () => typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
     : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
   const same = (a, b) => a === b || (a != null && b != null && canonical(a) === canonical(b));
+  const targetAPI = () => typeof KnowledgeBaseExcerptTarget !== 'undefined' ? KnowledgeBaseExcerptTarget
+    : require('./KnowledgeBaseExcerptTarget');
   const activeToolbarRequests = new Set();
   function bindingOf(note) {
     const raw = note?.note || note;
@@ -60,15 +62,10 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     return Array.from(value);
   }
-  function wrap(raw) {
-    const note = MNNote.new(raw, false);
-    if (noteId(note) !== noteId(raw) || bookId(note) !== bookId(raw)) fail('BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE');
-    return note;
-  }
   function nativeDeps() {
     return {
-      rootId: () => KnowledgeBaseTemplate.getConfiguredReference('roots', 'defaultKnowledgeBase'),
-      isProposition: raw => KnowledgeBaseTemplate.getNoteType(wrap(raw), true, false) === '命题',
+      rootId: () => KnowledgeBaseTemplate.getDefaultKnowledgeBaseRootId(),
+      isProposition: (_raw, note) => KnowledgeBaseTemplate.getNoteType(note, true, false) === '命题',
       read: path => KnowledgeBasePlanRuntime.readJSON(path),
       write: (path, value) => KnowledgeBasePlanRuntime.writeJSON(path, value),
       uniqueId() {
@@ -148,13 +145,21 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     if (local.seenTransferId && !transfers.has(local.seenTransferId)) registryUnavailable();
     return {chains:histories(events), transfer, transferAtHead, acceptedTransferVisible};
   }
-  function readRegistry(env, io, local) {
+  function readRoot(env, io) {
     const requested = io.rootId();
     if (!requested) fail('BRIDGE_EXCERPT_NO_WORKSPACE_ROOT', 'no_workspace_root');
+    if (!validId(requested)) registryUnavailable();
+    let root = env.deps.getNote(requested), expected = requested;
+    if (root == null && targetAPI().uuid.test(requested) && requested !== requested.toUpperCase()) {
+      expected = requested.toUpperCase();
+      root = env.deps.getNote(expected);
+    }
+    if (noteId(root) !== expected || !validId(bookId(root)) || isBranch(root)) registryUnavailable();
+    return root;
+  }
+  function readRegistry(env, io, local) {
     const {deps} = env;
-    const root = deps.getNote(requested);
-    if (!root || noteId(root) !== requested || !bookId(root) || isBranch(root))
-      fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
+    const root = readRoot(env, io);
     const children = list(root.childNotes);
     if (children.some(child => !noteId(child))) fail('BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE', 'registry_unavailable');
     const matches = children.filter(child => registryCandidate(child, local));
@@ -173,7 +178,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     }
     const comments = list(branch.comments);
     const binding = bindingOf(branch);
-    if (!binding || binding.rootNoteId !== requested || (local.binding && !same(local.binding, binding)))
+    if (!binding || binding.rootNoteId !== noteId(root) || (local.binding && !same(local.binding, binding)))
       registryUnavailable();
     const records = comments.slice(1).map(row => row?.type === 'TextNote' ? row.text : null);
     const {chains, transfer, transferAtHead, acceptedTransferVisible} = readRecords(records, binding, local, deps);
@@ -319,12 +324,68 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     return {registryStatus: error?.receipt?.registryStatus || 'registry_unavailable',
       excerptWorkflowState: 'awaiting_verification', lastKnownIntent: cached?.kind || null, eventId: cached?.eventId || null};
   }
-  function targetNote(id, env, io, allowInactive = false) {
-    const raw = env.getTarget(id, allowInactive ? null : env.context.studySetId, env.deps);
-    if (!raw || raw.summary || raw.childMindMap || excludes(raw) || !io.isProposition(raw))
-      fail('BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
-    return raw;
+  function targetFailure(failedCheck, phase, reason, code = 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE') {
+    throw Object.assign(new Error(code), {
+      receipt:{targetDiagnostic:{phase,failedCheck,...(reason ? {reason} : {})}},
+    });
   }
+  function registryExclusion(raw, env, io) {
+    const api = targetAPI(), {deps} = env;
+    const active = new Set(), completed = new Set();
+    try {
+      const local = journal(env.context, io).read();
+      const binding = local.binding || local.pendingInitialization?.binding;
+      const topic = bookId(raw);
+      function visit(note) {
+        const id = noteId(note), map = api.mapIdOf(note), parent = noteId(note?.parentNote);
+        if (!validId(id) || bookId(note) !== topic || active.has(id) || active.size + completed.size >= 5000 || map === null)
+          return 'registry_state_unavailable';
+        if (completed.has(id)) return null;
+        const marker = note.comments?.[0]?.text;
+        if (isBranch(note) || (binding?.branchNoteId === id && binding.studySetId === topic)) return 'registry_branch';
+        if (typeof marker === 'string' && marker.startsWith(bindingPrefix)) return 'registry_state_unavailable';
+        if ((!api.nil(note.parentNote) && (!parent || bookId(note.parentNote) !== topic)) || (map && !parent))
+          return 'registry_state_unavailable';
+        active.add(id);
+        for (const ancestorId of new Set([parent, map].filter(Boolean))) {
+          const ancestor = deps.getNote(ancestorId);
+          if (noteId(ancestor) !== ancestorId || bookId(ancestor) !== topic) return 'registry_state_unavailable';
+          const result = visit(ancestor);
+          if (result) return result;
+          if (ancestorId === parent && (!api.list(ancestor.childNotes)?.some(child => noteId(child) === id &&
+              bookId(child) === topic) || (ancestorId !== map && map !== api.mapIdOf(ancestor)))) return 'registry_state_unavailable';
+          if (ancestorId === map && !api.reverseMembers([note]).has(JSON.stringify([ancestorId, topic])))
+            return 'registry_state_unavailable';
+        }
+        completed.add(id);
+        active.delete(id);
+        return null;
+      }
+      return visit(raw);
+    } catch (_) { return 'registry_state_unavailable'; }
+  }
+  function readTarget(id, env, io = nativeDeps(), phase = 'excerpt_preflight', allowInactive = false) {
+    const {deps, context} = env, api = targetAPI();
+    const raw = deps.getNote(id), topic = allowInactive ? null : context.studySetId;
+    const reason = api.explainWritable(raw,id,topic);
+    if (reason) targetFailure(reason,phase);
+    const [evidence] = api.classifyMany([raw],context,deps);
+    if (evidence.isSubMapRoot !== false)
+      targetFailure(evidence.isSubMapRoot ? 'submap_root' : 'submap_state_unavailable',phase,evidence.unavailableReason);
+    const owner = raw.realGroupNoteIdForTopicId?.(bookId(raw));
+    if (!api.nil(owner) && owner !== '' && String(owner) !== id) targetFailure('scoped_owner',phase);
+    const registry = registryExclusion(raw,env,io);
+    if (registry) targetFailure(registry,phase);
+    let note;
+    try {
+      note = deps.wrapNote(raw);
+      if (noteId(note) !== id || bookId(note) !== bookId(raw)) throw new Error('wrapper_identity_mismatch');
+      if (note !== raw) note.note = raw;
+    } catch (_) { targetFailure('wrapper_identity_mismatch',phase,null,'BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE'); }
+    if (!io.isProposition(raw,note)) targetFailure('not_proposition',phase);
+    return {raw,note};
+  }
+  const targetNote = (id, env, io, phase, allowInactive) => readTarget(id,env,io,phase,allowInactive).raw;
   function resultFor(target, snap, env) {
     const host = key(bookId(target), noteId(target));
     const event = snap.chains.get(host)?.at(-1);
@@ -332,8 +393,8 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     return {registryStatus: event ? 'found' : 'absent_verified', eventId: event?.eventId || null,
       reason: event?.reason || '', ...project(target, event, snap.local.indexed[host], env)};
   }
-  function query(id, env, io = nativeDeps()) {
-    const target = targetNote(id, env, io, true);
+  function query(id, env, io = nativeDeps(), {phase = 'excerpt_preflight', witness = true, allowInactive = true} = {}) {
+    const target = targetNote(id, env, io, phase, allowInactive);
     try {
       const snap = snapshot(env, io);
       if (!snap.branch || snap.local.pendingWrite || snap.local.pendingInitialization) {
@@ -341,7 +402,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         const pending = unfinished?.targetNoteId === id && unfinished.studySetId === bookId(target) ? unfinished : null;
         return unavailable(null, snap.local.seen[key(bookId(target), id)]?.event || pending);
       }
-      remember(snap, env.deps);
+      if (witness) remember(snap, env.deps);
       return resultFor(target, snap, env);
     } catch (error) {
       let cached;
@@ -362,9 +423,11 @@ var KnowledgeBaseExcerptWorkflow = (() => {
         const {targetNoteId, studySetId} = event;
         let status;
         try {
-          const target = targetNote(targetNoteId, env, io, true);
+          const target = targetNote(targetNoteId, env, io, 'excerpt_preflight', true);
           if (bookId(target) === studySetId) status = resultFor(target, snap, env);
-        } catch (_) {}
+        } catch (error) {
+          status = {...unavailable(error,event), ...error.receipt};
+        }
         status ||= unavailable(null, event);
         if (status.excerptWorkflowState !== 'completed') cards.push({targetNoteId, studySetId, ...status});
       }
@@ -478,15 +541,16 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   function handoff(params, env, io) {
     const {deps, context} = env;
     env.assertControl();
-    const root = deps.getNote(params.noteId);
-    if (!root || io.rootId() !== params.noteId || noteId(root) !== params.noteId ||
-        bookId(root) !== context.studySetId || isBranch(root)) registryUnavailable();
+    const root = readRoot(env, io);
+    const rootId = noteId(root);
+    if ((rootId !== params.noteId && !(targetAPI().uuid.test(rootId) &&
+        rootId.toUpperCase() === params.noteId.toUpperCase())) || bookId(root) !== context.studySetId) registryUnavailable();
     const storage = journal(context, io), local = storage.read();
     if (params.mode === 'identify') {
       const replicaId = local.replicaId || io.uniqueId();
       if (!validId(replicaId)) fail('BRIDGE_EXCERPT_EVENT_ID_UNAVAILABLE');
       if (!local.replicaId) storage.write({...local, replicaId});
-      return {resultNoteId:params.noteId, replicaId, changed:!local.replicaId};
+      return {resultNoteId:rootId, replicaId, changed:!local.replicaId};
     }
     const snap = snapshot(env, io);
     if (!snap.branch || !snap.chains.size || local.pendingWrite || local.pendingInitialization) registryUnavailable();
@@ -496,12 +560,12 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const changed = local.acceptedTransferId !== transfer.id;
       if (changed && !snap.transferAtHead) registryUnavailable();
       remember(snap, deps, {acceptedTransferId:transfer.id});
-      return {resultNoteId:params.noteId, transferId:transfer.id, changed};
+      return {resultNoteId:rootId, transferId:transfer.id, changed};
     }
 
     const existing = local.pendingHandoff;
     if (!existing && snap.transfer && snap.transfer.from === local.replicaId && snap.transfer.to === params.targetReplicaId)
-      return {resultNoteId:params.noteId, transferId:snap.transfer.id, changed:false};
+      return {resultNoteId:rootId, transferId:snap.transfer.id, changed:false};
     if ((!existing && !canAppendRegistry(snap)) || (existing && existing.to !== params.targetReplicaId)) registryUnavailable();
     if (io.canPersist && !io.canPersist()) fail('BRIDGE_EXCERPT_SAVE_UNAVAILABLE');
     const replicaId = local.replicaId || io.uniqueId();
@@ -519,7 +583,14 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const saved = snapshot(env, io);
     if (!saved.transferAtHead || !same(saved.transfer, transfer)) registryUnavailable();
     remember(saved, deps, {pendingHandoff:null});
-    return {resultNoteId:params.noteId, transferId:transfer.id, changed:!existing};
+    return {resultNoteId:rootId, transferId:transfer.id, changed:!existing};
+  }
+  function readAfterMark(id, env, io) {
+    try { return targetNote(id,env,io,'excerpt_readback'); }
+    catch (error) {
+      error.receipt = {...error.receipt, changed:true, registryStatus:'registry_unavailable'};
+      throw error;
+    }
   }
   function mark(params, env, io) {
     const {deps, context, rpcId} = env;
@@ -541,6 +612,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       snap = finishInitialization(snap, env, io);
     }
     if (!canAppendRegistry(snap)) registryUnavailable();
+    target = targetNote(params.noteId,env,io);
     if (initializedLocally(snap) && !snap.local.initializedEpoch) {
       remember(snap, deps);
       snap = snapshot(env, io);
@@ -556,6 +628,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       persist(env, io);
       snap = snapshot(env, io);
       if (!same(snap.chains.get(host)?.at(-1), unfinished)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
+      target = readAfterMark(params.noteId,env,io);
       remember(snap, deps, {pendingWrite:null});
       return {resultNoteId: params.noteId, changed: false, ...resultFor(target, snap, env)};
     }
@@ -577,22 +650,35 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       persist(env, io);
       snap = snapshot(env, io);
       if (!same(snap.chains.get(host)?.at(-1), event)) fail('BRIDGE_EXCERPT_SAVE_UNVERIFIED');
+      target = readAfterMark(params.noteId,env,io);
     }
     remember(snap, deps, {pendingWrite:null});
     return {resultNoteId: params.noteId, changed, ...resultFor(target, snap, env)};
   }
   async function refresh(id, env, io = nativeDeps()) {
     env.assertControl();
-    targetNote(id, env, io);
-    const before = query(id, env, io);
-    const refreshed = await env.deps.refreshExcerptIndex(id, env.context, env.assertControl);
-    env.assertControl();
+    const before = query(id, env, io, {witness:false,allowInactive:false});
+    const revalidate = () => {
+      env.assertControl();
+      return readTarget(id,env,io,'index_revalidate');
+    };
+    const refreshed = await env.deps.refreshExcerptIndex(id, env.context, env.assertControl, revalidate);
+    if (refreshed?.targetDiagnostic) throw Object.assign(new Error(refreshed.error),
+      {receipt:{targetDiagnostic:refreshed.targetDiagnostic}});
+    if (!refreshed?.success) env.assertControl();
     if (refreshed?.error === 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE') fail(refreshed.error);
     if (refreshed?.success !== true || refreshed.id !== id || !refreshed.indexEvidence ||
         !same(refreshed.indexEvidence, env.deps.readExcerptIndexEvidence(id))) fail('BRIDGE_EXCERPT_INDEX_UNVERIFIED');
-    const after = query(id, env, io);
-    if (before.indexRevision !== after.indexRevision || before.eventId !== after.eventId)
-      fail('BRIDGE_EXCERPT_INDEX_STALE');
+    let after;
+    try {
+      env.assertControl();
+      after = query(id, env, io, {phase:'excerpt_readback',witness:false,allowInactive:false});
+      if (before.indexRevision !== after.indexRevision || before.eventId !== after.eventId)
+        fail('BRIDGE_EXCERPT_INDEX_STALE');
+    } catch (error) {
+      error.receipt = {...error.receipt, changed:true, indexEvidence:refreshed.indexEvidence};
+      throw error;
+    }
     const storage = journal(env.context, io), local = storage.read();
     const host = key(env.context.studySetId, id);
     const witness = after.indexRevision ? {revision: after.indexRevision, evidence: refreshed.indexEvidence} : null;
@@ -619,9 +705,13 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       readEnv.assertControl();
       return await refresh(receipt.targetNoteId, readEnv, io);
     } catch (error) {
+      const errorCode = String(error?.message || error).split(':')[0];
+      try { env.deps.logError(Object.assign(new Error(errorCode), {detail:{
+        rpcId:receipt.rpcId || env.rpcId, errorCode, phase:error?.receipt?.targetDiagnostic?.phase || 'excerpt_readback',
+      }})); } catch (_) {}
       let status;
-      try { readEnv.assertControl(); status = query(receipt.targetNoteId, readEnv, io); } catch (_) {}
-      return {...(status || unavailable(error)), errorCode: String(error?.message || error).split(':')[0]};
+      try { readEnv.assertControl(); status = query(receipt.targetNoteId, readEnv, io, {witness:false}); } catch (_) {}
+      return {...(status || unavailable(error)), ...error.receipt, errorCode};
     }
   }
   async function attachToolbarExcerpt(owner, payload, deps, getTarget, save) {
@@ -693,6 +783,6 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     } finally { activeToolbarRequests.delete(file); }
   }
 
-  return {excludes, exclusionPredicate, run, query, pendingCards, afterMerge, attachToolbarExcerpt};
+  return {excludes, exclusionPredicate, readTarget, run, query, pendingCards, afterMerge, attachToolbarExcerpt};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseExcerptWorkflow;

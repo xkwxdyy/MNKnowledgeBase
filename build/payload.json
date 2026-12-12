@@ -12,6 +12,14 @@
     "target": "KnowledgeBaseBridgeExtractComments.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseReadOnlyStore.js",
+    "target": "KnowledgeBaseReadOnlyStore.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseExcerptTarget.js",
+    "target": "KnowledgeBaseExcerptTarget.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js",
     "target": "KnowledgeBaseBridgeMergeSingleExcerpt.js"
   },

@@ -9,6 +9,7 @@ const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'))
 global.KnowledgeBaseSummaryCard = require(resolveRuntimePath('KnowledgeBaseSummaryCard.js'));
 global.KnowledgeBaseMergeTransaction = require(resolveRuntimePath('KnowledgeBaseMergeTransaction.js'));
 require(resolveRuntimePath('KnowledgeBaseOrganizationRuntime.js'));
+const targetAPI = require(resolveRuntimePath('KnowledgeBaseExcerptTarget.js'));
 const moduleSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeMergeSingleExcerpt.js'), 'utf8');
 const fingerprint = 'a'.repeat(64);
 const undoBegin = 'MbUndoManagerWillBeginUndoGroupNotification';
@@ -17,11 +18,11 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 function fixture() {
   const metadata = {}, files = new Map(), objects = new Map(), event = [];
-  const control = {noteId:'CONTROL',notebookId:'BOOK',options:{[bridge.ADDON_OPTIONS_KEY]:metadata},
+  const control = {noteId:'CONTROL',notebookId:'BOOK',childNotes:[],options:{[bridge.ADDON_OPTIONS_KEY]:metadata},
     setAddonValueForKey(value,k) { if (value === null) delete metadata[k]; else metadata[k] = value; return true; }};
   objects.set(control.noteId,control);
   function note(noteId, parentNote = null) {
-    const record = { noteId,notebookId:'BOOK',parentNote,comments:[],childNotes:[],tags:[],fillIndex:2,noteTitle:noteId,
+    const record = { noteId,notebookId:'BOOK',parentNote,modifiedDate:new Date(978307200100),comments:[],childNotes:[],tags:[],fillIndex:2,noteTitle:noteId,
       realGroupNoteIdForTopicId() { return this.groupNoteId || this.noteId; },
       commentState() { return {ok:true,noteid:noteId,revision:'opaque/+ @:' + digest(JSON.stringify(this.comments)).slice(0,8),
         comments:this.comments.map((row,index) => ({index:index+1,commentId:row.commentId}))}; }};
@@ -65,7 +66,7 @@ function fixture() {
   let scope;
   function loadMerge(value) {
     scope = vm.createContext({
-      KnowledgeBaseSummaryCard,KnowledgeBaseMergeTransaction,KnowledgeBaseOrganizationRuntime,
+      KnowledgeBaseSummaryCard,KnowledgeBaseMergeTransaction,KnowledgeBaseOrganizationRuntime,KnowledgeBaseExcerptTarget:targetAPI,
       JSB:nativeJSB,NSNotificationCenter:{defaultCenter:()=>f.missingObserver ? null : center},
     });
     vm.runInContext(moduleSource.replace(/const candidateStamp = [^\n]+;/,
@@ -132,8 +133,50 @@ function fixture() {
     getTopic:()=>({...book,notes:[...objects.values()]}),
     getNotebook:id=>notebooks.get(id),
     allNotebooks:()=>[...notebooks.values()],
-    getMindMapNodes:()=>[...objects.values()].filter(n=>n.notebookId==='BOOK'&&!n.hidden&&!n.parentNote&&!n.groupNoteId)
-      .sort((left,right)=>(left.rootOrder || 0) - (right.rootOrder || 0)).map(note=>({note})),
+    getReadOnlyStore() {
+      const file = '/fixture/MarginNotes.sqlite';
+      return {
+        root: () => '/fixture', canonical: path => path,
+        fm:{fileExistsAtPath:path => path === file,attributesOfItemAtPath:() => ({NSFileType:'NSFileTypeRegular'})},
+        database() {
+          f.storeOpens = (f.storeOpens || 0) + 1;
+          return {
+            openWithFlags:() => !f.failOpen,
+            executeStatements:() => true, lastErrorCode:() => 0, close:() => true,
+            executeQueryWithArgumentsInArray(sql,args) {
+              const raw = objects.get(args[0]);
+              const rows = {
+                'PRAGMA database_list': [{name:'main',file}],
+                'PRAGMA query_only': [{query_only:'1'}],
+                'PRAGMA data_version': [{data_version:'1'}],
+                'PRAGMA journal_mode': [{journal_mode:'wal'}],
+              }[sql] || (sql.startsWith('EXPLAIN') ? [{detail:'SEARCH ZBOOKNOTE USING INDEX note_id (ZNOTEID=?)'}]
+                : raw && raw.notebookId === args[1] ? [{ZNOTEID:raw.noteId,ZTOPICID:raw.notebookId,
+                  ztype:'integer',ZZINDEX:String(raw.isSubMapRoot ? 0x08000000 : 0),
+                  ZCHILDMAPNOTEID:raw.childMindMap?.noteId || null,ZNOTEDATE:'0.1'}] : []);
+              let at = -1;
+              return {next:() => ++at < rows.length,stringForColumn:key => rows[at][key],close() {}};
+            },
+          };
+        },
+      };
+    },
+    getMindMapNodes() {
+      const map = f.viewMap || '';
+      const inView = [...objects.values()].filter(n => n.notebookId === 'BOOK' && !n.hidden && !n.groupNoteId &&
+        !n.flashcard && targetAPI.mapIdOf(n) === map);
+      let roots = inView.filter(n => !n.parentNote || n.parentNote.noteId === map)
+        .sort((a,b) => (a.rootOrder || 0) - (b.rootOrder || 0));
+      if (map) roots = objects.get(map).childNotes.filter(n => roots.includes(n));
+      const walk = (note,parentNode) => {
+        const node = {note,parentNode};
+        return [node,...(note.childNotes || []).filter(child => inView.includes(child)).flatMap(child => walk(child,node))];
+      };
+      return roots.flatMap(note => walk(note,undefined));
+    },
+    getActiveProjection() {
+      return {nodes:deps.getMindMapNodes(),selection:f.selection || [],focus:f.focus,visibleFocus:f.visibleFocus};
+    },
     getTemplate:()=>({moveCommentsArrToField(note,[index],field,bottom) {
       assert.equal(note,host); assert.equal(field,'摘录'); assert.equal(bottom,false);
       stats.moves++; event.push('move');
@@ -180,8 +223,28 @@ function fixture() {
     },
   });
 }
+function place(f, raw, parent, map) {
+  if (raw.parentNote) raw.parentNote.childNotes = raw.parentNote.childNotes.filter(note => note !== raw);
+  raw.parentNote = parent;
+  raw.childMindMap = map;
+  if (parent) parent.childNotes.push(raw);
+  const assignChildren = node => {
+    for (const child of node.childNotes) {
+      child.childMindMap = map;
+      assignChildren(child);
+    }
+  };
+  assignChildren(raw);
+}
+function submap(f, nested = false) {
+  const outer = f.note('OUTER');
+  const entry = nested ? f.note('INNER') : outer;
+  if (nested) place(f,entry,outer,outer);
+  place(f,f.host,entry,entry);
+  return entry;
+}
 if (require.main !== module) {
-  module.exports = {fixture,documentImage};
+  module.exports = {fixture,documentImage,place,submap};
   return;
 }
 const zeroBusinessWrites = f => assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,undo:0,refreshes:0});
@@ -231,6 +294,147 @@ test('an undo rejection serializes scalar host diagnostics without probing a wri
   assert.equal(missing.canUndoValue,null);
   zeroBusinessWrites(f);
 });
+test('ordinary proposition at the top of a submap can preview a physical excerpt', () => {
+  const f = fixture();
+  const entry = f.note('SUBMAP');
+  entry.childNotes = [f.host];
+  f.host.parentNote = entry;
+  f.host.childMindMap = entry;
+  f.host.isSubMapRoot = false;
+  for (const child of [f.proof, ...f.proof.childNotes, f.host.childNotes[1]]) child.childMindMap = entry;
+  const preview = f.preview();
+  assert.equal(preview.receipt.canMerge, true, preview.receipt.errorCode);
+  zeroBusinessWrites(f);
+});
+for (const [label,kind,active] of [
+  ['A nested host and document mapping in the same submap','same','host'],
+  ['A host below an ordinary parent within its own submap','same','host-parent'],
+  ['B2 document mapping in the background host submap','same','main'],
+  ['B2 document mapping in the active main map','main','main'],
+  ['B2 document mapping in the main map with another submap active','main','other'],
+  ['B2 document mapping and host share a native parent','shared','host'],
+]) test(label, () => {
+  const f = fixture(), entry = submap(f,true), origin = documentImage(f);
+  if (kind === 'same' || kind === 'shared') {
+    const parent = kind === 'shared' ? entry : f.note('SOURCE-BRANCH',entry);
+    if (kind === 'same') parent.childMindMap = entry;
+    place(f,f.source,parent,entry);
+  }
+  if (active === 'host-parent') {
+    const parent = f.note('HOST-PARENT',entry);
+    parent.childMindMap = entry;
+    place(f,f.host,parent,entry);
+  }
+  if (active.startsWith('host')) f.viewMap = entry.noteId;
+  if (active === 'other') {
+    const peer = f.note('PEER'), only = f.note('ONLY',peer);
+    only.childMindMap = peer;
+    f.viewMap = peer.noteId;
+    f.focus = peer;
+    f.visibleFocus = only;
+    f.selection = [{note:only}];
+  }
+  const projection = () => f.deps.getMindMapNodes().map(node => node.note.noteId);
+  const before = projection(), originalProofs = f.host.childNotes.slice();
+  const preview = f.preview('HOST',origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  assert.equal(preview.receipt.evidenceVersion,2);
+  const result = f.execute(preview);
+  assert.equal(result.receipt.mergeStatus,'merged',JSON.stringify(result.receipt));
+  assert.equal(result.receipt.sourceNoteId,origin.noteId);
+  assert.equal(f.host.comments[0].noteid,f.source.noteId);
+  assert.equal(f.source.originNoteId,origin.noteId);
+  assert.deepEqual(f.host.childNotes,originalProofs);
+  assert.deepEqual(f.proof.childNotes.map(note => note.noteId),['DEEP']);
+  assert.deepEqual(projection(),before.filter(id => id !== f.source.noteId));
+});
+
+for (const [label, configure, failedCheck] of [
+  ['empty view',f => { f.deps.getMindMapNodes = () => []; },'view_map_unavailable'],
+  ['mixed views',(f,entry) => { const read = f.deps.getMindMapNodes; const main = read();
+    f.viewMap = entry.noteId; f.deps.getMindMapNodes = () => [...main,...read()]; },'view_map_membership'],
+  ['entry injected into its own projection',(f,entry) => { f.viewMap = entry.noteId; const read = f.deps.getMindMapNodes;
+    f.deps.getMindMapNodes = () => [{note:entry},...read()]; },'view_map_membership'],
+  ['selected source',f => { f.selection = [{note:f.source}]; },'source_selected'],
+  ['source in another submap',f => { const peer = f.note('PEER'); place(f,f.source,peer,peer); },'source_map_unsupported'],
+  ['retiring the last visible node',f => { const peer = f.note('PEER'); place(f,f.source,peer,peer);
+    f.viewMap = peer.noteId; },'view_would_be_empty'],
+  ['submap member without native parent',f => { f.host.parentNote = null; },'partition_membership'],
+  ['a stale projection omits a live model root',f => { const view = f.deps.getMindMapNodes();
+    f.deps.getMindMapNodes = () => view.filter(node => node.note !== f.control); },'model_view_root_membership'],
+]) test('merge rejects ' + label, () => {
+  const f = fixture(), entry = submap(f);
+  configure(f,entry);
+  const {receipt} = f.preview();
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+  assert.match(receipt.mergeDiagnostic.failedChecks,new RegExp(failedCheck));
+  zeroBusinessWrites(f);
+});
+
+test('a main-map host cannot merge from the background of a submap', () => {
+  const f = fixture(), entry = f.note('ACTIVE'), child = f.note('VISIBLE',entry);
+  child.childMindMap = entry;
+  f.viewMap = entry.noteId;
+  const {receipt} = f.preview();
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'background_main_host');
+  zeroBusinessWrites(f);
+});
+
+test('a single-node submap projection requires its one native root and entry edge', () => {
+  const f = fixture(), entry = submap(f,true);
+  f.viewMap = entry.noteId;
+  f.deps.getMindMapNodes = () => [{note:f.host}];
+  assert.equal(f.preview().receipt.canMerge,true);
+  const root = f.note('SECOND-ROOT',entry);
+  root.childMindMap = entry;
+  const {receipt} = f.preview();
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'view_root_order');
+  zeroBusinessWrites(f);
+});
+
+test('native entry evidence precedes SQL and the persisted bit distinguishes empty entrances', () => {
+  const f = fixture(), entry = submap(f,true);
+  for (const root of [f.objects.get('OUTER'),entry]) {
+    const {receipt} = f.preview(root.noteId);
+    assert.deepEqual(receipt.targetDiagnostic,{phase:'merge_preflight',failedCheck:'submap_root'});
+  }
+  assert.equal(f.storeOpens,undefined);
+  const empty = f.note('EMPTY');
+  empty.isSubMapRoot = true;
+  assert.equal(f.preview(empty.noteId).receipt.targetDiagnostic.failedCheck,'submap_root');
+  assert.equal(f.preview().receipt.canMerge,true);
+  f.failOpen = true;
+  assert.deepEqual(f.preview().receipt.targetDiagnostic,
+    {phase:'merge_preflight',failedCheck:'submap_state_unavailable',reason:'open_failed'});
+  zeroBusinessWrites(f);
+});
+
+test('source, original and document mapping independently reject entrance bits', () => {
+  for (const which of ['source','original','mapping']) {
+    const f = fixture(), origin = which === 'source' ? f.source : documentImage(f);
+    (which === 'mapping' ? f.source : origin).isSubMapRoot = true;
+    const {receipt} = f.preview('HOST',origin.noteId);
+    assert.equal(receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+    assert.equal(receipt.sourceDiagnostic,(which === 'mapping' ? 'doc_reference' : 'source') + '_submap_root');
+    zeroBusinessWrites(f);
+  }
+});
+
+test('v2 refuses a legacy preview, legacy pending intent and a newly unreadable candidate', () => {
+  for (const [mutate,code] of [
+    [(f,p) => { delete f.files.get(p.requested).evidenceVersion; },'PREVIEW_MISMATCH'],
+    [(f,p) => { f.files.get(p.requested).canMerge = false; },'PREVIEW_MISMATCH'],
+    [f => f.files.set('/fixture/data/mnkb-organization/bridge-rpc/merge-single-excerpt-intent.json',
+      {phase:'running',rpcId:'previous'}),'RECONCILIATION_REQUIRED'],
+    [f => { f.failOpen = true; },'TARGET_UNAVAILABLE'],
+  ]) {
+    const f = fixture(), preview = f.preview();
+    mutate(f,preview);
+    assert.equal(f.execute(preview).receipt.errorCode,'BRIDGE_MERGE_'+code);
+    zeroBusinessWrites(f);
+  }
+});
+
 test('previews native revision and merges only the specified excerpt before the header',()=>{
   const f=fixture(), preview=f.preview('host','excerpt');
   assert(preview.ok); assert.match(preview.receipt.targetRevision,/opaque\/\+/); zeroBusinessWrites(f);

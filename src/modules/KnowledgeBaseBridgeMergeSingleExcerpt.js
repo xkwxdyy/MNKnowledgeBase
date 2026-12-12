@@ -17,7 +17,9 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   const member = row => text(row.noteid) || text(row.noteId);
   const ungrouped = note => !text(note.groupNoteId) || key(note.groupNoteId) === key(id(note));
-  const hasSubmap = note => present(note.childMindMap);
+  const evidenceVersion = 2;
+  const targetAPI = () => typeof KnowledgeBaseExcerptTarget !== 'undefined' ? KnowledgeBaseExcerptTarget
+    : require('./KnowledgeBaseExcerptTarget');
   const isHidden = note => note.hidden && present(note.hidden);
   const imageDiagnostics = new Map([
     ['invalid-native-excerpt-selection','image_selection_invalid'],
@@ -221,13 +223,13 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     } finally { if (!waiting) release(); }
   }
   function runExclusive(params, env) {
-    const { deps, context, anchorId, rpcId, save, getTarget, assertControl } = env;
+    const { deps, context, anchorId, rpcId, save, assertControl } = env;
     const studySet = context.studySetId;
     const directory = context.database + '/data/mnkb-organization/bridge-rpc/';
     const intentFile = directory + 'merge-single-excerpt-intent.json';
     const read = requested => lookup(deps, requested);
     const template = deps.getTemplate();
-    const protectedRead = KnowledgeBaseSummaryCard;
+    const protectedRead = KnowledgeBaseSummaryCard, positions = targetAPI();
     let stage = 'preview_snapshot', failedChecks = null, modelRootCount = null, mindmapRootCount = null;
     let viewStillStale = false;
     let opened = false, closed = false, polluted = false, inCallback = false, emptyUndoStacks = false;
@@ -244,59 +246,31 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       return {stage,causeError,failedChecks,opened,closed,polluted,emptyUndoStacks,modelRootCount,mindmapRootCount};
     }
 
-    function modelRoots() {
-      const topic = deps.getTopic();
-      if (!topic || String(topic.topicId) !== studySet) unavailable();
-      const roots = names(list(topic.notes).filter(note => String(note.notebookId) === studySet &&
-        !present(note.parentNote) && !isHidden(note) && ungrouped(note) && !note.flashcard));
-      modelRootCount = roots.length;
-      verify({model_root_identity:new Set(roots.map(key)).size === roots.length},'NATIVE_STATE_UNAVAILABLE');
-      return roots;
+    function position(readPosition, code = 'NATIVE_STATE_UNAVAILABLE') {
+      try { return readPosition(); }
+      catch (error) { verify({[error.message]:false},code); }
     }
-    const rootMembers = order => order.map(key).sort();
-    const sameRootMembers = (left,right) => same(rootMembers(left),rootMembers(right));
-    function mindmapRoots() {
-      const nodes = list(deps.getMindMapNodes()).filter(node => !present(node.parentNode));
-      const projected = names(nodes.map(node => node.note?.note || node.note));
-      mindmapRootCount = projected.length;
-      return projected;
-    }
-    function rootOrder(roots) {
-      const projected = mindmapRoots();
-      verify({model_view_root_membership:sameRootMembers(roots,projected)},'NATIVE_STATE_UNAVAILABLE');
-      return projected;
-    }
-    function ancestry(initial, roots) {
-      const seen = new Set(), path = [];
-      let note = initial;
-      while (note) {
-        const noteId = id(note);
-        const parentId = id(note.parentNote);
-        if (!noteId || seen.has(key(noteId)) || seen.size >= 5000 || String(note.notebookId) !== studySet) unavailable();
-        seen.add(key(noteId));
-        const parent = parentId ? read(parentId) : null;
-        if (parentId && (!parent || id(parent) !== parentId)) unavailable();
-        const siblings = parent ? names(children(parent)) : roots;
-        if (siblings.filter(child => child === noteId).length !== 1) unavailable();
-        path.push({noteId,parentId,studySetId:studySet,siblings});
-        note = parent;
-      }
-      return path;
+    function targetFailure(failedCheck, evidence) {
+      const phase = ['preview_snapshot','before_merge'].includes(stage) ? 'merge_preflight' : 'merge_readback';
+      const error = new Error('BRIDGE_MERGE_TARGET_UNAVAILABLE');
+      error.receipt = {changed:false,targetDiagnostic:{phase,failedCheck,
+        ...(evidence?.unavailableReason ? {reason:evidence.unavailableReason} : {})}};
+      throw error;
     }
     function host() {
       const note = read(params.noteId);
-      if (!note || note.summary === true || !getTarget(id(note), studySet, deps) ||
-          hasSubmap(note) || ownership(note, studySet).length) fail('TARGET_UNAVAILABLE');
-      ancestry(note, modelRoots());
+      const reason = positions.explainWritable(note, id(note), studySet);
+      if (reason) targetFailure(reason);
       return note;
     }
-    function source(target, priorPlacement) {
+    function source(target, priorPlacement, topic, classify) {
       const origin = read(params.sourceNoteId);
-      if (!origin) rejectSource('source_missing');
-      if (origin.summary || origin.flashcard || hasSubmap(origin)) rejectSource('source_card_kind');
+      if (!origin) { classify([]); rejectSource('source_missing'); }
+      if (origin.summary || origin.flashcard) rejectSource('source_card_kind');
       if (text(origin.originNoteId) && key(origin.originNoteId) !== key(id(origin))) rejectSource('source_is_reference');
       const documentSource = text(origin.notebookId) !== studySet;
-      const document = documentSource ? resolveDocumentReference(origin,target,deps.getTopic(),deps) : null;
+      const document = documentSource ? resolveDocumentReference(origin,target,topic,deps) : null;
+      classify(document && document.note !== origin ? [origin,document.note] : [origin]);
       if (children(origin).length) fail('SOURCE_HAS_CHILDREN');
       const content = physical(origin, deps);
       if (content[0] === null) fail('SOURCE_NOT_PHYSICAL','source_excerpt_missing');
@@ -310,7 +284,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         // A document excerpt is stored outside the study set. Its native
         // scoped mapping and the outline card's reverse origin must agree.
         ({note,originOwners} = document);
-        if (note.summary || note.flashcard || hasSubmap(note)) rejectSource('doc_reference_card_kind');
+        if (note.summary || note.flashcard) rejectSource('doc_reference_card_kind');
         if (present(origin.parentNote)) rejectSource('doc_origin_has_parent');
         if (priorPlacement?.referenceId && priorPlacement.referenceId !== id(note))
           rejectSource('doc_reference_changed');
@@ -342,31 +316,85 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       } catch (_) { unavailable(); }
       return {comments,revision,rows:protectedRead.readRows(note)};
     }
-    function snapshot(priorPlacement, readRootOrder = rootOrder) {
+    function snapshot(prior, during = null, includeRetiredView = false) {
       assertControl();
       const target = host();
-      const from = source(target, priorPlacement);
-      const sourceId = id(from.note);
-      const physicalId = id(from.origin);
-      if ([key(sourceId),key(physicalId),key(id(target))].includes(key(anchorId))) throw new Error('BRIDGE_ANCHOR_MISMATCH');
-      const roots = modelRoots();
-      const tree = KnowledgeBaseOrganizationRuntime.bridgeSubtree(target, read, children);
-      if (tree.some(([nodeId]) => nodeId === key(sourceId))) fail('SOURCE_PROTECTED');
-      const parentId = id(from.note.parentNote);
-      const parent = parentId ? read(parentId) : null;
-      if (parentId && (!parent || parent.summary || !getTarget(parentId, studySet, deps))) rejectSource('source_parent_unavailable');
-      if (!from.merged) {
-        const chain = ancestry(from.note, roots);
-        if (chain.some(item => key(item.noteId) === key(id(target)))) fail('SOURCE_PROTECTED');
+      const liveTopic = deps.getTopic();
+      const topic = {topicId:liveTopic?.topicId, notes:list(liveTopic?.notes),
+        flags:liveTopic?.flags, options:liveTopic?.options, documents:liveTopic?.documents, docList:liveTopic?.docList};
+      verify({partition_membership:topic.topicId === studySet},'NATIVE_STATE_UNAVAILABLE');
+      const reverse = positions.reverseMembers(topic.notes.filter(note => text(note.notebookId) === studySet));
+      if (positions.isEntrance(target,reverse)) targetFailure('submap_root');
+      let classification;
+      function classify(sources) {
+        for (const [index,raw] of sources.entries()) {
+          if (positions.isEntrance(raw,reverse)) rejectSource(index ? 'doc_reference_submap_root' : 'source_submap_root');
+        }
+        const retired = during && sources.at(-1);
+        const cached = during && initial.classification.map(evidence =>
+          evidence.noteId === id(retired) && !present(retired.parentNote) && positions.mapIdOf(retired) === ''
+            ? {...evidence,mapId:''} : evidence);
+        classification = positions.classifyMany([target,...sources],context,deps,reverse,cached || null);
+        const [hostEvidence,...sourceEvidence] = classification;
+        if (hostEvidence.isSubMapRoot !== false)
+          targetFailure(hostEvidence.isSubMapRoot ? 'submap_root' : 'submap_state_unavailable',hostEvidence);
+        if (ownership(target,studySet).length) targetFailure('scoped_owner');
+        for (const [index, evidence] of sourceEvidence.entries()) {
+          if (evidence.isSubMapRoot !== false)
+            rejectSource((index ? 'doc_reference' : 'source') +
+              (evidence.isSubMapRoot ? '_submap_root' : '_submap_state_unavailable'));
+        }
       }
-      const placementKind = priorPlacement?.kind || (parent ? 'child' : from.merged ? 'retired' : 'root');
-      const projectedRoots = readRootOrder(roots);
-      const oldParent = placementKind === 'child' ? read(priorPlacement?.parentId || parentId) : null;
-      if (placementKind === 'child' && !oldParent) unavailable();
-      const placement = {kind:placementKind,parentId:id(oldParent),
-        parentPosition:oldParent ? ancestry(oldParent,projectedRoots) : null,
-        siblings:oldParent ? names(children(oldParent)) : placementKind === 'root' ? projectedRoots : []};
+      let from;
+      try { from = source(target, prior, topic, classify); }
+      catch (error) { if (!classification) classify([]); throw error; }
+      const sourceId = id(from.note), physicalId = id(from.origin);
+      if ([key(sourceId),key(physicalId),key(id(target))].includes(key(anchorId))) throw new Error('BRIDGE_ANCHOR_MISMATCH');
+      const hostMap = classification[0].mapId;
+      const sourceMap = positions.mapIdOf(from.note);
+      const parentId = id(from.note.parentNote), parent = parentId ? read(parentId) : null;
+      const parentCheck = parentId && positions.explainWritable(parent,parentId,studySet);
+      if (parentCheck) rejectSource('source_parent_unavailable');
+      if (during === 'merge' && parentId && !topic.notes.some(raw => id(raw) === sourceId)) topic.notes.push(from.note);
+      const inventory = position(() => positions.model(topic,studySet,during === 'merge' && parentId ? sourceId : '',reverse));
+      const indexedSource = inventory.byId.get(sourceId);
+      verify({source_placement:!indexedSource || (same(positions.shape(indexedSource),positions.shape(from.note)) &&
+        text(indexedSource.groupNoteId) === text(from.note.groupNoteId))},'NATIVE_STATE_UNAVAILABLE');
+      verify({host_map:inventory.shapes.get(id(target))?.[1] === hostMap},'NATIVE_STATE_UNAVAILABLE');
+      const ancestry = note => position(() => positions.ancestry(note,inventory,read));
+      const hostPath = ancestry(target);
+      const tree = KnowledgeBaseOrganizationRuntime.bridgeSubtree(target, read, children);
+      for (const [, , node] of tree) {
+        const raw = read(node.noteId);
+        node.mapId = positions.mapIdOf(raw);
+        verify({host_subtree:same(inventory.shapes.get(node.noteId),positions.shape(raw)) &&
+          same(inventory.childIds(node.noteId),node.childIds)},'NATIVE_STATE_UNAVAILABLE');
+      }
+      if (tree.some(([nodeId]) => nodeId === key(sourceId))) fail('SOURCE_PROTECTED');
+      const sourcePath = !from.merged ? ancestry(from.note) : null;
+      if (sourcePath?.some(item => key(item.noteId) === key(id(target)))) fail('SOURCE_PROTECTED');
+      const sourceLocation = inventory.shapes.get(sourceId) ?? null;
+      const placementKind = prior?.kind || (parent ? 'child' : from.merged ? 'retired' : 'root');
+      const oldParentId = placementKind === 'child' ? prior?.parentId || parentId : '';
+      const oldParent = oldParentId ? read(oldParentId) : null;
+      if (oldParentId && id(oldParent) !== oldParentId) unavailable();
+      const mapId = prior?.mapId ?? sourceMap;
+      const placement = {kind:placementKind,mapId,parentId:oldParentId,
+        parentPosition:oldParent ? ancestry(oldParent) : null,
+        siblings:oldParent ? inventory.childIds(oldParentId) : placementKind === 'root' ? inventory.roots(mapId) : []};
       if (sourceId !== physicalId) placement.referenceId = sourceId;
+      const view = prior && from.merged && initial && !includeRetiredView ? null : readView(from.merged ? null : inventory);
+      const viewMap = view?.mapId ?? initial.view.mapId;
+      modelRootCount = inventory.roots(viewMap).length;
+      if (!prior || !from.merged) position(() => positions.verifyProjection(view,inventory));
+      if (!prior) {
+        verify({background_main_host:hostMap || !view.mapId,
+          source_map_unsupported:from.merged || !sourceMap || sourceMap === hostMap,
+          source_selected:from.merged || ![...view.selectionIds,view.focusId,view.visibleFocusId].includes(sourceId),
+          view_would_be_empty:from.merged || positions.retireFromView(view,sourceId).nodes.length},'NATIVE_STATE_UNAVAILABLE');
+      }
+      const partitions = positions.placementEvidence(inventory,[hostMap,mapId,viewMap,...hostPath.map(row => row.mapId),
+        ...(placement.parentPosition || []).map(row => row.mapId)]);
       const targetState = commentState(target);
       const matches = targetState.comments.flatMap((row,index) =>
         row.type === 'LinkNote' && key(member(row)) === key(sourceId) ? [index] : []);
@@ -387,24 +415,21 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         if (original) proof.push(original);
         return proof;
       });
-      const targetParent = target.parentNote && read(id(target.parentNote));
-      const targetSiblings = targetParent ? names(children(targetParent)) : projectedRoots;
-      // MbBookNote exposes hashtags; MNNote.tags is a wrapper getter with a UI fallback.
       const targetMeta = [target.noteTitle,target.colorIndex,target.fillIndex,
         present(target.hashtags) ? list(target.hashtags).map(text) : [],
-        id(target.parentNote),physical(target,deps,true),targetSiblings];
-      const targetProof = [targetMeta,tree,targetState.rows,originalExcerpts];
-      const sourceProof = [from.content,from.note.noteTitle,from.merged,parentId,projectedRoots.includes(sourceId),placement,
+        id(target.parentNote),physical(target,deps,true),hostMap];
+      const targetProof = [targetMeta,tree,targetState.rows,originalExcerpts,hostPath,partitions];
+      const sourceProof = [from.content,from.note.noteTitle,from.merged,parentId,sourceLocation,placement,
         protectedRead.readRows(from.note)];
       if (from.originProof) sourceProof.push(from.originProof,from.originOwners);
       const protectedStateValid = tree.every(([, , node]) => node.studySetId === studySet) &&
         originalExcerpts.every(([, , owners]) => !owners || (
           owners.map(key).includes(key(id(target))) && owners.every(owner => !owner || key(owner) === key(id(target)))));
-      return {target,from,sourceId,physicalId,parent,placement,projectedRoots,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
-        targetDigest:hash(deps,targetProof),sourceDigest:hash(deps,sourceProof)};
+      return {target,from,sourceId,physicalId,parent,placement,view,partitions,hostPath,sourcePath,sourceMap,classification,matches,targetMeta,targetProof,sourceProof,tree,targetState,protectedStateValid,
+        targetDigest:hash(deps,[...targetProof,view]),sourceDigest:hash(deps,sourceProof)};
     }
     const details = snap => ({
-      targetNoteId:id(snap.target),resultNoteId:id(snap.target),sourceNoteId:snap.physicalId,
+      evidenceVersion,targetNoteId:id(snap.target),resultNoteId:id(snap.target),sourceNoteId:snap.physicalId,
       sourceParentNoteId:id(snap.parent) || null,
       sourceOwnerNoteId:snap.from.merged ? id(snap.target) : null,
       excerptIndex:snap.matches.length === 1 ? snap.matches[0] + 1 : null,
@@ -426,23 +451,30 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
             entry.platform === platform && entry.candidateFingerprint === fingerprint));
       } catch (_) { return false; }
     }
-    const journal = (phase, payload = {}) => save(intentFile,{phase,rpcId,studySetId:studySet,...payload},deps);
+    const journal = (phase, payload = {}) => save(intentFile,{evidenceVersion,phase,rpcId,studySetId:studySet,...payload},deps);
+    function readView(inventory) {
+      const view = position(() => positions.readProjection(deps.getActiveProjection(context),studySet,inventory));
+      mindmapRootCount = view.rootOrder.length;
+      return view;
+    }
     function preWriteSnapshot(placement) {
-      try { return snapshot(placement); }
+      try { return snapshot(placement,null,true); }
       catch (error) {
         error.receipt = {...error.receipt,mergeDiagnostic:mergeDiagnostic(error)};
         throw error;
       }
     }
-    let initial = preWriteSnapshot();
+    let initial;
+    initial = preWriteSnapshot();
     if (!initial.protectedStateValid) unavailable();
     const pending = deps.readReceipt(intentFile);
     if (pending && pending.phase !== 'closed') {
-      const previous = deps.readReceipt(deps.receiptPath(context,pending.rpcId));
+      const previous = pending.evidenceVersion === evidenceVersion &&
+        deps.readReceipt(deps.receiptPath(context,pending.rpcId));
       const samePair = pending.targetNoteId === id(initial.target) && pending.sourceNoteId === initial.physicalId;
-      const observed = samePair && preWriteSnapshot(pending.placement);
+      const observed = previous && samePair && preWriteSnapshot(pending.placement);
       if (!previous || previous.studySetId !== studySet || previous.targetNoteId !== id(initial.target) ||
-          previous.sourceNoteId !== initial.physicalId || !previous.mergeEvidence ||
+          previous.sourceNoteId !== initial.physicalId || previous.evidenceVersion !== evidenceVersion || !previous.mergeEvidence ||
           !['completed','error'].includes(previous.state) || previous.requiresUndo ||
           !observed || !same(previous.mergeEvidence,[observed.targetDigest,observed.sourceDigest])) {
         const error = new Error('BRIDGE_MERGE_RECONCILIATION_REQUIRED');
@@ -453,7 +485,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     }
     if (initial.from.merged || initial.matches.length) {
       if (initial.from.merged && same(initial.matches,[0]) && !initial.parent &&
-          !initial.sourceProof[4]) {
+          !initial.sourceProof[4] && !initial.view.nodes.some(node => node[0] === initial.sourceId)) {
         return {...details(initial),mode:params.mode,mergeStatus:'alreadyMerged',changed:false,canMerge:false};
       }
       const error = new Error('BRIDGE_MERGE_RECONCILIATION_REQUIRED');
@@ -491,7 +523,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       receipt.targetChildIdsHash,receipt.targetSubtreeHash];
     if (!preview || preview.rpcId !== params.previewRpcId || preview.anchorNoteId !== anchorId ||
         preview.state !== 'completed' || preview.action !== params.action || preview.mode !== 'preview' ||
-        preview.mergeStatus !== 'previewed' || preview.studySetId !== studySet || preview.targetNoteId !== id(initial.target) ||
+        preview.evidenceVersion !== evidenceVersion || preview.canMerge !== true || preview.mergeStatus !== 'previewed' || preview.studySetId !== studySet || preview.targetNoteId !== id(initial.target) ||
         preview.sourceNoteId !== initial.physicalId || !same(signature(preview),proposed) ||
         !Array.isArray(preview.previewEvidence)) fail('PREVIEW_MISMATCH');
     if (!ready) fail('WRITE_DISABLED');
@@ -506,31 +538,35 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         typeof template.moveCommentsArrToField !== 'function') fail('UNDO_UNAVAILABLE');
 
     const placement = initial.placement;
-    const expectedRoots = initial.projectedRoots.filter(root => root !== initial.sourceId);
-    function modelRootOrder(roots) {
-      verify({model_root_membership:sameRootMembers(roots,expectedRoots)},'NATIVE_STATE_UNAVAILABLE');
-      return expectedRoots;
+    const expectedView = positions.retireFromView(initial.view,initial.sourceId);
+    const expectedPartitions = initial.partitions.map(([map,roots,members]) => [map,
+      roots.filter(value => value !== initial.sourceId),members.filter(([value]) => value !== initial.sourceId)]);
+    function checkView() {
+      const view = readView();
+      verify({mindmap_root_order:same(view,initial.view) || same(view,expectedView)},'NATIVE_STATE_UNAVAILABLE');
+      return view;
     }
-    function rootOrderDuringWrite(roots) {
-      const projected = mindmapRoots();
-      modelRootOrder(roots);
-      // Until refresh, only the exact pre-merge projection may lag the model.
-      verify({mindmap_root_order:same(projected,expectedRoots) || same(projected,initial.projectedRoots)},
-        'NATIVE_STATE_UNAVAILABLE');
-      return expectedRoots;
+    function afterStructure(snap, allowAttached = false) {
+      const keep = allowAttached && snap.parent;
+      const remove = values => values.filter(value => keep || value !== initial.sourceId);
+      const comparePath = path => keep ? path : positions.retireFromPath(path,initial.sourceId);
+      verify({source_owner:snap.from.merged,
+        source_placement:keep ? id(snap.parent) === placement.parentId && same(snap.sourceProof[4],initial.sourceProof[4])
+          : !snap.parent && !snap.sourceProof[4] && ['',initial.sourceMap].includes(snap.sourceMap),
+        source_parent_position:same(snap.placement.parentPosition,comparePath(placement.parentPosition)),
+        source_siblings:same(snap.placement.siblings,remove(placement.siblings)),
+        partition_membership:same(snap.partitions,keep ? initial.partitions : expectedPartitions),
+        ancestor_path:same(snap.hostPath.slice(1),comparePath(initial.hostPath.slice(1))),
+        host_map:snap.targetMeta[6] === initial.targetMeta[6],host_subtree:same(snap.tree,initial.tree),
+        source_payload:same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)),
+        source_rows_and_origin:same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8))});
     }
     function afterWrite(snap, newRow) {
-      const expectedSiblings = placement.siblings.filter(value => value !== initial.sourceId);
-      const expectedMeta = initial.targetMeta.slice();
-      expectedMeta[6] = initial.targetMeta[6].filter(value => value !== initial.sourceId);
-      verify({source_owner:snap.from.merged,source_detached:!snap.parent && !snap.sourceProof[4],
-        link_slot:same(snap.matches,[0]),link_payload:snap.targetState.rows[0] === newRow,
+      afterStructure(snap);
+      verify({link_slot:same(snap.matches,[0]),link_payload:snap.targetState.rows[0] === newRow,
         original_comments:same(snap.targetState.rows.slice(1),initial.targetState.rows),
-        protected_state:snap.protectedStateValid,source_parent_position:same(snap.placement.parentPosition,placement.parentPosition),
-        source_payload:same(snap.sourceProof.slice(0,2),initial.sourceProof.slice(0,2)),
-        source_rows_and_origin:same(snap.sourceProof.slice(6,8),initial.sourceProof.slice(6,8)),
-        source_siblings:same(snap.placement.siblings,expectedSiblings),host_metadata:same(snap.targetMeta,expectedMeta),
-        host_subtree:same(snap.tree,initial.tree),host_existing_excerpts:same(snap.targetProof[3],initial.targetProof[3])});
+        protected_state:snap.protectedStateValid,host_metadata:same(snap.targetMeta,initial.targetMeta),
+        host_existing_excerpts:same(snap.targetProof[3],initial.targetProof[3])});
     }
     journal('running',{targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,placement,previewEvidence:preview.previewEvidence});
     const actionName = 'MNKB mergeSingleExcerpt ' + rpcId;
@@ -599,34 +635,31 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           stage = 'native_merge';
           target.merge(oldSource);
           stage = 'after_merge';
-          const mergedTarget = host();
-          const mergedSource = source(mergedTarget, placement);
-          const withNew = commentState(mergedTarget);
+          const merged = snapshot(placement,'merge');
+          afterStructure(merged,true);
+          checkView();
+          const mergedTarget = merged.target, mergedSource = merged.from;
+          const withNew = merged.targetState;
           const index = initial.targetState.rows.length;
           const row = withNew.comments[index];
           verify({source_owner:mergedSource.merged,comment_count:withNew.rows.length === index + 1,
             original_comments:same(withNew.rows.slice(0,index),initial.targetState.rows),
-            appended_link:row?.type === 'LinkNote' && member(row) === initial.sourceId});
-          const remainingParent = id(mergedSource.note.parentNote);
-          if (remainingParent) {
+            appended_link:row?.type === 'LinkNote' && member(row) === initial.sourceId,
+            host_metadata:same(merged.targetMeta.slice(1),initial.targetMeta.slice(1)),
+            host_existing_excerpts:same(merged.targetProof[3],initial.targetProof[3])});
+          if (merged.parent) {
             stage = 'detach_source';
-            const oldParent = read(placement.parentId);
-            if (!oldParent || remainingParent !== id(oldParent) ||
-                String(mergedSource.note.groupNoteId) !== id(mergedTarget) ||
-                !same(ancestry(oldParent,rootOrderDuringWrite(modelRoots())),placement.parentPosition) ||
-                !same(names(children(oldParent)),placement.siblings) ||
-                !deps.detachSource(mergedSource.note,mergedTarget,oldParent)) fail('RESULT_UNVERIFIED');
-            const reloadedParent = read(placement.parentId);
-            if (!reloadedParent || id(read(initial.sourceId)?.parentNote) ||
-                !same(ancestry(reloadedParent,rootOrderDuringWrite(modelRoots())),placement.parentPosition) ||
-                !same(names(children(reloadedParent)),placement.siblings.filter(value => value !== initial.sourceId)))
-              fail('RESULT_UNVERIFIED');
+            if (String(mergedSource.note.groupNoteId) !== id(mergedTarget) ||
+                !deps.detachSource(mergedSource.note,mergedTarget,merged.parent)) fail('RESULT_UNVERIFIED');
+            afterStructure(snapshot(placement,'move'));
+            checkView();
           }
           stage = 'move_to_excerpt';
           const originalTitle = String(initial.targetMeta[0] || '');
           const sourceTitle = String(initial.sourceProof[1] || '');
           const mergedTitle = String(mergedTarget.noteTitle || '');
-          const movedTarget = deps.wrapNote(host());
+          const movedTarget = deps.wrapNote(mergedTarget);
+          if (!movedTarget || id(movedTarget) !== id(mergedTarget)) unavailable();
           if (mergedTitle !== originalTitle) {
             if (!sourceTitle || ![originalTitle + sourceTitle, originalTitle + ' ' + sourceTitle,
               originalTitle + '\n' + sourceTitle].includes(mergedTitle)) fail('RESULT_UNVERIFIED');
@@ -635,7 +668,8 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
           added = withNew.rows[index];
           if (!template.moveCommentsArrToField(movedTarget,[index],'摘录',false)) fail('RESULT_UNVERIFIED');
           stage = 'after_move';
-          afterWrite(snapshot(placement,rootOrderDuringWrite),added);
+          afterWrite(snapshot(placement,'move'),added);
+          checkView();
         } catch (error) { failure = error; }
         finally {
           inCallback = false;
@@ -650,21 +684,22 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       stage = 'save_database';
       if (deps.saveDatabase() === false) throw new Error('BRIDGE_DATABASE_SAVE_FAILED');
       stage = 'after_save';
-      afterWrite(snapshot(placement,rootOrderDuringWrite),added);
+      afterWrite(snapshot(placement),added);
+      checkView();
       verify({undo_group_closed:groupClosed()});
       let refreshStatus = 'completed';
       try { deps.refreshStudySet(studySet); } catch (_) { refreshStatus = 'failed'; }
       const verifyRefreshed = () => {
         stage = 'after_refresh';
         mindmapRootCount = null;
-        const persisted = snapshot(placement,modelRootOrder);
+        const persisted = snapshot(placement);
         afterWrite(persisted,added);
-        const projected = mindmapRoots();
-        const viewMatches = same(projected,expectedRoots);
-        viewStillStale = !viewMatches && same(projected,initial.projectedRoots);
+        const view = checkView();
+        const viewMatches = same(view,expectedView);
+        viewStillStale = !viewMatches && same(view,initial.view);
         verify({mindmap_root_order:viewMatches},'NATIVE_STATE_UNAVAILABLE');
         return {...details(persisted),mode:'merge',mergeStatus:'merged',changed:true,refreshStatus,
-          mergeEvidence:[persisted.targetDigest,persisted.sourceDigest],afterJournal:() => journal('closed')};
+          mergeEvidence:[hash(deps,[...persisted.targetProof,view]),persisted.sourceDigest],afterJournal:() => journal('closed')};
       };
       try { return verifyRefreshed(); }
       catch (error) {
@@ -695,7 +730,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         restored = !attempted || matchesInitial(current);
       } catch (_) { restored = false; }
       if (!restored) throw unverifiedRollback(error,diagnostic);
-      error.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:false,requiresUndo:false,
+      error.receipt = {...error.receipt,targetNoteId:id(initial.target),sourceNoteId:initial.physicalId,changed:false,requiresUndo:false,evidenceVersion,
         mergeEvidence:[initial.targetDigest,initial.sourceDigest],mergeDiagnostic:diagnostic};
       error.afterJournal = () => journal('closed');
       throw error;

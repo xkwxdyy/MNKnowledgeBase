@@ -284,22 +284,25 @@
   }
 
   function defaultDeps(owner) {
+    const expectedWindow = owner?.window;
     return {
       context(owner) {
-        if (!owner?.window || owner.window !== MNUtil.currentWindow) return null;
+        if (!expectedWindow || owner?.window !== expectedWindow || expectedWindow !== MNUtil.currentWindow) return null;
         return MNUtil.currentNotebookId && MNUtil.dbFolder
           ? { studySetId: String(MNUtil.currentNotebookId), database: String(MNUtil.dbFolder) }
           : null;
       },
       readExcerptIndexEvidence: id => owner.readExcerptIndexEvidence(id),
-      refreshExcerptIndex: (id, context, assertControl) => owner.refreshSearchCardIndex(id, {
+      refreshExcerptIndex: (id, context, assertControl, revalidateExcerptTarget) => owner.refreshSearchCardIndex(id, {
         indexSource: 'main', backgroundExcerptWorkflow: true, showErrorHUD: false, showSuccessHUD: false,
-        expectedDbFolder: context.database, expectedNotebookId: context.studySetId, assertControl,
+        expectedDbFolder: context.database, expectedNotebookId: context.studySetId, assertControl, revalidateExcerptTarget,
       }),
       getNote: id => Database.sharedInstance().getNoteById(id),
       wrapNote(note) {
         const wrapped = MNNote.new(note, false);
-        if (wrapped && String(wrapped.noteId) === String(note.noteId)) wrapped.note = note;
+        if (!wrapped || String(wrapped.noteId) !== String(note.noteId) ||
+            String(wrapped.notebookId) !== String(note.notebookId)) return null;
+        wrapped.note = note;
         return wrapped;
       },
       getStudyController: () => (typeof MNUtil !== 'undefined' && MNUtil ? MNUtil.studyController : null),
@@ -316,7 +319,17 @@
       getTopic: () => MNUtil.currentNotebook,
       getNotebook: id => Database.sharedInstance().getNotebookById(id),
       allNotebooks: () => Database.sharedInstance().allNotebooks(),
-      getMindMapNodes: () => MNUtil.mindmapView?.mindmapNodes,
+      getReadOnlyStore: () => KnowledgeBaseReadOnlyStore.nativeProvider(),
+      getActiveProjection(context) {
+        const window = owner.window, controller = MNUtil.notebookController;
+        const view = controller?.mindmapView;
+        if (!view || window !== expectedWindow || window !== MNUtil.currentWindow) return null;
+        const result = {nodes:view.mindmapNodes, selection:view.selViewLst,
+          focus:controller.focusNote, visibleFocus:controller.visibleFocusNote};
+        return window === MNUtil.currentWindow && window === owner.window && controller === MNUtil.notebookController &&
+          view === controller.mindmapView && String(MNUtil.currentNotebookId) === context.studySetId &&
+          String(MNUtil.dbFolder) === context.database ? result : null;
+      },
       getApplication: () => MNUtil.app,
       getMedia: hash => MNUtil.getMediaByHash(hash),
       undoDepth: () => MNUtil._undoGroupingDepth ?? 0,
@@ -334,13 +347,15 @@
     };
   }
 
+  function explainWritableTarget(id, studySetId, deps) {
+    const raw = deps.getNote(id);
+    const api = typeof KnowledgeBaseExcerptTarget !== 'undefined' ? KnowledgeBaseExcerptTarget
+      : require('./KnowledgeBaseExcerptTarget');
+    const failedCheck = api.explainWritable(raw,id,studySetId,false);
+    return {raw:failedCheck ? null : raw,failedCheck};
+  }
   function getWritableTarget(id, studySetId, deps) {
-    const target = deps.getNote(id);
-    if (!target || String(target.noteId) !== id || !target.notebookId ||
-        (studySetId !== null && String(target.notebookId) !== studySetId) ||
-        target.hidden || target.flashcard || target.groupNoteId ||
-        (target.originNoteId && String(target.originNoteId) !== id)) return null;
-    return target;
+    return explainWritableTarget(id,studySetId,deps).raw;
   }
 
   function getRequest(owner, id, deps, includeDenied = false) {

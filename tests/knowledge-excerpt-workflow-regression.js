@@ -56,12 +56,12 @@ function fixture() {
   f.deps.confirmExcerptMerge = async () => { f.confirms++; return f.confirm !== false; };
   const index = new Map();
   f.deps.readExcerptIndexEvidence = id => index.get(id);
-  f.deps.refreshExcerptIndex = async (id, scope, check) => {
+  f.deps.refreshExcerptIndex = async (id, scope, check, revalidate) => {
     check();
     assert.equal(scope.studySetId, 'BOOK');
     f.refreshCalls++;
     await f.refreshWait;
-    check();
+    revalidate();
     if (f.failIndex) return {success:false, id};
     const indexEvidence = {generation:null, digest:f.deps.digest(id)};
     index.set(id, indexEvidence);
@@ -187,8 +187,8 @@ test('first native save failure can resume the persisted bootstrap after restart
 
   // Use a freshly loaded runtime with the same native note identity and persisted journal.
   const context = vm.createContext({KnowledgeBasePlanCore:core});
-  vm.runInContext(script('KnowledgeBaseMergeTransaction.js'), context);
-  vm.runInContext(script('KnowledgeBaseExcerptWorkflow.js'), context);
+  for (const name of ['KnowledgeBaseMergeTransaction.js','KnowledgeBaseReadOnlyStore.js','KnowledgeBaseExcerptTarget.js',
+    'KnowledgeBaseExcerptWorkflow.js']) vm.runInContext(script(name), context);
   f.deps.saveDatabase = save;
   const restarted = context.KnowledgeBaseExcerptWorkflow;
   const scope = {database:'/fixture', studySetId:'BOOK'};
@@ -485,7 +485,7 @@ function productionIndex(f, fixtureIO = {}) {
     KnowledgeBaseConfig: {config:{}, getConfig: () => false, getSearchIndexMode: () => 'light'},
   });
   for (const name of ['KnowledgeBasePlanCore.js', 'KnowledgeBasePlanDigest.js',
-    'KnowledgeBaseExcerptWorkflow.js', 'KnowledgeBaseUnifiedIndex.js']) vm.runInContext(script(name), scope);
+    'KnowledgeBaseReadOnlyStore.js', 'KnowledgeBaseExcerptTarget.js', 'KnowledgeBaseExcerptWorkflow.js', 'KnowledgeBaseUnifiedIndex.js']) vm.runInContext(script(name), scope);
   const utils = script('utils.js');
   vm.runInContext(utils.slice(0, utils.indexOf('\nclass KnowledgeBaseNetwork')) +
     '\nObject.assign(this, {Main:KnowledgeBaseIndexer, Secondary:IntermediateKnowledgeIndexer, T:KnowledgeBaseTemplate, U:KnowledgeBaseUtils})', scope);
@@ -514,10 +514,10 @@ function productionIndex(f, fixtureIO = {}) {
     getHistoryCardRootIds: () => [f.root.noteId],
   });
   f.deps.readExcerptIndexEvidence = owner.readExcerptIndexEvidence.bind(owner);
-  f.deps.refreshExcerptIndex = (id, context, check) => {
+  f.deps.refreshExcerptIndex = (id, context, check, revalidateExcerptTarget) => {
     f.refreshCalls++;
     return owner._refreshSearchCardIndex(id, {backgroundExcerptWorkflow:true, expectedNotebookId:context.studySetId,
-      expectedDbFolder:context.database, showErrorHUD:false, showSuccessHUD:false, assertControl:check});
+      expectedDbFolder:context.database, showErrorHUD:false, showSuccessHUD:false, assertControl:check,revalidateExcerptTarget});
   };
   const unified = scope.KnowledgeBaseUnifiedIndex;
   const build = (roots, source = 'main') => unified.build(roots, source, 'light', {
@@ -525,7 +525,7 @@ function productionIndex(f, fixtureIO = {}) {
     minimalDiagnostics:true, buildOptions:{titleOnly:true}, mergedNotes: () => [], isProject:() => false,
     shouldIndexMain: () => true, yield: native.delay,
   });
-  return {owner, main:scope.Main, secondary:scope.Secondary, messages, reads, build};
+  return {owner, native, main:scope.Main, secondary:scope.Secondary, messages, reads, build};
 }
 
 test('production Bridge merge of an absent_verified target publishes a silent local index row', async () => {
@@ -949,4 +949,135 @@ test('existing Toolbar owner notification carries the new action while reserved 
     assert.equal(actionMessage.terminalAction(raw), action);
     assert.equal(bridge.runPendingBroadcast(f.owner, raw, f.deps), false);
   }
+});
+
+test('ordinary nested submap targets pass mark, query and silent index refresh', async () => {
+  const f = fixture();
+  const {submap} = require('./bridge-merge-single-excerpt-regression');
+  submap(f,true);
+  const index = productionIndex(f);
+  assert.equal(f.initialize().receipt.excerptWorkflowState,'pending_excerpt');
+  assert.equal(f.query().registryStatus,'found');
+  assert.ok(f.beginRefresh());
+  await f.flush();
+  assert.equal(JSON.parse(f.metadata.bridgeRpcResult).state,'completed');
+  assert.ok(index.owner.readExcerptIndexEvidence(f.host.noteId));
+});
+
+test('true entrances, unknown flags and wrapper identities fail before registry or index writes', async () => {
+  for (const [configure,reason,code = 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE'] of [
+    [f => { f.host.isSubMapRoot = true; },'submap_root'],
+    [f => { f.failOpen = true; },'submap_state_unavailable'],
+    [f => { f.deps.wrapNote = () => f.other; },'wrapper_identity_mismatch','BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE'],
+    [f => { f.deps.excerptIO.isProposition = () => false; },'not_proposition'],
+    [f => { f.host.originNoteId = f.source.noteId; },'reference'],
+  ]) {
+    const f = fixture();
+    configure(f);
+    const result = f.initialize();
+    assert.equal(result.receipt.errorCode,code);
+    assert.equal(result.receipt.targetDiagnostic.failedCheck,reason);
+    assert.equal(result.receipt.targetDiagnostic.phase,'excerpt_preflight');
+    assert.equal(f.registryCreates + f.dirtyCalls + f.stats.saves + f.refreshCalls,0);
+    assert.equal(f.storage.plan.readJSON(registryJournal),null);
+  }
+});
+
+test('folded-in registry descendants are excluded by the native marker and the entry chain', () => {
+  const f = fixture(), {place} = require('./bridge-merge-single-excerpt-regression');
+  assert.ok(f.initialize().ok);
+  const registry = f.root.childNotes[0], nested = f.note('FOLDED',registry);
+  nested.childMindMap = registry;
+  place(f,f.other,nested,nested);
+  const result = f.mark(true,'','OTHER');
+  assert.deepEqual(result.receipt.targetDiagnostic,{phase:'excerpt_preflight',failedCheck:'registry_branch'});
+  assert.equal(registry.comments.length,2);
+});
+
+test('registry UUID case fallback uses the resolved native identity for mark and handoff', () => {
+  const f = fixture(), rootId = 'B0000000-1234-4567-ABCD-987654321234';
+  f.objects.delete(f.root.noteId);
+  f.root.noteId = rootId;
+  f.objects.set(rootId,f.root);
+  f.deps.excerptIO.rootId = () => rootId.toLowerCase();
+  const identify = () => f.run('mnknowledgebase?action=handoffExcerptRegistry&targetNoteId='+rootId+'&mode=identify');
+  assert.equal(identify().receipt.resultNoteId,rootId);
+  assert.ok(f.initialize().ok);
+  assert.equal(f.storage.plan.readJSON(registryJournal).binding.rootNoteId,rootId);
+  assert.equal(identify().receipt.resultNoteId,rootId);
+  f.objects.set(rootId.toLowerCase(),f.other);
+  assert.equal(identify().receipt.errorCode,'BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE');
+});
+
+test('the production index queue and post-upsert readback report distinct evidence stages', async () => {
+  for (const readback of [false,true]) {
+    const f = fixture(), index = productionIndex(f);
+    const refresh = f.deps.refreshExcerptIndex;
+    f.deps.refreshExcerptIndex = async (...args) => {
+      if (!readback) f.failOpen = true;
+      const result = await refresh(...args);
+      if (readback) f.failOpen = true;
+      return result;
+    };
+    assert.ok(f.initialize().ok);
+    const before = f.storage.plan.readJSON(registryJournal);
+    assert.ok(f.beginRefresh());
+    await f.flush();
+    const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+    assert.equal(receipt.errorCode,'BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
+    assert.equal(receipt.changed,readback);
+    assert.deepEqual(receipt.targetDiagnostic,{phase:readback ? 'excerpt_readback' : 'index_revalidate',
+      failedCheck:'submap_state_unavailable',reason:'open_failed'});
+    assert.equal(Boolean(index.owner.readExcerptIndexEvidence(f.host.noteId)),readback);
+    assert.deepEqual(f.storage.plan.readJSON(registryJournal),before);
+  }
+});
+
+test('lost evidence after registry save preserves the exact pending native event for recovery', () => {
+  const f = fixture();
+  assert.ok(f.initialize().ok);
+  const save = f.deps.saveDatabase;
+  f.deps.saveDatabase = () => { const result = save(); f.failOpen = true; return result; };
+  const {receipt} = f.mark(true,'&reason=next');
+  assert.equal(receipt.errorCode,'BRIDGE_EXCERPT_TARGET_UNAVAILABLE');
+  assert.equal(receipt.changed,true);
+  assert.equal(receipt.targetDiagnostic.phase,'excerpt_readback');
+  assert.equal(f.storage.plan.readJSON(registryJournal).pendingWrite.reason,'next');
+  assert.equal(f.root.childNotes[0].comments.length,3);
+  f.deps.saveDatabase = save;
+  f.failOpen = false;
+  assert.ok(f.mark(true,'&reason=next').ok);
+  assert.equal(f.root.childNotes[0].comments.length,3);
+});
+
+test('a queued background refresh cannot publish to a replacement window', async () => {
+  const f = fixture(), index = productionIndex(f);
+  const refresh = f.deps.refreshExcerptIndex;
+  f.deps.refreshExcerptIndex = (...args) => {
+    index.native.currentWindow = {};
+    return refresh(...args);
+  };
+  assert.ok(f.initialize().ok);
+  assert.ok(f.beginRefresh());
+  await f.flush();
+  const receipt = JSON.parse(f.metadata.bridgeRpcResult);
+  assert.equal(receipt.errorCode,'BRIDGE_CONTEXT_CHANGED');
+  assert.deepEqual(receipt.targetDiagnostic,{phase:'index_revalidate',failedCheck:'study_set_mismatch'});
+  assert.equal(receipt.changed,false);
+  assert.equal(index.owner.readExcerptIndexEvidence(f.host.noteId),null);
+});
+
+test('post-merge index failure logs the RPC and phase without replacing the merge receipt', async () => {
+  const f = fixture(), index = productionIndex(f), logged = [];
+  const refresh = f.deps.refreshExcerptIndex;
+  f.deps.refreshExcerptIndex = (...args) => {
+    index.native.currentWindow = {};
+    return refresh(...args);
+  };
+  f.deps.logError = error => { if (error.detail) logged.push(error.detail); };
+  const merged = f.execute(f.preview());
+  await f.flush();
+  assert.equal(merged.receipt.mergeStatus,'merged');
+  assert.deepEqual(f.files.get(merged.requested),merged.receipt);
+  assert.deepEqual(logged,[{rpcId:merged.requested,errorCode:'BRIDGE_CONTEXT_CHANGED',phase:'index_revalidate'}]);
 });

@@ -18211,10 +18211,20 @@ class KnowledgeBaseTemplate {
     return { ...defaults, ...config };
   }
 
+  static normalizeDefaultKnowledgeBaseRootId(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(text)) return text;
+    return /^marginnote[34]app:\/\/note\/[A-Za-z0-9_-]{1,128}$/i.test(text)
+      ? this.extractNoteIdFromLinkUrl(text) : '';
+  }
+
+  static getDefaultKnowledgeBaseRootId() {
+    return this.normalizeDefaultKnowledgeBaseRootId(this.getConfiguredReference('roots', 'defaultKnowledgeBase'));
+  }
+
   static getDefaultSearchRootSelection() {
-    const reference = this.getConfiguredReference('roots', 'defaultKnowledgeBase');
-    if (!reference) return { roots: {}, rootsOrder: [], lastUsedRoot: '' };
-    const id = this.extractNoteIdFromLinkUrl(reference) || reference;
+    const id = this.getDefaultKnowledgeBaseRootId();
+    if (!id) return { roots: {}, rootsOrder: [], lastUsedRoot: '' };
     return {
       roots: { default: { id, name: '数学知识库', isDefault: true, skipEmptyTitleByDefault: false } },
       rootsOrder: ['default'], lastUsedRoot: 'default', personalReferenceDefaultsVersion: 1,

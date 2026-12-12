@@ -89,6 +89,8 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseExcerptRemoval');
   JSB.require('KnowledgeBaseBridgeActionMessage');
   JSB.require('KnowledgeBaseBridgeTemplateResult');
+  JSB.require('KnowledgeBaseReadOnlyStore');
+  JSB.require('KnowledgeBaseExcerptTarget');
   JSB.require('KnowledgeBaseBridgeMergeSingleExcerpt');
   JSB.require('KnowledgeBaseExcerptWorkflow');
   JSB.require('KnowledgeBaseBridgeResults');
@@ -8970,9 +8972,12 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype._refreshSearchCardIndex = async function(noteId, options = {}) {
+    const background = options.backgroundExcerptWorkflow === true
     // Organization jobs may wait in this queue while the active database changes.
     if ((options.expectedDbFolder && MNUtil.dbFolder !== options.expectedDbFolder) ||
         (options.expectedNotebookId && (String(MNUtil.currentNotebookId) !== options.expectedNotebookId || this.window !== MNUtil.currentWindow))) {
+      if (background) return {success:false,error:'BRIDGE_CONTEXT_CHANGED',id:String(noteId ?? '').trim(),
+        targetDiagnostic:{phase:'index_revalidate',failedCheck:'study_set_mismatch'}}
       return { success: false, error: '索引任务所属的学习集或数据库已切换' }
     }
     const rawId = noteId === undefined || noteId === null ? '' : String(noteId).trim()
@@ -8998,22 +9003,19 @@ JSB.newAddon = function(mainPath){
       source: 'main',
       indexPrefix: '',
     }
-    const background = options.backgroundExcerptWorkflow === true
-    if (background) options.assertControl()
-    const raw = background ? Database.sharedInstance().getNoteById(rawId) : null
-    const note = background ? (raw && MNNote.new(raw, false)) : MNNote.new(rawId, false)
-    if (background && (!raw || raw.hidden || raw.flashcard || raw.summary || raw.groupNoteId ||
-        (raw.originNoteId && String(raw.originNoteId) !== rawId) || !note || String(note.noteId) !== rawId || String(note.notebookId) !== options.expectedNotebookId ||
-        (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)))) {
-      return { success: false, error: 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE', id: rawId }
-    }
+    let note
     if (background) {
-      note.note = raw
-      if (KnowledgeBaseTemplate.getNoteType(note, true, false) !== '命题') {
-        return { success: false, error: 'BRIDGE_EXCERPT_TARGET_UNAVAILABLE', id: rawId }
+      try {
+        note = options.revalidateExcerptTarget().note
+      } catch (error) {
+        return {success:false,error:error.message,id:rawId,targetDiagnostic:error.receipt?.targetDiagnostic}
       }
+    } else {
+      note = MNNote.new(rawId, false)
     }
     if (!note) {
+      if (background) return {success:false,error:'BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE',id:rawId,
+        targetDiagnostic:{phase:'index_revalidate',failedCheck:'wrapper_identity_mismatch'}}
       const removeResult = await this.removeSearchCardIndex(rawId, {
         showHUD: false,
         refreshRequestId,

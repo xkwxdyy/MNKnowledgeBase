@@ -19,7 +19,7 @@ function delayedDocumentView() {
     if (!f.source.groupNoteId) return topic;
     // The reference leaves the model root inventory immediately. CoreData
     // can re-enumerate other roots without changing their mind-map positions.
-    return {...topic,notes:topic.notes.filter(note => note !== f.source && note !== f.omitRoot).reverse()};
+    return {...topic,notes:topic.notes.filter(note => note !== f.source && note !== f.omitRoot && (!f.omitRoot || note.parentNote !== f.omitRoot)).reverse()};
   };
   const originalView = readView();
   f.projected = originalView;
@@ -62,7 +62,7 @@ test('the retired document reference may remain in the view until the verified r
 });
 
 for (const [label, change, stage, failedChecks, saves, refreshes] of [
-  ['another root disappears',f=>{f.omitRoot=f.oldParent;},'after_move','model_root_membership',0,0],
+  ['another root disappears',f=>{f.omitRoot=f.oldParent;},'after_move','source_siblings,partition_membership',0,0],
   ['roots change order before refresh',f=>{f.projected=f.projected.slice().reverse();},'after_move','mindmap_root_order',0,0],
   ['view stays stale after refresh',f=>{f.keepStaleView=true;},'after_refresh','mindmap_root_order',1,1],
 ]) test(label+' reports the first root mismatch and retains the intent',()=>{
@@ -73,9 +73,10 @@ for (const [label, change, stage, failedChecks, saves, refreshes] of [
   assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
   assert.equal(receipt.changed,null);
   assert.equal(receipt.requiresUndo,true);
-  assert.deepEqual(receipt.mergeDiagnostic,{stage,causeError:'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE',
+  const originalRoots = originalView.filter(node => !node.parentNode).length;
+  assert.deepEqual(receipt.mergeDiagnostic,{stage,causeError:f.omitRoot ? 'BRIDGE_MERGE_RESULT_UNVERIFIED' : 'BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE',
     failedChecks,opened:true,closed:true,polluted:false,emptyUndoStacks:false,
-    modelRootCount:originalView.length-(f.omitRoot ? 2 : 1),mindmapRootCount:originalView.length});
+    modelRootCount:originalRoots - (f.omitRoot ? 2 : 1),mindmapRootCount:originalRoots});
   assert.equal(f.stats.undo,0);
   assert.equal(f.stats.saves,saves);
   assert.equal(f.stats.refreshes,refreshes);
@@ -246,4 +247,29 @@ test('the first post-refresh read rejects a stale view coupled with a changed co
   assert.equal(f.stats.undo,0);
   assert.equal(f.stats.saves,1);
   assert.equal(f.stats.refreshes,1);
+});
+
+for (const [label,change,check] of [
+  ['map changes while its parent is unchanged', (f,entry) => { f.host.childMindMap = entry.parentNote; },'submap_state_unavailable'],
+  ['outer entry child order changes', (f,entry) => { entry.parentNote.childNotes.reverse(); },'ancestor_path'],
+  ['source is still parented in another map', (f,entry,place) => {
+    const other = f.note('WRONG-MAP');
+    place(f,f.source,other,other);
+  },'doc_reference_submap_state_unavailable'],
+  ['active view switches', (f,entry) => { f.viewMap = entry.noteId; },'mindmap_root_order'],
+]) test('before moving the excerpt, reject when ' + label, () => {
+  const {submap,place} = require('./bridge-merge-single-excerpt-regression');
+  const f = fixture(), entry = submap(f,true), original = documentImage(f);
+  const peer = f.note('PEER',entry.parentNote);
+  peer.childMindMap = entry.parentNote;
+  f.oldUndo = true;
+  const preview = f.preview('HOST',original.noteId);
+  assert.equal(preview.receipt.canMerge,true);
+  f.onMerge = () => change(f,entry,place);
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_ROLLBACK_UNVERIFIED');
+  assert.equal(receipt.mergeDiagnostic.stage,'after_merge');
+  assert.match([receipt.mergeDiagnostic.failedChecks,receipt.targetDiagnostic?.failedCheck,receipt.sourceDiagnostic].join(','),new RegExp(check));
+  assert.equal(f.stats.merges,1);
+  assert.equal(f.stats.moves + f.stats.saves + f.stats.undo,0);
 });
