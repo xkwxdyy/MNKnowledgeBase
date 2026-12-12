@@ -3,8 +3,17 @@ var KnowledgeBaseReadOnlyStore = (() => {
   'use strict';
   function need(ok, code) { if (!ok) throw new Error(code); }
   const attributes = (fm, path) => fm.attributesOfItemAtPath(path);
-  const type = record => typeof record?.objectForKey === 'function'
-    ? record.objectForKey('NSFileType') : record?.NSFileType;
+  const attribute = (record, key) => typeof record?.objectForKey === 'function'
+    ? record.objectForKey(key) : record?.[key];
+  const type = record => attribute(record, 'NSFileType') ??
+    (typeof record?.isFile === 'function' && record.isFile() ? 'NSFileTypeRegular' : null);
+  function fileNumber(value) {
+    const number = typeof value === 'object' && value !== null
+      ? (typeof value.stringValue === 'function' ? value.stringValue() : value.stringValue) : value;
+    if (typeof number !== 'string' && typeof number !== 'bigint' && !Number.isSafeInteger(number)) return null;
+    const text = String(number);
+    return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
+  }
   function nativeProvider() {
     return {
       root: () => MNUtil.dbFolder,
@@ -46,7 +55,10 @@ var KnowledgeBaseReadOnlyStore = (() => {
   }
 
   function readRows(db, sql, args, fields, limit = Infinity, strict = true) {
-    const rs = db.executeQueryWithArgumentsInArray(sql, args);
+    return collectRows(db, db.executeQueryWithArgumentsInArray(sql, args), fields, limit, strict);
+  }
+
+  function collectRows(db, rs, fields, limit, strict) {
     need(rs, 'QUERY_FAILED');
     const rows = [];
     try {
@@ -71,37 +83,55 @@ var KnowledgeBaseReadOnlyStore = (() => {
     const {strict = true, timeout = 25} = options;
     const {root, source, canonical} = store;
     const stableRoot = () => String(provider.root() || '').replace(/\/+$/, '') === root;
-    const readyWal = () => {
+    const readyWal = expected => {
       const {fm} = provider;
       try {
-        return stableRoot() && provider.canonical(source) === canonical &&
-          ['-wal','-shm'].every(suffix => {
-            const path = source + suffix;
-            return fm.fileExistsAtPath(path) && type(attributes(fm, path)) === 'NSFileTypeRegular' &&
-              [true,1].includes(fm.isReadableFileAtPath(path)) && provider.canonical(path) === canonical + suffix;
-          });
-      } catch (_) { return false; }
+        if (!stableRoot() || provider.canonical(source) !== canonical) return null;
+        const snapshot = [];
+        for (const suffix of ['-wal','-shm']) {
+          const path = source + suffix;
+          if (!fm.fileExistsAtPath(path) || ![true,1].includes(fm.isReadableFileAtPath(path))) return null;
+          const realPath = provider.canonical(path), record = attributes(fm, path);
+          const dev = fileNumber(attribute(record, 'NSFileSystemNumber') ?? record?.dev);
+          const ino = fileNumber(attribute(record, 'NSFileSystemFileNumber') ?? record?.ino);
+          if (realPath !== canonical + suffix || type(record) !== 'NSFileTypeRegular' || dev === null || !ino || ino === '0') return null;
+          const prior = expected?.[snapshot.length];
+          if (prior && (prior.path !== path || prior.realPath !== realPath || prior.dev !== dev || prior.ino !== ino)) return null;
+          snapshot.push({path,realPath,dev,ino});
+        }
+        return snapshot;
+      } catch (_) { return null; }
     };
     const uri = 'file:' + source.split('/').map(encodeURIComponent).join('/') + '?mode=ro';
     // A read-only SQLite handle can create missing WAL sidecars on first access.
-    if (strict) need(readyWal(), 'STORE_UNAVAILABLE');
+    const sidecars = strict ? readyWal() : null;
+    if (strict) need(sidecars, 'STORE_UNAVAILABLE');
     let db;
     try { db = provider.database(uri); }
     catch (error) { if (strict) throw new Error('OPEN_FAILED'); throw error; }
     need(db, 'OPEN_FAILED');
     const rows = (sql, args, fields, max) => readRows(db, sql, args, fields, max, strict);
     const scalar = (pragma, field) => rows('PRAGMA ' + pragma, [], [field], 1)[0]?.[field];
+    function readVersion(unavailable) {
+      const args = [];
+      need(readyWal(sidecars), unavailable);
+      // The first pager access can still race the last writer's close inside SQLite.
+      try {
+        const rs = db.executeQueryWithArgumentsInArray('PRAGMA data_version', args);
+        return collectRows(db, rs, ['data_version'], 1, true)[0]?.data_version;
+      } finally { need(readyWal(sidecars), 'SNAPSHOT_RACED'); }
+    }
     let transaction = false;
     try {
       const flags = typeof db.openWithFlags === 'function';
       if (strict) {
         if (!flags) need(!provider.fm.fileExistsAtPath('file:'), 'OPEN_FAILED');
-        need(readyWal(), 'STORE_UNAVAILABLE');
+        need(readyWal(sidecars), 'STORE_UNAVAILABLE');
       }
       try { need(flags ? db.openWithFlags(1) : db.open(), 'OPEN_FAILED'); }
       catch (error) { if (strict) throw new Error('OPEN_FAILED'); throw error; }
       if (strict) {
-        need(readyWal(), 'STORE_UNAVAILABLE');
+        need(readyWal(sidecars), 'STORE_UNAVAILABLE');
         const main = rows('PRAGMA database_list', [], ['name','file'], 4).filter(row => row.name === 'main');
         let openedPath;
         try { if (main.length === 1 && main[0].file?.startsWith('/')) openedPath = provider.canonical(main[0].file); }
@@ -112,8 +142,7 @@ var KnowledgeBaseReadOnlyStore = (() => {
         scalar('query_only', 'query_only') === '1', 'READ_ONLY_FAILED');
       need(db.executeStatements('PRAGMA busy_timeout = ' + timeout), 'BUSY_TIMEOUT_FAILED');
       need(db.executeStatements('PRAGMA temp_store = MEMORY'), 'TEMP_STORE_FAILED');
-      if (strict) need(readyWal(), 'STORE_UNAVAILABLE');
-      const version = strict ? scalar('data_version', 'data_version') : null;
+      const version = strict ? readVersion('STORE_UNAVAILABLE') : null;
       if (strict) need(/^\d+$/.test(version || ''), 'SNAPSHOT_RACED');
       need(db.executeStatements('BEGIN DEFERRED'), 'QUERY_FAILED');
       transaction = true;
@@ -122,7 +151,7 @@ var KnowledgeBaseReadOnlyStore = (() => {
       if (strict) {
         need(db.executeStatements('ROLLBACK'), 'CLOSE_FAILED');
         transaction = false;
-        need(readyWal() && scalar('data_version', 'data_version') === version, 'SNAPSHOT_RACED');
+        need(readVersion('SNAPSHOT_RACED') === version, 'SNAPSHOT_RACED');
       }
       return result;
     } finally {

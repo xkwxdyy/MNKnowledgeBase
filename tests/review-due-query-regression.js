@@ -27,7 +27,7 @@ const fm = {
   attributesOfItemAtPath(p) {
     const s = fs.lstatSync(p);
     return {NSFileType:s.isDirectory() ? 'NSFileTypeDirectory' : s.isFile() ? 'NSFileTypeRegular' : 'NSFileTypeSymbolicLink',
-      NSFileReferenceCount:s.nlink, NSFileSize:s.size, NSFileSystemFileNumber:s.ino};
+      NSFileReferenceCount:s.nlink, NSFileSize:s.size, NSFileSystemNumber:s.dev, NSFileSystemFileNumber:s.ino};
   }
 };
 function databaseWithPath(uri) {
@@ -265,6 +265,35 @@ try {
   assert(fs.statSync(file+'-wal').size > 32);
   let evidence = classify(raw('ordinary'),raw('entry'));
   assert.deepEqual(Array.from(evidence, row => row.isSubMapRoot),[false,true]);
+  const provider = reader.nativeProvider(), identityRaw = raw('ordinary');
+  const classifyWith = getReadOnlyStore => target.classifyMany([identityRaw],context,
+    {getNote:()=>identityRaw,getReadOnlyStore})[0];
+  const nodeAttributes = p => fs.lstatSync(p, {bigint:true});
+  const nodeProvider = {...provider,fm:{...fm,attributesOfItemAtPath:nodeAttributes}};
+  assert.equal(classifyWith(() => nodeProvider).isSubMapRoot,false);
+  const dictionaryAttributes = p => {
+    const stat = nodeAttributes(p);
+    const values = {NSFileType:'NSFileTypeRegular',NSFileSystemNumber:{stringValue:String(stat.dev)},
+      NSFileSystemFileNumber:{stringValue:()=>String(stat.ino)}};
+    return {objectForKey:key => values[key]};
+  };
+  assert.equal(classifyWith(() => ({...provider,fm:{...fm,attributesOfItemAtPath:dictionaryAttributes}})).isSubMapRoot,false);
+  let versionReads = 0;
+  const finalIdentity = classifyWith(() => ({...provider,fm:{...fm,attributesOfItemAtPath(p) {
+    const record = fm.attributesOfItemAtPath(p);
+    if (versionReads === 2 && p.endsWith('-shm')) record.NSFileSystemNumber++;
+    return record;
+  }},database(uri) {
+    const db = databaseWithPath(uri), execute = db.executeQueryWithArgumentsInArray;
+    db.executeQueryWithArgumentsInArray = (sql,args) => {
+      if (sql === 'PRAGMA data_version') versionReads++;
+      return execute(sql,args);
+    };
+    return db;
+  }}));
+  assert.equal(versionReads,2);
+  assert.equal(finalIdentity.isSubMapRoot,null);
+  assert.equal(finalIdentity.unavailableReason,'snapshot_raced');
   const beforeIllegal = pointQueries.length;
   evidence = classify(raw("test' OR 1=1"),raw('ordinary',{childMindMap:false}));
   assert.deepEqual(Array.from(evidence, row => row.unavailableReason),['row_invalid','row_invalid']);
@@ -314,7 +343,6 @@ try {
   assert.equal(pointReads,previous);
   assert(pointQueries.every(([,keys]) => keys.length === 2 && keys[1] === 'map'));
   assert.deepEqual(writes,[]);
-  const provider = reader.nativeProvider();
   for (const location of [dbDir,file]) {
     ctx.MNUtil.dbFolder = location;
     assert.equal(reader.resolveStore(provider).source,file);
@@ -362,6 +390,13 @@ try {
   fs.unlinkSync(store+'-wal');
   fs.writeFileSync(store+'-wal','');
   assertUnavailable(() => ({...provider,fm:{...fm,isReadableFileAtPath:p => !p.endsWith('-shm')}}));
+  for (const key of ['NSFileSystemNumber','NSFileSystemFileNumber']) {
+    assertUnavailable(() => ({...provider,fm:{...fm,attributesOfItemAtPath(p) {
+      const record = fm.attributesOfItemAtPath(p);
+      if (p.endsWith('-shm')) delete record[key];
+      return record;
+    }}}));
+  }
   const preRaceOpens = openCount;
   const raced = coldClassify(() => ({...provider,database(uri) {
     fs.unlinkSync(store+'-shm');
@@ -370,5 +405,68 @@ try {
   assert.equal(raced.unavailableReason,'store_unavailable');
   assert.equal(openCount,preRaceOpens);
   assert.deepEqual(fs.readdirSync(coldDir),['MarginNotes.sqlite','MarginNotes.sqlite-wal']);
+
+  // Close the last writer inside SQLite's first WAL call, after the JS preflight.
+  const raceDir = fs.mkdtempSync(path.join(root,'first-wal-access-'));
+  const raceFile = path.join(raceDir,'MarginNotes.sqlite');
+  const writer = new DatabaseSync(raceFile);
+  let writerClosed = false, readerDb, readerCloses = 0, versions = 0, rebuilt;
+  const sidecars = ['-wal','-shm'];
+  const identities = () => sidecars.map(suffix => {
+    const {dev,ino} = fs.lstatSync(raceFile + suffix, {bigint:true});
+    return [dev,ino];
+  });
+  try {
+    writer.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE ZBOOKNOTE(ZNOTEID TEXT,ZTOPICID TEXT,ZZINDEX INTEGER,ZCHILDMAPNOTEID TEXT,ZNOTEDATE REAL);
+      CREATE INDEX note_id ON ZBOOKNOTE(ZNOTEID);
+      INSERT INTO ZBOOKNOTE VALUES ('ordinary','map',0,NULL,14.125);`);
+    const original = identities();
+    const raceProvider = {...provider,root:()=>raceDir,database(uri) {
+      assert.equal(new URL(uri).search,'?mode=ro');
+      return {
+        openWithFlags(flags) {
+          assert.equal(flags,1);
+          readerDb = new DatabaseSync(uri,{readOnly:true});
+          return true;
+        },
+        executeStatements(sql) { readerDb.exec(sql); return true; },
+        lastErrorCode:()=>0,
+        close() { readerDb.close(); readerCloses++; return true; },
+        executeQueryWithArgumentsInArray(sql,args) {
+          const firstWalRead = sql === 'PRAGMA data_version' && ++versions === 1;
+          if (firstWalRead) {
+            assert.deepEqual(identities(),original);
+            writer.close();
+            writerClosed = true;
+            assert.deepEqual(fs.readdirSync(raceDir),['MarginNotes.sqlite']);
+          }
+          const data = readerDb.prepare(sql).all(...args);
+          if (firstWalRead) rebuilt = identities();
+          let index = -1;
+          return {next:()=>++index < data.length,
+            stringForColumn:key=>data[index][key] == null ? null : String(data[index][key]),close() {}};
+        }
+      };
+    }};
+    const [result] = target.classifyMany([coldRaw],{...context,database:raceDir},
+      {getNote:()=>coldRaw,getReadOnlyStore:()=>raceProvider});
+    assert(writerClosed, 'the writer must close at the first WAL access');
+    assert.deepEqual(rebuilt.map(([dev,ino], index) => dev === original[index][0] && ino === original[index][1]),[false,false]);
+    assert.equal(readerCloses,1);
+    assert.throws(() => readerDb.prepare('SELECT 1'), /database is not open/i);
+    assert.equal(result.isSubMapRoot,null);
+    assert.equal(result.unavailableReason,'snapshot_raced');
+    assert.equal(versions,1);
+    const recovered = new DatabaseSync(raceFile);
+    try {
+      assert.equal(recovered.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+      assert.equal(recovered.prepare('SELECT ZZINDEX FROM ZBOOKNOTE').get().ZZINDEX,0);
+    } finally { recovered.close(); }
+    assert.deepEqual(fs.readdirSync(raceDir),['MarginNotes.sqlite']);
+    console.log('Verified first WAL read rejects recreated sidecars, closes the read handle and leaves a healthy database.');
+  } finally {
+    if (!writerClosed) writer.close();
+  }
 } finally { source.close(); fs.rmSync(root,{recursive:true,force:true}); }
 console.log('Verified direct WAL reads, read-only guards, snapshot isolation, indexed aggregation, legacy cleanup and review contract.');

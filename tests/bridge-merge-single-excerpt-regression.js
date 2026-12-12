@@ -138,7 +138,8 @@ function fixture() {
       return {
         root: () => '/fixture', canonical: path => path,
         fm:{fileExistsAtPath:path => [file,file+'-wal',file+'-shm'].includes(path),
-          isReadableFileAtPath:() => true,attributesOfItemAtPath:() => ({NSFileType:'NSFileTypeRegular'})},
+          isReadableFileAtPath:() => true,attributesOfItemAtPath:path => ({NSFileType:'NSFileTypeRegular',
+            NSFileSystemNumber:1,NSFileSystemFileNumber:[file,file+'-wal',file+'-shm'].indexOf(path)+1})},
         database() {
           f.storeOpens = (f.storeOpens || 0) + 1;
           return {
