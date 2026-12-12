@@ -375,6 +375,7 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         const raw = read(node.noteId);
         node.mapId = positions.mapIdOf(raw);
         if (node.noteId !== id(target)) proofs.push([raw.noteTitle,raw.colorIndex,raw.fillIndex,
+          present(raw.hashtags) ? list(raw.hashtags).map(text) : [],
           KnowledgeBaseMergeTransaction.bridgeExcerptSnapshot(raw),protectedRead.readRows(raw)]);
         verify({host_subtree:same(inventory.shapes.get(node.noteId),positions.shape(raw)) &&
           same(inventory.childIds(node.noteId),node.childIds)},'NATIVE_STATE_UNAVAILABLE');

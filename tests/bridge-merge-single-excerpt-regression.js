@@ -523,6 +523,41 @@ test('B-2 guards the original projection order once the write transaction starts
   assert.deepEqual(f.stats,{groups:1,merges:0,moves:0,saves:0,undo:0,refreshes:0});
 });
 
+test('B-2 rejects a proof hashtag change before opening an undo group', () => {
+  const {f,origin} = mainViewWithSubmapHost();
+  f.proof.hashtags = ['proof-tag'];
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  f.proof.hashtags = [];
+  const {receipt} = f.execute(preview);
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_TARGET_CHANGED');
+  assert.ok(receipt.mergeDiagnostic.changedFields.includes('host_subtree'));
+  zeroBusinessWrites(f);
+});
+
+test('B-2 rolls back a proof hashtag lost before the post-save readback', () => {
+  const f = fixture(), entry = submap(f), origin = documentImage(f);
+  place(f,f.source,null);
+  f.selection = [{note:f.control}];
+  f.focus = f.visibleFocus = f.control;
+  f.proof.hashtags = ['proof-tag'];
+  const preview = f.preview(f.host.noteId,origin.noteId);
+  assert.equal(preview.receipt.canMerge,true,JSON.stringify(preview.receipt));
+  f.afterFirstSave = () => { f.proof.hashtags = []; };
+  const {receipt} = f.execute(preview);
+  assert.notEqual(receipt.mergeStatus,'merged');
+  assert.equal(receipt.errorCode,'BRIDGE_MERGE_RESULT_UNVERIFIED');
+  assert.equal(receipt.changed,false);
+  assert.equal(receipt.requiresUndo,false);
+  assert.equal(receipt.mergeDiagnostic.stage,'after_save');
+  assert.equal(receipt.mergeDiagnostic.failedChecks,'host_subtree');
+  assert.equal(f.stats.saves,2);
+  assert.equal(f.stats.undo,1);
+  assert.deepEqual(f.proof.hashtags,['proof-tag']);
+  assert.deepEqual(entry.childNotes,[f.host]);
+  assert.deepEqual(f.host.childNotes.map(note => note.noteId),['PROOF-A','PROOF-B']);
+});
+
 test('native entry evidence precedes SQL and the persisted bit distinguishes empty entrances', () => {
   const f = fixture(), entry = submap(f,true);
   for (const root of [f.objects.get('OUTER'),entry]) {
