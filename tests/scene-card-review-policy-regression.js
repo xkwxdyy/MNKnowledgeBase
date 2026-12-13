@@ -52,7 +52,7 @@ function snapshotApi(snapshot, instance = false) {
 function runEntry(Template, method, requested = true) {
   const note = { noteId: 'fixture-card', colorIndex: 10, comments: [] }
   const options = { undoGrouping: false }
-  return { note, result: method === 'makeCard' ? Template.makeCard(note, requested, true, options) : Template.makeNote(note, requested, true, false, options) }
+  return { note, options, result: method === 'makeCard' ? Template.makeCard(note, requested, true, options) : Template.makeNote(note, requested, true, false, options) }
 }
 
 const nativeResearch = dictionary({ allowed: { boolValue() { return true } }, config: dictionary({ scene: 'research' }) })
@@ -90,16 +90,19 @@ for (const method of ['makeCard', 'makeNote']) {
     assert.deepEqual(imported.commands, [], 'Import must not send review commands in ' + scene)
   }
   const broad = harness(snapshotApi({ allowed: true, config: { scene: 'broad' } }))
-  runEntry(broad.Template, method)
+  const broadMade = runEntry(broad.Template, method)
   assert.deepEqual(broad.commands, [], 'Broad full card processing never adds to review')
+  assert.equal(broadMade.options.reviewSkippedReason, 'scene-broad', 'Broad refusal must be reported, not swallowed')
   const legacyBroad = harness(undefined); legacyBroad.savedConfig.readingFollowMode = true
-  runEntry(legacyBroad.Template, method); assert.deepEqual(legacyBroad.commands, [])
+  const legacyBroadMade = runEntry(legacyBroad.Template, method); assert.deepEqual(legacyBroad.commands, [])
+  assert.equal(legacyBroadMade.options.reviewSkippedReason, 'reading-follow-mode', 'Follow-mode refusal must be reported')
   const research = harness(snapshotApi({ allowed: true, config: { scene: 'research' } }))
   const originalConfig = JSON.stringify(research.savedConfig)
   const made = runEntry(research.Template, method)
   assert.equal(made.result, made.note)
   assert.ok(research.operations.includes('fields'), method + ' must still merge card fields')
   assert.deepEqual(research.commands, [], method + ' must not send native AddToReview in research')
+  assert.equal(made.options.reviewSkippedReason, 'scene-research', 'Research refusal must be reported, not swallowed')
   assert.equal(JSON.stringify(research.savedConfig), originalConfig, 'Scene policy must not change saved configuration')
 
   for (const application of [undefined, snapshotApi({ allowed: true, config: { scene: 'ordinary' } })]) {
@@ -111,6 +114,20 @@ for (const method of ['makeCard', 'makeNote']) {
     runEntry(legacy.Template, method, false)
     assert.deepEqual(legacy.commands, [], 'An explicit false request must remain false')
   }
+
+  const queued = harness(snapshotApi({ allowed: true, config: { scene: 'intensive' } }))
+  const runs = []
+  queued.context.KnowledgeBaseReviewQueue = {
+    run(note, options) {
+      runs.push({ noteId: note.noteId, options })
+      return Promise.resolve({ status: 'success', added: [note.noteId], skipped: [], failed: [],
+        rootStatus: 'added', addedToReview: true })
+    },
+  }
+  runEntry(queued.Template, method)
+  assert.equal(runs.length, 1, method + ' must use the shared recursive review queue')
+  assert.equal(runs[0].noteId, 'fixture-card')
+  assert.deepEqual(queued.commands, [], method + ' queue path must not fall back to the legacy command')
 
   const manual = harness(snapshotApi({ allowed: true, config: { scene: 'research' } }))
   manual.Template.addToReview({ noteId: 'manual-fixture' }, true)

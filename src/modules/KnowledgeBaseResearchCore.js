@@ -475,54 +475,39 @@ var KnowledgeBaseResearchCore = (function () {
       maker.getQuickReadingMakeCardPolicy = function () { return { mode: 'normal', noteType: type || null, colorIndex: note.colorIndex } }
       return maker
     }
-    async function reviewProofChain(note, valid) {
-      var origin = MNUtil.currentWindow, controller = Application.sharedInstance().studyController(origin)
-      var notebookId = text(controller && controller.notebookController && controller.notebookController.notebookId)
-      function assertCurrent() {
-        if ((valid && !valid()) || MNUtil.currentWindow !== origin || !controller || text(controller.notebookController.notebookId) !== notebookId) throw new Error('复习所在学习集已切换，已停止处理')
+    function presentReviewResult(result) {
+      if (!result || ['partial', 'truncated', 'aborted'].indexOf(result.status) < 0) return
+      var count = function (list) { return (list && list.length) || 0 }
+      var message
+      if (result.rootStatus === 'failed') message = '卡片已制好，但未能加入复习，请检查学习集绑定的复习卡组'
+      else if (result.status === 'aborted') message = '加入复习已中止：学习集或窗口已切换'
+      else {
+        var parts = ['已加入 ' + count(result.added) + ' 张', '跳过 ' + count(result.skipped) + ' 张']
+        if (count(result.failed)) parts.push('失败 ' + count(result.failed) + ' 张')
+        message = '复习未全部完成：' + parts.join('，')
       }
-      async function verify(id) {
-        for (var attempt = 0; attempt < 35; attempt++) {
-          assertCurrent()
-          if (controller.isNoteInReview(id)) return
-          await MNUtil.delay(attempt < 5 ? 0.02 : 1)
-        }
-        throw new Error('加入复习尚未确认，请检查学习集绑定的复习卡组')
+      if (result.truncated) message += '；证明链较长，其余未处理'
+      if (count(result.failed)) {
+        try {
+          if (typeof MNUtil.log === 'function') MNUtil.log({ source: 'MNKnowledgeBase.reviewQueue', level: 'ERROR', message: 'review.incomplete', detail: JSON.stringify(result.failed) })
+        } catch (_) {}
       }
-      var maker = template(), type = maker.getNoteType(note, true)
-      if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type) < 0) return { addedToReview: false }
-      await verify(note.noteId)
-      var queue = [], seen = new Set([text(note.noteId).toUpperCase()])
-      function enqueue(current) {
-        if (['命题', '例子'].indexOf(maker.getNoteType(current, true)) < 0) return
-        maker.extractNoteLinkUrlsFromField(current, '证明', { rawComments: true }).forEach(function (url) {
-          var id = text(maker.extractNoteIdFromLinkUrl(url)).toUpperCase()
-          if (!id || seen.has(id)) return
-          seen.add(id); queue.push(id)
-        })
-      }
-      enqueue(note)
-      for (var index = 0; index < queue.length; index++) {
-        assertCurrent()
-        if (index && index % 8 === 0) { await MNUtil.delay(0.001); assertCurrent() }
-        var nativeNote = Database.sharedInstance().getNoteById(queue[index])
-        if (!nativeNote) throw new Error('证明字段中的链接目标不存在，复习未全部加入')
-        var linked = MNNote.new(nativeNote, false)
-        if (!linked) throw new Error('无法读取证明链接目标，复习未全部加入')
-        // Reviewed targets still expose their own proof chains. Seeded source IDs break cycles.
-        enqueue(linked)
-        if (controller.isNoteInReview(nativeNote.noteId)) continue
-        assertCurrent()
-        NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview', controller, { note: nativeNote })
-        await verify(nativeNote.noteId)
-      }
-      return { addedToReview: true }
+      try { if (typeof MNUtil.showHUD === 'function') MNUtil.showHUD(message) } catch (_) {}
+    }
+
+    function safeReviewTask(task, note) {
+      return Promise.resolve(task).catch(function (error) {
+        // A review transport failure must never turn a finished card into a failed make-card.
+        return { status: 'partial', added: [], skipped: [], skippedDetails: [],
+          failed: [{ noteId: note && note.noteId, reason: String(error && error.message || error) }],
+          truncated: false, aborted: false, rootStatus: 'failed', addedToReview: false }
+      })
     }
 
     function makeSceneCard(note, type, valid, options) {
-      var maker = cardFacade(note, type), reviewTask
+      var maker = cardFacade(note, type), reviewTask, legacyReviewSent = false
       maker.shouldAutoAddToReview = function () { return !!(options && options.addToReview) }
-      // A scene command owns an explicit card; native selection commands can be disabled or target another card.
+      // Fallback for hosts without the shared queue; the real makeCard delegates to the queue instead.
       maker.addToReview = function (current, reviewEverytime) {
         if (['定义', '命题', '例子', '反例', '思想方法', '问题', '思路'].indexOf(type || maker.getNoteType(current, true)) < 0) return
         if (valid && !valid()) throw new Error('context-changed')
@@ -531,13 +516,21 @@ var KnowledgeBaseResearchCore = (function () {
         if (!controller || !nativeNote) throw new Error('note-unavailable')
         if (!reviewEverytime && controller.isNoteInReview(current.noteId)) return
         NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview', controller, { note: nativeNote })
+        legacyReviewSent = true
       }
       var make = function (current) {
         if (valid && !valid()) throw new Error('context-changed')
-        var made = maker.makeCard(current, !!(options && options.addToReview), true, { noteType: type || null, silent: true, throwOnFailure: true }) || current
-        if (options && options.addToReview) {
-          reviewTask = Promise.resolve().then(function () { return reviewProofChain(made, valid) })
-          reviewTask.catch(function (error) {
+        var made = maker.makeCard(current, !!(options && options.addToReview), false, {
+          noteType: type || null, silent: true, throwOnFailure: true, valid: valid, suppressReviewHUD: true,
+          onReviewTask: function (task) { reviewTask = safeReviewTask(task, current) },
+        }) || current
+        if (options && options.addToReview && !reviewTask && !legacyReviewSent &&
+            typeof KnowledgeBaseReviewQueue !== 'undefined' && KnowledgeBaseReviewQueue &&
+            typeof KnowledgeBaseReviewQueue.run === 'function') {
+          reviewTask = safeReviewTask(KnowledgeBaseReviewQueue.run(made, { valid: valid, reviewEverytime: false }), made)
+        }
+        if (reviewTask && typeof reviewTask.then === 'function') {
+          reviewTask.then(presentReviewResult, function (error) {
             try { if (typeof MNUtil.log === 'function') MNUtil.log({ source: 'researchReview', level: 'ERROR', message: 'review.failed', detail: { reason: 'proof-review-failed' } }) } catch (_) {}
             try { if (typeof MNUtil.showHUD === 'function') MNUtil.showHUD(String(error.message || error)) } catch (_) {}
           })

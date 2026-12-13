@@ -26,6 +26,8 @@ function fixture() {
     KnowledgeBaseUtils: { log() {}, addErrorLog: error => { throw error } },
   })
   vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate', context)
+  const queueFile = (() => { try { return resolveRuntimePath('KnowledgeBaseReviewQueue.js', root) } catch (_) { return '' } })()
+  if (queueFile && fs.existsSync(queueFile)) vm.runInContext(fs.readFileSync(queueFile, 'utf8'), context)
   const T = context.KnowledgeBaseTemplate
   Object.assign(T, {
     types: { 归类: { colorIndex: 0 } }, shouldAutoAddToReview: () => true, getReadingScene: () => active ? 'research' : '',

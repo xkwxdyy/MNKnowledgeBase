@@ -66,6 +66,7 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseProofRestore');
   JSB.require('KnowledgeBaseSynonymPhrase');
   JSB.require('utils');
+  JSB.require('KnowledgeBaseReviewQueue');
   JSB.require('KnowledgeBaseCascadingMenu');
   JSB.require('KnowledgeBaseOrganization');
   JSB.require('KnowledgeBaseOrganizationRuntime');
@@ -2106,6 +2107,7 @@ JSB.newAddon = function(mainPath){
               }
               const addToReview = parseBool(config.params.addToReview, true)
               const reviewEverytime = parseBool(config.params.reviewEverytime, false)
+              const recursiveReview = parseBool(config.params.recursiveReview, undefined)
               const shouldFocus = parseBool(config.params.focus, false)
               const linkParentNote = parseBool(config.params.linkParentNote, true)
               const noteType = typeof config.params.noteType === 'string' && config.params.noteType.trim()
@@ -2113,6 +2115,7 @@ JSB.newAddon = function(mainPath){
                 : null
               KnowledgeBaseBridgeCardCommands.makeCardFromBroadcast(targetNote, {
                 addToReview, reviewEverytime, linkParentNote, noteType, focus: shouldFocus,
+                recursiveReview,
                 allowSummary: parseBool(config.params.allowSummary, false),
               })
               break

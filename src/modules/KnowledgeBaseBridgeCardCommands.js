@@ -382,6 +382,7 @@
     const reviewEverytime = params.reviewEverytime ?? false;
     const linkParentNote = params.linkParentNote ?? true;
     const options = { silent: true, throwOnFailure: true };
+    if (typeof params.recursiveReview === 'boolean') options.recursiveReview = params.recursiveReview;
     if (params.bridgeEvidence) options.bridgeEvidence = params.bridgeEvidence;
     if (requireSynchronous) {
       options.requireSynchronous = true;

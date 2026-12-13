@@ -419,7 +419,13 @@ async function tests() {
     const refreshStart = source.indexOf('  static refreshNote(note) {')
     const refreshEnd = source.indexOf('\n  /**', refreshStart)
     assert(refreshStart > 0 && refreshEnd > refreshStart)
-    vm.runInContext('class Template {' + actualMake + source.slice(refreshStart, refreshEnd) +
+    const policyStart = source.indexOf('  static getMakeCardReviewPolicy(requested) {')
+    const policyEnd = source.indexOf('  /** Recursive review', policyStart)
+    const enqueueStart = source.indexOf('  static enqueueMakeCardReview(note,', policyEnd)
+    const enqueueEnd = source.indexOf('  static getConfiguredReference', enqueueStart)
+    assert(policyStart > 0 && policyEnd > policyStart && enqueueStart > policyEnd && enqueueEnd > enqueueStart)
+    vm.runInContext('class Template {' + source.slice(policyStart, policyEnd) + source.slice(enqueueStart, enqueueEnd) +
+      actualMake + source.slice(refreshStart, refreshEnd) +
       '}\nthis.KnowledgeBaseTemplate = Template', context)
     const T = context.KnowledgeBaseTemplate
     Object.assign(T, {

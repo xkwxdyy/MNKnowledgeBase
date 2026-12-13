@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const reviewQueueSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseReviewQueue.js'), 'utf8');
 const start = source.indexOf('knowledgebaseWebController.prototype.executeAction = async function(');
 const end = source.indexOf('\n// ========================================\n// Native → JS', start);
 assert.ok(start >= 0 && end > start);
@@ -15,7 +16,7 @@ const moveActions = [
 ];
 const templateActions = ['addTemplateToTargetNoteAndMoveFocusNoteAsChild', 'addTemplateToTargetNoteAndMoveFocusNoteAsChildAndLocate'];
 function fixture(options = {}) {
-  const registry = new Map(), events = [], receipts = [];
+  const registry = new Map(), events = [], receipts = [], hud = [];
   let inUndo = false, selected, nativeController, deferredUndo;
   const reviewed = new Set();
   const cachedWrappers = new Map();
@@ -49,7 +50,7 @@ function fixture(options = {}) {
   events.length = 0; selected = options.selectedTarget ? target : sourceNote;
   const util = { currentNotebookId: 'BOOK', currentWindow: 'window', getNoteById: id => registry.get(String(id)),
     undoGrouping(fn) { events.push(['undo']); if (options.skipUndo) return; if (options.deferUndo) { deferredUndo = fn; return; } const previous = inUndo; inUndo = true; try { fn(); if (options.repeatUndo) fn(); } catch (error) { if (!options.swallowUndo) throw error; } finally { inUndo = previous; } },
-    showHUD() {}, copyJSON() {}, log() {}, delay: async () => {},
+    showHUD(message) { hud.push(String(message)) }, copyJSON() {}, log() {}, delay: async () => {},
     focusNoteInMindMapById(id) { events.push(['focus', id]); },
   };
   nativeController = { notebookController: { notebookId: 'BOOK' }, isNoteInReview: id => reviewed.has(id) };
@@ -105,7 +106,9 @@ function fixture(options = {}) {
     MNCommand: { executeBuiltInCommand() { events.push(['legacyReview', selected.noteId]); return true; } },
     window: { completeSidebarAction(payload) { receipts.push(payload); } },
   });
+  vm.runInContext(reviewQueueSource, context);
   vm.runInContext(production, context);
+  if (options.reviewReceipt) context.KnowledgeBaseReviewQueue = { run: () => Promise.resolve(options.reviewReceipt) };
   const controller = new context.knowledgebaseWebController(); controller.searchFocusNoteId = 'B';
   controller.runJavaScript = async script => vm.runInContext(script, context);
   controller.removeMissingSearchCardIndex = async () => {};
@@ -113,7 +116,7 @@ function fixture(options = {}) {
   controller.autoCloseAfterAction = () => {};
   const run = action => controller.executeAction({ host: action, params: { id: options.same ? 'B' : 'A',
     sidebarSection: action.startsWith('addTemplate') ? 'template' : 'move', sidebarRequestId: 'REQUEST' } });
-  return { registry, events, receipts, sourceNote, target, parent, util, run, flushUndo: () => deferredUndo && deferredUndo() };
+  return { registry, events, receipts, hud, sourceNote, target, parent, util, run, flushUndo: () => deferredUndo && deferredUndo() };
 }
 async function rejectedBeforeWrite(action, options, reason) {
   const h = fixture(options); await h.run(action);
@@ -175,6 +178,37 @@ async function rejectedBeforeWrite(action, options, reason) {
     assert.equal(lost.receipts.at(-1)?.success, false); assert.equal(lost.receipts.at(-1)?.uncertain, true);
   }
   for (const action of moveActions.filter(a => a.includes('AddToReview'))) {
+    // A pure truncation (no failures) must still surface the unprocessed remainder.
+    const truncated = fixture({ selectedTarget: true, reviewReceipt: {
+      status: 'truncated', truncated: true, rootStatus: 'added', added: ['B'], skipped: ['X', 'Y'], failed: [] } });
+    await truncated.run(action);
+    assert.equal(truncated.receipts.at(-1)?.success, true, `${action}: truncation must keep the made card`);
+    assert.equal(truncated.hud.length, 1, `${action}: pure truncation must show a HUD`);
+    assert.match(truncated.hud[0], /制卡已完成/, action);
+    assert.match(truncated.hud[0], /已加入 1 张/, action);
+    assert.match(truncated.hud[0], /已跳过 2 张/, action);
+    assert.match(truncated.hud[0], /失败 0 张/, action);
+    assert.match(truncated.hud[0], /超限未处理/, action);
+    // Truncation with local failures reports both the failure count and the remainder.
+    const truncatedFailed = fixture({ selectedTarget: true, reviewReceipt: {
+      status: 'truncated', truncated: true, rootStatus: 'added', added: ['B'], skipped: ['X'],
+      failed: [{ noteId: 'Z', reason: 'review-not-confirmed' }] } });
+    await truncatedFailed.run(action);
+    assert.equal(truncatedFailed.receipts.at(-1)?.success, true, action);
+    assert.equal(truncatedFailed.hud.length, 1, action);
+    assert.match(truncatedFailed.hud[0], /失败 1 张/, action);
+    assert.match(truncatedFailed.hud[0], /超限未处理/, action);
+    // A partial receipt without truncation also reports the split counts.
+    const partial = fixture({ selectedTarget: true, reviewReceipt: {
+      status: 'partial', truncated: false, rootStatus: 'added', added: ['B'], skipped: ['X'],
+      failed: [{ noteId: 'Z', reason: 'review-not-confirmed' }] } });
+    await partial.run(action);
+    assert.equal(partial.receipts.at(-1)?.success, true, action);
+    assert.equal(partial.hud.length, 1, action);
+    assert.match(partial.hud[0], /复习未全部完成/, action);
+    assert.match(partial.hud[0], /已加入 1 张/, action);
+    assert.match(partial.hud[0], /已跳过 1 张/, action);
+    assert.match(partial.hud[0], /失败 1 张/, action);
     const failed = fixture({ failReview: true }); await failed.run(action);
     assert.equal(failed.receipts.at(-1)?.success, false);
     assert.equal(failed.receipts.at(-1)?.uncertain, true);

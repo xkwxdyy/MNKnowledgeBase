@@ -10,7 +10,7 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 113);
+assert.equal(entries.length, 114);
 assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
@@ -26,6 +26,7 @@ for (const [target, source] of Object.entries({
   'resources/search/mnkb-synonym-library.json': 'src/resources/search/mnkb-synonym-library.json',
 })) assert.equal(sourceByTarget.get(target), source);
 assert(files.includes('KnowledgeBaseHandwritingOCR.js'));
+assert(files.includes('KnowledgeBaseReviewQueue.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/marked.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js'));
 assert(files.every(file => !/^(tests|docs|mncardbox|MEMORY|Resources|node_modules|artifacts)\//.test(file)));
