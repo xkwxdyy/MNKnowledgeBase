@@ -1372,6 +1372,64 @@ class KnowledgeBaseTemplate {
     return !(typeof KnowledgeBaseConfig !== 'undefined' && KnowledgeBaseConfig.config && KnowledgeBaseConfig.config.readingFollowMode)
   }
 
+  /** Keep the scene policy explicit so callers can tell "not requested" from "refused". */
+  static getMakeCardReviewPolicy(requested) {
+    if (!requested) return { allowed: false, reason: 'not-requested' }
+    if (this.shouldAutoAddToReview()) return { allowed: true, reason: '' }
+    let scene = ''
+    try { scene = this.getReadingScene() } catch (_) { scene = '' }
+    return { allowed: false, reason: scene ? 'scene-' + scene : 'reading-follow-mode' }
+  }
+
+  /** Recursive review runs after the synchronous card write; errors are reported, never thrown. */
+  static enqueueMakeCardReview(note, reviewEverytime = false, options = {}) {
+    if (options.recursiveReview === false ||
+        typeof KnowledgeBaseReviewQueue === 'undefined' ||
+        !KnowledgeBaseReviewQueue || typeof KnowledgeBaseReviewQueue.run !== 'function') {
+      this.addToReview(note, reviewEverytime)
+      return null
+    }
+    let task
+    try {
+      task = KnowledgeBaseReviewQueue.run(note, {
+        valid: typeof options.valid === 'function' ? options.valid : undefined,
+        reviewEverytime: reviewEverytime === true,
+        maxDepth: options.reviewMaxDepth,
+        maxNodes: options.reviewMaxNodes,
+        expandTypes: options.reviewExpandTypes,
+        admitTypes: options.reviewAdmitTypes,
+        skip: options.reviewSkip,
+      })
+    } catch (error) {
+      try {
+        KnowledgeBaseUtils.log('review queue unavailable, falling back to single card', 'makeCard.review', {
+          reason: String(error && error.message || error),
+        }, 'ERROR')
+      } catch (_) {}
+      this.addToReview(note, reviewEverytime)
+      return null
+    }
+    if (!task || typeof task.then !== 'function') return null
+    task.then(result => {
+      if (typeof options.onReviewResult === 'function') {
+        try { options.onReviewResult(result) } catch (_) {}
+      }
+      if (result && result.rootStatus === 'failed' && options.suppressReviewHUD !== true) {
+        try { MNUtil.showHUD('卡片已制好，但未能加入复习，请检查学习集绑定的复习卡组') } catch (_) {}
+      }
+    }, error => {
+      try {
+        KnowledgeBaseUtils.log('review queue failed', 'makeCard.review', {
+          reason: String(error && error.message || error),
+        }, 'ERROR')
+      } catch (_) {}
+    })
+    if (typeof options.onReviewTask === 'function') {
+      try { options.onReviewTask(task) } catch (_) {}
+    }
+    return task
+  }
+
   static getConfiguredReference(section, key) {
     const config = typeof KnowledgeBaseConfig !== 'undefined' && KnowledgeBaseConfig
       ? KnowledgeBaseConfig.config || {} : {}
@@ -3358,7 +3416,7 @@ class KnowledgeBaseTemplate {
         displayText: `【定义】 ${this.splitTitleLinkWords(content)[0] || "未命名卡片"}`,
       })
       if (parentLink.reason || childLink.reason) throw new Error("定义与命题的双向链接未写入，请检查卡片后重试")
-      if (options.addToReview) this.addToReview(note, options.reviewEverytime)
+      if (options.addToReview) this.enqueueMakeCardReview(note, options.reviewEverytime, options)
       if (options.pinToInbox) pinnerUtils.pinCard(note.noteId, { section: "inbox" })
       this.refreshNotes(note)
     }
@@ -3374,7 +3432,13 @@ class KnowledgeBaseTemplate {
   static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {
     const repaired = this.withImportedTemplateRepair(note, () => this.makeCard(note, addToReview, reviewEverytime, { ...options, undoGrouping: false, preserveExistingFieldContent: true, throwOnFailure: true }), options)
     if (repaired.handled) return repaired.result
-    addToReview = !!addToReview && this.shouldAutoAddToReview()
+    const reviewRequested = !!addToReview
+    const reviewPolicy = this.getMakeCardReviewPolicy(reviewRequested)
+    addToReview = reviewPolicy.allowed
+    if (reviewRequested && !addToReview) {
+      options.reviewSkippedReason = reviewPolicy.reason
+      try { KnowledgeBaseUtils.log('makeCard review skipped by scene policy', 'makeCard.review', { reason: reviewPolicy.reason }) } catch (_) {}
+    }
     if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
@@ -3475,7 +3539,7 @@ class KnowledgeBaseTemplate {
 
       if (addToReview) {
         stepStart = this._makeCardPerfNow();
-        this.addToReview(note, reviewEverytime) // 加入复习
+        this.enqueueMakeCardReview(note, reviewEverytime, { ...options, suppressReviewHUD: options.suppressReviewHUD })
         this._recordMakeCardPerf(perf, "addToReview", stepStart, { reviewEverytime });
         // KnowledgeBaseUtils.log("完成 addToReview", "makeCard", {
         //   step: "addToReview",
@@ -3705,7 +3769,13 @@ class KnowledgeBaseTemplate {
   static makeNote(note, addToReview = true, reviewEverytime = true, focus = true, options = {}) {
     const repaired = this.withImportedTemplateRepair(note, () => this.makeNote(note, addToReview, reviewEverytime, focus, { ...options, undoGrouping: false, preserveExistingFieldContent: true, throwOnFailure: true }), options)
     if (repaired.handled) return repaired.result
-    addToReview = !!addToReview && this.shouldAutoAddToReview()
+    const reviewRequested = !!addToReview
+    const reviewPolicy = this.getMakeCardReviewPolicy(reviewRequested)
+    addToReview = reviewPolicy.allowed
+    if (reviewRequested && !addToReview) {
+      options.reviewSkippedReason = reviewPolicy.reason
+      try { KnowledgeBaseUtils.log('makeNote review skipped by scene policy', 'makeNote.review', { reason: reviewPolicy.reason }) } catch (_) {}
+    }
     if (options.requireSynchronous === true) this.assertSynchronousMakeAvailable(note)
     if (options.requireSynchronous !== true && typeof KnowledgeBaseDefinitionConcept !== 'undefined' &&
         KnowledgeBaseDefinitionConcept.getRuntime().deferMakeCard(note, current =>
@@ -8750,9 +8820,14 @@ class KnowledgeBaseTemplate {
 
             // 定义类 noteTitleParts.content 前要加 `; `
             if (noteType === "定义") {
-              note.title = this.normalizeTitleSpaces(finalPrefix + '; ' + noteTitleParts.content);
+              // parseNoteTitle keeps the existing separator inside content, so strip it before
+              // rebuilding; otherwise each make-card pass accumulates another "; ".
+              const definitionContent = String(noteTitleParts.content || "").replace(/^(?:[;；]\s*)+/u, "")
+              const definitionTitle = this.normalizeTitleSpaces(finalPrefix + '; ' + definitionContent)
+              if (note.title !== definitionTitle) note.title = definitionTitle
             } else {
-              note.title = this.normalizeTitleSpaces(`${finalPrefix}${noteTitleParts.content}`);
+              const rebuiltTitle = this.normalizeTitleSpaces(`${finalPrefix}${noteTitleParts.content}`)
+              if (note.title !== rebuiltTitle) note.title = rebuiltTitle
             }
 
           }
@@ -8760,7 +8835,8 @@ class KnowledgeBaseTemplate {
       }
     }
 
-    note.title = this.normalizeTitleSpaces(note.title)
+    const normalizedTitle = this.normalizeTitleSpaces(note.title)
+    if (note.title !== normalizedTitle) note.title = normalizedTitle
 
     if (primaryClassificationNoteForContainSync && options.syncContainLinks !== false) {
       this.syncClassificationContainInlineLinksForNote(note, primaryClassificationNoteForContainSync);
@@ -10560,7 +10636,8 @@ class KnowledgeBaseTemplate {
       ? inputType
       : (this.getNoteType(note) || this.getNoteTypeByColor(note && note.colorIndex));
     if (!resolvedNoteType || !this.types[resolvedNoteType]) return false;
-    note.colorIndex = this.types[resolvedNoteType].colorIndex;
+    const targetColorIndex = this.types[resolvedNoteType].colorIndex
+    if (Number(note.colorIndex) !== Number(targetColorIndex)) note.colorIndex = targetColorIndex
     return true;
   }
 

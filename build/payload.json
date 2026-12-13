@@ -132,6 +132,10 @@
     "target": "KnowledgeBaseReviewDueQuery.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseReviewQueue.js",
+    "target": "KnowledgeBaseReviewQueue.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseScopedPlan.js",
     "target": "KnowledgeBaseScopedPlan.js"
   },

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
+const reviewQueueSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseReviewQueue.js'), 'utf8');
 const start = source.indexOf('knowledgebaseWebController.prototype.executeAction = async function(');
 const end = source.indexOf('\n// ========================================\n// Native → JS', start);
 assert.ok(start >= 0 && end > start);
@@ -105,6 +106,7 @@ function fixture(options = {}) {
     MNCommand: { executeBuiltInCommand() { events.push(['legacyReview', selected.noteId]); return true; } },
     window: { completeSidebarAction(payload) { receipts.push(payload); } },
   });
+  vm.runInContext(reviewQueueSource, context);
   vm.runInContext(production, context);
   const controller = new context.knowledgebaseWebController(); controller.searchFocusNoteId = 'B';
   controller.runJavaScript = async script => vm.runInContext(script, context);

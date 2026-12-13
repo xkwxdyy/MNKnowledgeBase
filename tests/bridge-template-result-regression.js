@@ -118,7 +118,12 @@ test('production preservation branches reject replacing a legal old RTF with cur
   const start=utils.indexOf('  static getExistingDefinitionPropositionParent(');
   const end=utils.indexOf('  static templateMergedCardMake(',start);
   assert(start >= 0 && end > start);
-  const production=vm.runInNewContext('class Card {\n'+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
+  const policyStart=utils.indexOf('  static getMakeCardReviewPolicy(');
+  const policyEnd=utils.indexOf('\n  /** Recursive review',policyStart);
+  const enqueueStart=utils.indexOf('  static enqueueMakeCardReview(note,',policyEnd);
+  const enqueueEnd=utils.indexOf('\n  static getConfiguredReference',enqueueStart);
+  assert(policyStart>=0 && policyEnd>policyStart && enqueueStart>policyEnd && enqueueEnd>enqueueStart);
+  const production=vm.runInNewContext('class Card {\n'+utils.slice(policyStart,policyEnd)+utils.slice(enqueueStart,enqueueEnd)+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
   for (const branch of ['legacy','definition']) for (const corrupt of [false,true]) {
     const f=fixture();
     const prior=header('陈述','older legal style');
@@ -135,6 +140,8 @@ test('production preservation branches reject replacing a legal old RTF with cur
     }
     Object.assign(f.template,{
       makeCard:production.makeCard,
+      getMakeCardReviewPolicy:production.getMakeCardReviewPolicy,
+      enqueueMakeCardReview:production.enqueueMakeCardReview,
       getExistingDefinitionPropositionParent:production.getExistingDefinitionPropositionParent,
       updateExistingDefinitionUnderProposition:production.updateExistingDefinitionUnderProposition,
       withImportedTemplateRepair:()=>({handled:false}),shouldAutoAddToReview:()=>false,
@@ -202,7 +209,12 @@ test('the production classification branch verifies its own template and preserv
   const start=utils.indexOf('  static convertNoteToClassificationNote(');
   const end=utils.indexOf('\n  /**',start);
   assert(start >= 0 && end > start);
-  const production=vm.runInNewContext('class Card {\n'+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
+  const policyStart=utils.indexOf('  static getMakeCardReviewPolicy(');
+  const policyEnd=utils.indexOf('\n  /** Recursive review',policyStart);
+  const enqueueStart=utils.indexOf('  static enqueueMakeCardReview(note,',policyEnd);
+  const enqueueEnd=utils.indexOf('\n  static getConfiguredReference',enqueueStart);
+  assert(policyStart>=0 && policyEnd>policyStart && enqueueStart>policyEnd && enqueueEnd>enqueueStart);
+  const production=vm.runInNewContext('class Card {\n'+utils.slice(policyStart,policyEnd)+utils.slice(enqueueStart,enqueueEnd)+utils.slice(start,end)+'\n}; Card', {MNUtil:{_undoGroupingDepth:1}});
   for (const hasFields of [false,true]) for (const corrupt of [false,true]) {
     const f=fixture();f.note.colorIndex=0;
     if (hasFields) f.note.comments=[header('证明','previous style'),header('陈述','previous style')];

@@ -2,7 +2,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   'use strict';
   const URL_PREFIX = 'marginnote4app://addon/';
   const BOOLEAN_PARAMS = new Set([
-    'addToReview', 'reviewEverytime', 'focus', 'linkParentNote',
+    'addToReview', 'recursiveReview', 'reviewEverytime', 'focus', 'linkParentNote',
     'allowPaint', 'preserveLinks', 'setColor', 'allowSummary', 'removeOriginal', 'includeNew', 'repairExistingOnly', 'pending',
     'initializeRegistry',
   ]);
@@ -10,7 +10,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
-    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'reviewEverytime', 'focus', 'linkParentNote', 'resultMode']),
+    makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'recursiveReview', 'reviewEverytime', 'focus', 'linkParentNote', 'resultMode']),
     removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
     removeExcerptComment: new Set(['action', 'noteId', 'excerptId', 'index', 'expectedCount', 'expectedRevision', 'mode']),
     mergeSingleExcerpt: new Set(['action', 'noteId', 'sourceNoteId', 'mode', 'previewRpcId',

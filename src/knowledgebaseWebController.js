@@ -2135,11 +2135,37 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
       const isInReview = typeof controller.isNoteInReview === "function" ? () => controller.isNoteInReview(note.noteId)
         : typeof MNUtil.isNoteInReview === "function" ? () => MNUtil.isNoteInReview(note.noteId) : null
       if (!isInReview) throw new Error("宿主缺少复习状态核验接口，未加入复习")
+      const valid = () => MNUtil.currentWindow === window && String(MNUtil.currentNotebookId || "") === notebookId &&
+        String(controller.notebookController.notebookId || "") === notebookId
+      // Share the recursive queue with scene and toolbar entries when the runtime provides it.
+      if (typeof KnowledgeBaseReviewQueue !== "undefined" && KnowledgeBaseReviewQueue &&
+          typeof KnowledgeBaseReviewQueue.run === "function") {
+        return { controller, notebookId, window, isInReview,
+          task: KnowledgeBaseReviewQueue.run(note, { valid, reviewEverytime: false }) }
+      }
       NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo("AddToReview", controller, { note: native })
       return { controller, notebookId, window, isInReview }
     }
     const verifySearchMovedReview = async (review) => {
       if (!review) return
+      if (review.task) {
+        let result
+        try { result = await review.task } catch (error) {
+          throw markSearchMoveUncertain(new Error(`加入复习未完成，请核验卡片或执行原生撤销：${error.message || error}`))
+        }
+        if (!result || result.status === "aborted") {
+          throw markSearchMoveUncertain(new Error("加入复习期间学习集或窗口已变化，请核验卡片及原生撤销记录"))
+        }
+        if (result.rootStatus === "failed") {
+          throw markSearchMoveUncertain(new Error("最终卡片的复习状态未通过核验，请检查卡片或执行原生撤销"))
+        }
+        if (result.failed && result.failed.length) {
+          try {
+            MNUtil.showHUD(`复习未全部完成：已加入 ${result.added.length} 张，失败 ${result.failed.length} 张`)
+          } catch (_) {}
+        }
+        return
+      }
       for (let attempt = 0; attempt < 10; attempt++) {
         if (MNUtil.currentWindow !== review.window || String(MNUtil.currentNotebookId || "") !== review.notebookId ||
             String(review.controller.notebookController.notebookId || "") !== review.notebookId) {

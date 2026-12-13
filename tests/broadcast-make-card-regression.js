@@ -169,6 +169,7 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   assert.equal(makeCalls.length, 3);
   assert.equal(makeCalls[2].addToReview, true);
   assert.equal(makeCalls[2].reviewEverytime, false);
+  assert.equal('recursiveReview' in makeCalls[2].opts, false, 'omitted recursiveReview must keep the legacy option shape');
 
   // 4. Omitting noteId falls back to MNNote.getFocusNote().
   await context.receiver.onAddonBroadcast({
@@ -257,6 +258,18 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   });
   assert.equal(makeCalls.length, beforeMode + 2);
   assert.equal(makeCalls.at(-1).noteId, 'FOCUS-1');
+
+  // 9. recursiveReview is forwarded only when explicitly present.
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&recursiveReview=false&addToReview=true' },
+  });
+  assert.equal(makeCalls.length, beforeMode + 3);
+  assert.equal(makeCalls.at(-1).opts.recursiveReview, false);
+  await context.receiver.onAddonBroadcast({
+    userInfo: { message: 'mnknowledgebase?action=makeCard&recursiveReview=true&addToReview=true' },
+  });
+  assert.equal(makeCalls.length, beforeMode + 4);
+  assert.equal(makeCalls.at(-1).opts.recursiveReview, true);
 
   assert.deepEqual(errors, []);
 

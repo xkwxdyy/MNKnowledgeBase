@@ -139,10 +139,13 @@ function harness(options={}) {
 // Pending definitions defer the actual shared card-making entry points before template/prefix work.
 {
  const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(resolveRuntimePath('utils.js'),'utf8');
+ const policyStart=source.indexOf('  static getMakeCardReviewPolicy(requested) {');
+ const policyEnd=source.indexOf('\n  /** Recursive review',policyStart);
+ assert(policyStart>=0&&policyEnd>policyStart,'review policy helper must be extractable');
  for(const method of ['makeCard','makeNote']) {
   const start=source.indexOf('  static '+method+'('),end=source.indexOf('    this.checkExcerptShellLocation',start);let continuation;
   const ctx={KnowledgeBaseDefinitionConcept:{getRuntime:()=>({deferMakeCard:(note,fn)=>{continuation=fn;return true;}})}};vm.createContext(ctx);
-  vm.runInContext('this.Owner = class Owner {'+source.slice(start,end)+'throw Error("must defer before template checks");}}',ctx);
+  vm.runInContext('this.Owner = class Owner {'+source.slice(policyStart,policyEnd)+source.slice(start,end)+'throw Error("must defer before template checks");}}',ctx);
   ctx.Owner.withImportedTemplateRepair=()=>({handled:false});
   const args=[];const note={noteId:'pending'};assert.equal(ctx.Owner[method](note,false,true),note);ctx.Owner[method]=(...values)=>args.push(values);continuation({noteId:'converted',title:'紧算子; compact operator'});assert.equal(args[0][0].noteId,'converted');assert.equal(args[0].at(-1).silent,true);if(method==='makeNote')assert.equal(args[0][3],false);
  }

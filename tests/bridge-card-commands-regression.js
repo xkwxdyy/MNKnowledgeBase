@@ -58,6 +58,8 @@ function fixture({ color = 10, unsupported = false, pending = false, classificat
     static types = {归类:{colorIndex:0}, 命题:{colorIndex:10}};
     static withImportedTemplateRepair() { return {handled:false}; }
     static shouldAutoAddToReview() { return true; }
+    ${sourceBetween('  static getMakeCardReviewPolicy(requested)', '  /** Recursive review')}
+    ${sourceBetween('  static enqueueMakeCardReview(note,', '  static getConfiguredReference')}
     static checkExcerptShellLocation() {}
     static getExistingDefinitionPropositionParent() { return null; }
     static assertMakeCardTemplateAvailable() {}
