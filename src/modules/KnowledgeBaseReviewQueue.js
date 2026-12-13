@@ -138,10 +138,9 @@ var KnowledgeBaseReviewQueue = (function () {
       result.addedToReview = result.rootStatus === 'added' || result.rootStatus === 'present'
       return result
     }
-    function valid() {
-      if (typeof options.valid === 'function') {
-        try { if (!options.valid()) return false } catch (_) { return false }
-      }
+    // Host scope only: the window and study set the shared send was started in.
+    // The shared poll below is bound to these facts, never to a caller callback.
+    function hostValid() {
       if (!util) return false
       if (util.currentWindow !== origin) return false
       var current = null
@@ -150,6 +149,14 @@ var KnowledgeBaseReviewQueue = (function () {
       var currentNotebook = ''
       try { currentNotebook = text(current.notebookController && current.notebookController.notebookId) } catch (_) { return false }
       return !!notebookId && currentNotebook === notebookId && typeof current.isNoteInReview === 'function'
+    }
+    // Each caller validates itself, once before waiting and once after the
+    // shared confirmation returns. A caller callback never gates another caller.
+    function valid() {
+      if (typeof options.valid === 'function') {
+        try { if (!options.valid()) return false } catch (_) { return false }
+      }
+      return hostValid()
     }
     function abort() {
       result.aborted = true
@@ -175,21 +182,40 @@ var KnowledgeBaseReviewQueue = (function () {
       } catch (_) {}
       return result
     }
-    function verify(id) {
-      return new Promise(function (resolve) {
+    // One host-level send and membership poll. Callers sharing the same window,
+    // study set and card all subscribe to this entry; the poll stops only when
+    // the host window or study set changes, or when nobody is left listening.
+    function hostConfirm(id, nativeNote) {
+      var entry = { subscribers: 1, settled: false, promise: null }
+      entry.promise = new Promise(function (resolve, reject) {
         var attempt = 0
+        function settle(value) {
+          if (entry.settled) return
+          entry.settled = true
+          resolve(value)
+        }
+        entry.stop = function () { settle('aborted') }
         function step() {
-          if (!valid()) { resolve('aborted'); return }
+          if (entry.settled) return
+          if (entry.subscribers < 1) { entry.stop(); return }
+          if (!hostValid()) { settle('aborted'); return }
           var present = inReview(controller, id, template())
-          if (present === true) { resolve(true); return }
-          if (attempt >= attempts) { resolve(present === false ? false : null); return }
+          if (present === true) { settle(true); return }
+          if (attempt >= attempts) { settle(present === false ? false : null); return }
           attempt += 1
           var pending
-          try { pending = delay(attempt <= 5 ? 0.02 : 1) } catch (_) { resolve(false); return }
-          Promise.resolve(pending).then(step, function () { resolve(false) })
+          try { pending = delay(attempt <= 5 ? 0.02 : 1) } catch (_) { settle(false); return }
+          Promise.resolve(pending).then(step, function () { settle(false) })
+        }
+        if (!hostValid()) { settle('aborted'); return }
+        try { send(nativeNote) } catch (error) {
+          entry.settled = true
+          reject(error)
+          return
         }
         step()
       })
+      return entry
     }
     function send(nativeNote) {
       NSNotificationCenter.defaultCenter().postNotificationNameObjectUserInfo('AddToReview', controller, { note: nativeNote })
@@ -208,25 +234,27 @@ var KnowledgeBaseReviewQueue = (function () {
       result.skippedDetails.push({ noteId: noteId, reason: reason })
     }
     // Sends one directed notification and confirms membership. Callers that
-    // race on the same card share this promise, which settles exactly once and
-    // is released from the table in either outcome. Explicit re-review
+    // race on the same card share the host send and poll, which settles exactly
+    // once and is released from the table in either outcome. Explicit re-review
     // (`reviewEverytime: true`) always starts a fresh send.
     function reviewSlot(noteId, nativeNote, force) {
       var scope = scopePrefix + key(noteId)
-      var pending = inFlight[scope]
-      if (!force && pending) return { promise: pending, reused: true }
-      var promise = (async function () {
-        if (!valid()) return 'aborted'
-        send(nativeNote)
-        return await verify(noteId)
-      })()
-      inFlight[scope] = promise
-      promise.then(function () {
-        if (inFlight[scope] === promise) delete inFlight[scope]
+      var entry = !force ? inFlight[scope] : null
+      if (entry) {
+        entry.subscribers += 1
+        return { entry: entry, promise: entry.promise, reused: true }
+      }
+      entry = hostConfirm(noteId, nativeNote)
+      inFlight[scope] = entry
+      entry.promise.then(function () {
+        if (inFlight[scope] === entry) delete inFlight[scope]
       }, function () {
-        if (inFlight[scope] === promise) delete inFlight[scope]
+        if (inFlight[scope] === entry) delete inFlight[scope]
       })
-      return { promise: promise, reused: false }
+      return { entry: entry, promise: entry.promise, reused: false }
+    }
+    async function waitForSlot(slot) {
+      try { return await slot.promise } finally { slot.entry.subscribers -= 1 }
     }
 
     if (!rootNote || !result.rootNoteId) { result.status = 'skipped'; return settled() }
@@ -257,7 +285,8 @@ var KnowledgeBaseReviewQueue = (function () {
       try {
         if (!valid()) return abort()
         var rootSlot = reviewSlot(result.rootNoteId, rootNative, reviewEverytime)
-        var rootConfirmed = await rootSlot.promise
+        var rootConfirmed = await waitForSlot(rootSlot)
+        if (!valid()) return abort()
         if (rootConfirmed === 'aborted') return abort()
         if (rootConfirmed !== true) {
           result.failed.push({ noteId: result.rootNoteId, reason: 'review-not-confirmed' })
@@ -324,7 +353,8 @@ var KnowledgeBaseReviewQueue = (function () {
       if (!valid()) return abort()
       try {
         var slot = reviewSlot(item.noteId, nativeNote, false)
-        var confirmed = await slot.promise
+        var confirmed = await waitForSlot(slot)
+        if (!valid()) return abort()
         if (confirmed === 'aborted') return abort()
         if (confirmed !== true) {
           result.failed.push({ noteId: item.noteId, reason: 'review-not-confirmed' })

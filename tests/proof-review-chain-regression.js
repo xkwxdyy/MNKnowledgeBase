@@ -78,7 +78,9 @@ function createHarness(options = {}) {
         for (const id of pendingConfirm) reviewed.add(id);
         pendingConfirm = [];
       }
-      if (options.switchOnDelay) controller.notebookController.notebookId = 'other-study';
+      if (options.switchOnDelay && delayCalls >= (options.switchAfterCalls || 1)) {
+        controller.notebookController.notebookId = 'other-study';
+      }
       return Promise.resolve();
     },
     log() {},
@@ -110,6 +112,7 @@ function createHarness(options = {}) {
         maxDepth: runOptions.maxDepth,
         yieldEvery: runOptions.yieldEvery,
         confirmAttempts: runOptions.confirmAttempts || 3,
+        valid: runOptions.valid,
       });
     },
   };
@@ -300,6 +303,61 @@ async function run(options = {}) {
     assert.equal(first.status, 'success');
     assert.equal(second.status, 'success');
     assert.equal(harness.notifications.length, 1, 'an in-flight send must be reused, not repeated');
+  }
+
+  {
+    // Timing A: the first caller's scene dies while the reuser stays alive.
+    // The reuser must still receive the shared confirmation and expand C.
+    let sceneValid = true;
+    const harness = createHarness({
+      confirmAfterCalls: 2,
+      notes: [card('B', '【命题 >> 链】B', { links: ['C'] }), card('C', '【定义 >> 链】C', { colorIndex: 2 })],
+    });
+    const first = harness.run('B', { valid: () => sceneValid });
+    const second = harness.run('B');
+    sceneValid = false;
+    const [dropped, kept] = await Promise.all([first, second]);
+    assert.equal(dropped.status, 'aborted', 'an invalid first caller must abort');
+    assert.equal(dropped.aborted, true);
+    assert.equal(kept.status, 'success', 'a live reuser must still confirm');
+    assert.deepEqual(JSON.parse(JSON.stringify(kept.added)), ['B', 'C']);
+    assert.deepEqual(harness.notifications.map(item => item.noteId), ['B', 'C'],
+      'the shared send must not repeat B and the surviving caller must expand C');
+  }
+
+  {
+    // Timing B: the first caller stays alive while the reuser's scene dies.
+    // The shared confirmation must never report success to the invalid caller.
+    let sceneValid = true;
+    const harness = createHarness({
+      confirmAfterCalls: 2,
+      notes: [card('B', '【命题 >> 链】B', { links: ['C'] }), card('C', '【定义 >> 链】C', { colorIndex: 2 })],
+    });
+    const first = harness.run('B');
+    const second = harness.run('B', { valid: () => sceneValid });
+    sceneValid = false;
+    const [kept, dropped] = await Promise.all([first, second]);
+    assert.equal(kept.status, 'success');
+    assert.deepEqual(JSON.parse(JSON.stringify(kept.added)), ['B', 'C']);
+    assert.equal(dropped.status, 'aborted', 'an invalid reuser must not report success');
+    assert.equal(dropped.aborted, true);
+    assert.equal(harness.notifications.filter(item => item.noteId === 'B').length, 1,
+      'the shared send must not repeat B');
+    assert.deepEqual(harness.notifications.map(item => item.noteId), ['B', 'C']);
+  }
+
+  {
+    // A real study-set switch aborts every subscriber of the shared entry.
+    const harness = createHarness({
+      confirmAfterCalls: 2,
+      switchOnDelay: true,
+      switchAfterCalls: 2,
+      notes: [card('B', '【命题 >> 链】B', { links: ['C'] }), card('C', '【定义 >> 链】C', { colorIndex: 2 })],
+    });
+    const [first, second] = await Promise.all([harness.run('B'), harness.run('B')]);
+    assert.equal(first.status, 'aborted');
+    assert.equal(second.status, 'aborted');
+    assert.deepEqual(harness.notifications.map(item => item.noteId), ['B']);
   }
 
   {
