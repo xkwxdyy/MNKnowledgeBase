@@ -12,8 +12,16 @@
     "target": "KnowledgeBaseBridgeExtractComments.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js",
+    "target": "KnowledgeBaseBridgeMergeSingleExcerpt.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeResults.js",
     "target": "KnowledgeBaseBridgeResults.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBridgeTemplateResult.js",
+    "target": "KnowledgeBaseBridgeTemplateResult.js"
   },
   {
     "source": "src/modules/KnowledgeBaseCascadingMenu.js",
@@ -34,6 +42,10 @@
   {
     "source": "src/modules/KnowledgeBaseExcerptRemoval.js",
     "target": "KnowledgeBaseExcerptRemoval.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseExcerptWorkflow.js",
+    "target": "KnowledgeBaseExcerptWorkflow.js"
   },
   {
     "source": "src/modules/KnowledgeBaseHandwritingDecoder.js",

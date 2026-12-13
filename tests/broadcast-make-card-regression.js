@@ -53,6 +53,7 @@ const notes = {
 };
 
 let currentFocus = notes['FOCUS-1'];
+let focusReads = 0;
 let widthResult = { ok: true, updated: 1, skipped: [] };
 const widthCalls = [];
 
@@ -63,6 +64,7 @@ const context = vm.createContext({
       return notes[id] || null;
     },
     getFocusNote() {
+      focusReads++;
       return currentFocus;
     },
   },
@@ -78,11 +80,17 @@ const context = vm.createContext({
     parseURL(urlString) {
       const url = new URL(urlString);
       const params = {};
-      for (const [k, v] of url.searchParams.entries()) {
-        params[k] = v;
+      // Match MNUtil.parseURL: NSURL supplies query and fragment separately.
+      // Decode each original key/value, then interpret JSON-valued parameters.
+      for (const pair of url.search.slice(1).split('&').filter(Boolean)) {
+        const separator = pair.indexOf('=');
+        const key = decodeURIComponent(separator < 0 ? pair : pair.slice(0,separator));
+        const value = separator < 0 ? '' : decodeURIComponent(pair.slice(separator+1));
+        try { params[key] = JSON.parse(value); } catch (_) { params[key] = value; }
       }
-      const pathComponents = url.pathname.split('/').filter(Boolean);
-      return { scheme: url.protocol.slice(0, -1), pathComponents, params };
+      const pathComponents = url.pathname.split(/\/|%2f/i).filter(Boolean).map(decodeURIComponent);
+      return { scheme: url.protocol.slice(0, -1), pathComponents, params,
+        query:url.search.slice(1), fragment:url.hash.slice(1) };
     },
     showHUD(msg) {
       hudMessages.push(msg);
@@ -216,9 +224,43 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   assert.equal(widthCalls.length, 3);
   assert.equal(hudMessages.length, hudBeforeSetWidth);
 
+  currentFocus = notes['FOCUS-1'];
+  const beforeMode = makeCalls.length;
+  const focusReadsBeforeMode = focusReads;
+  const undoCallsBeforeMode = undoCalls.length;
+  for (const message of [
+    'mnknowledgebase?resultMode=terminal&action=makeCard#anchor',
+    'mnknowledgebase?action=makeCard&resultMode=terminal#anchor',
+    'mnknowledgebase?resultMode=term%23inal&action=makeCard#anchor',
+    'mnknowledgebase?resultMode=terminal&action=%22makeCard%22#anchor',
+    'mnknowledgebase/?resultMode=terminal&action=makeCard#anchor',
+    'mnknowledgebase/extra?action=makeCard&resultMode=',
+    'mnknowledgebase/?action=makeCard&result%4Dode=terminal',
+    'mnknowledgebase/?resultMode=terminal&action=makeCard&resultMode=',
+    'mnknowledge%62ase%2Fextra?action=makeCard&resultMode=terminal',
+    'MNKnowledgeBase/extra?action=ensureTemplateFields&resultMode',
+    'mnknowledgebase/extra?action=mergeSingleExcerpt',
+  ]) {
+    assert.equal(await context.receiver.onAddonBroadcast({userInfo:{message}}), false, message);
+    assert.equal(focusReads, focusReadsBeforeMode, message);
+    assert.equal(undoCalls.length, undoCallsBeforeMode, message);
+    assert.equal(makeCalls.length, beforeMode, message);
+  }
+  await context.receiver.onAddonBroadcast({
+    userInfo:{message:'mnknowledgebase?action=makeCard&noteType=tag%23literal#resultMode=terminal'},
+  });
+  assert.equal(makeCalls.length,beforeMode+1);
+  assert.equal(makeCalls.at(-1).noteId,'FOCUS-1');
+  assert.equal(makeCalls.at(-1).opts.noteType,'tag#literal');
+  await context.receiver.onAddonBroadcast({
+    userInfo:{message:'mnknowledgebase/extra?action=makeCard#resultMode=terminal'},
+  });
+  assert.equal(makeCalls.length, beforeMode + 2);
+  assert.equal(makeCalls.at(-1).noteId, 'FOCUS-1');
+
   assert.deepEqual(errors, []);
 
-  console.log('broadcast-make-card-regression passed: 8/8 cases verified');
+  console.log('broadcast-make-card-regression passed: legacy focus and reserved parameters across URL paths and fragments');
 })().catch((err) => {
   console.error(err);
   process.exitCode = 1;

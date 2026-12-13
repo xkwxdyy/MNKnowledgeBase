@@ -705,6 +705,36 @@ function canonicalizerFor(initial, limits) {
     assert.deepEqual(copy(h.api.sourceMembership(h.owner).get('Q')), ['main'], 'duplicate stored index rows are one membership, not duplicate recovery tasks'); checks++;
   }
   {
+    const h = harness();
+    vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseExcerptWorkflow.js', root), 'utf8'), h.c);
+    const rootNote = h.notes.get('ROOT'), ordinary = h.notes.get('UNTITLED');
+    ordinary.noteTitle = 'MNKB 摘录登记 · v1';
+    const beforeCount = h.api.snapshot(h.owner).nodes.length;
+    const branch = {noteId:'REGISTRY', notebookId:'STUDY', noteTitle:'重命名后的工作流记录', parentNote:rootNote, childNotes:[],
+      comments:[{type:'TextNote', text:'MNKB_EXCERPT_BINDING_V1:' +
+        JSON.stringify({version:1, epoch:'EPOCH', branchNoteId:'REGISTRY', rootNoteId:'ROOT', studySetId:'STUDY'})}]};
+    const child = {noteId:'REGISTRY-CHILD', notebookId:'STUDY', parentNote:branch, childNotes:[]};
+    rootNote.childNotes.splice(1, 0, branch);
+    branch.childNotes.push(child);
+    h.notes.set(branch.noteId, branch); h.notes.set(child.noteId, child);
+    h.c.MNUtil.currentNotebook.notes.push(branch, child);
+    const before = h.api.snapshot(h.owner);
+    assert.equal(before.nodes.length, beforeCount);
+    assert.deepEqual(copy(before.nodes.find(n => n.id === 'ROOT').children), ['A','B','C']);
+    assert.equal(before.archive.REGISTRY, undefined);
+    assert.equal(before.archive['REGISTRY-CHILD'], undefined);
+    assert.equal(before.archive.UNTITLED.native.title, ordinary.noteTitle);
+    const plan = h.plan([{op:'move', noteId:'C', targetParentId:'ROOT', beforeSiblingId:'B'}]);
+    const result = await h.api.apply(h.owner, plan);
+    assert.equal(result.status, 'complete', JSON.stringify(result));
+    assert.equal(branch.parentNote, rootNote);
+    assert.deepEqual(branch.childNotes, [child]);
+    assert.deepEqual(rootNote.childNotes.map(n => n.noteId), ['A', 'REGISTRY', 'C', 'B']);
+    rootNote.childNotes.splice(rootNote.childNotes.indexOf(branch), 1);
+    assert.throws(() => h.api.snapshot(h.owner), /organization-registry-native-topology-invalid/);
+    checks += 10;
+  }
+  {
     const h = headerHarness(), legacy = h.api.snapshot(h.owner); assert.ok(h.managerReads > 0); checks++;
     h.reset(); h.c.MNComment = h.sdk; const fast = h.api.snapshot(h.owner);
     assert.deepEqual(copy(fast), copy(legacy), 'raw header-only fields, type, archive, digest and revision equal the real legacy parser'); checks++;

@@ -109,7 +109,8 @@ async function run() {
   assert(h.events.length > 0, 'scanning and entry building must yield');
   const math = note('MATH', '', { MNComments: [{ type: 'textComment', text: '⟨Tx,y⟩ <Tx,y> a < b > c' }] });
   assert(unified.cardText(math, deps).includes('<Tx,y> a < b > c'), 'plain mathematical text must not be treated as HTML');
-  Object.assign(h.context.MNUtil, { dbFolder: '', isfileExists: file => h.files.has(file), readJSON: deps.read, writeJSON: deps.write });
+  Object.assign(h.context.MNUtil, { dbFolder: '', isfileExists: file => h.files.has(file),
+    readText: file => JSON.stringify(h.files.get(file)), readJSON: deps.read, writeJSON: deps.write });
   Object.assign(h.context.T, { _beginMakeCardPerf: () => null, _finishMakeCardPerf() {}, _makeCardPerfNow: () => 0, _recordMakeCardPerf() {} });
   for (const body of [
     note('BODY', '', { text: '仅有正文仍可刷新' }),

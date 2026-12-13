@@ -13,8 +13,11 @@
     "cascading-menu-regression.js",
     "book-source-locator-and-jump-regression.js",
     "bridge-card-commands-regression.js",
+    "bridge-merge-single-excerpt-regression.js",
+    "bridge-merge-write-verification-regression.js",
     "bridge-proof-application-links-regression.js",
     "bridge-result-commands-regression.js",
+    "bridge-template-result-regression.js",
     "review-due-query-regression.js",
     "broadcast-append-image-comment-regression.js",
     "broadcast-make-card-regression.js",
@@ -58,6 +61,7 @@
     "intermediate-knowledge-merge-regression.js",
     "intermediate-knowledge-workflow-regression.js",
     "kb-pin-receipt-regression.js",
+    "knowledge-excerpt-workflow-regression.js",
     "legacy-card-split-regression.js",
     "link-edit-snapshot-regression.js",
     "literature-reading-index-state-regression.js",
@@ -165,6 +169,7 @@
     "unified-knowledge-index-regression.js"
   ],
   "integration": [
+    "bridge-merge-python-receipt-regression.js",
     "definition-concept-toolbar-regression.js",
     "ai-card-search-model-rerank-regression.js",
     "dangerous-path-logging-regression.js",

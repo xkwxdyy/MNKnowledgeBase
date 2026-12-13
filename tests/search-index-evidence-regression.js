@@ -71,6 +71,8 @@ const context = {
   },
 };
 vm.createContext(context);
+const nullAdapter = extractStaticMethod('isNSNullLike').trim().replace(/^static /, '');
+Object.assign(context.KnowledgeBaseTemplate, vm.runInContext('({' + nullAdapter + '})', context));
 
 const methods = [
   extractStaticMethod('normalizeSupplementalSearchText'),
@@ -129,6 +131,10 @@ assert.deepStrictEqual(
   'AI rerank evidence must retain title, excerpt, keywords, and existing text proof fields',
 );
 assert.ok(!JSON.stringify(entry).includes('image-paint-must-not-be-indexed'));
+const nativeNull = { className() { return 'NSNull'; } };
+const nativeEntry = context.TestIndexer.buildIndexEntry({ ...note, noteId:new String(note.noteId), parentNoteId:nativeNull });
+assert.strictEqual(nativeEntry.id, note.noteId);
+assert.strictEqual(nativeEntry.parentId, null);
 
 const mediaOnlyNote = {
   noteId: 'CARD-EVIDENCE-2',

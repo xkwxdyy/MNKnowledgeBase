@@ -15,12 +15,14 @@ var KnowledgeBaseUnifiedIndex = (function () {
   }
   function roots(values, resolve) {
     var seen = new Set(), notes = []
+    const notRegistry = registryFilter()
     ;(values || []).forEach(function (value) {
       var key = normalize(value)
       if (!key || seen.has(key)) return
       var note = resolve(value)
       if (!note || !id(note)) throw new Error('索引根卡片无法读取：' + key)
-      seen.add(key); notes.push(note)
+      seen.add(key)
+      if (notRegistry(note)) notes.push(note)
     })
     return notes
   }
@@ -55,9 +57,27 @@ var KnowledgeBaseUnifiedIndex = (function () {
     })
     return view
   }
-  async function collect(rootNotes, source, deps) {
+  function registryFilter() {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? null : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
+    return note => !excluded || !excluded(note)
+  }
+  function excerptIndexEvidence(indexer, id, base, expectedEntry) {
+    const index = indexer.loadIncrementalIndex()
+    if (!index || indexer.getRemovedIdsFromIncrementalIndex(index).includes(id)) return null
+    const rows = index.cards.filter(row => row.id === id)
+    if (rows.length !== 1 || (expectedEntry && !KnowledgeBasePlanCore.same(rows[0], expectedEntry))) return null
+    const {usageScore, indexSource, ...content} = rows[0]
+    const generation = base.manifest?.metadata?.generation
+    return {
+      mode: base.actualMode || null,
+      generation: typeof generation === 'string' && generation ? generation : null,
+      overlayGeneration: index.metadata?.baseGeneration || null,
+      digest: KnowledgeBasePlanDigest.sha256(KnowledgeBasePlanCore.canonical(content)),
+    }
+  }
+  async function collect(rootNotes, source, deps, notRegistry = registryFilter()) {
     var queue = [], visited = new Set(), entries = new Map()
-    rootNotes.forEach(function (root) {
+    rootNotes.filter(notRegistry).forEach(function (root) {
       queue.push({ note: root, root: root, depth: 0, mode: source === 'main' ? 'main' : source === 'intermediate' ? 'research' : 'library', type: '', underProofCard: false })
     })
     function add(note, plan, rank) {
@@ -72,6 +92,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
       }
       var item = queue[i], note = item.note, key = id(note)
       queue[i] = null
+      if (!notRegistry(note)) continue
       if (!key) throw new Error('索引子卡片无法读取')
       var visitKey = [key, item.mode, item.type, item.mode === 'main' ? id(item.root) : ''].join('|')
       if (visited.has(visitKey)) continue
@@ -82,7 +103,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
       var plan = { includeAllText: true }, rank = 1
       if (deps.checkpoint) deps.checkpoint(source, key, 'collect.beforeChildNotes', { processedCount: i, queuedCount: queue.length })
       var skipChildren = source !== 'main' && deps.skipChildIds && deps.skipChildIds.has(key)
-      var children = skipChildren ? [] : Array.from(note.childNotes || [])
+      var children = skipChildren ? [] : Array.from(note.childNotes || []).filter(notRegistry)
       var childUnderProofCard = !!item.underProofCard
       if (mode === 'main') {
         var resolvedMainType = template.getNoteType(note)
@@ -127,7 +148,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
         queue.push({ note: child, root: item.root, depth: item.depth + 1, mode: mode, type: type, underProofCard: childUnderProofCard })
       })
       // Preserve the legacy merged-child-map branches without recursive native traversal.
-      ;(skipChildren ? [] : deps.mergedNotes(note, source)).forEach(function (merged) {
+      ;(skipChildren ? [] : deps.mergedNotes(note, source)).filter(notRegistry).forEach(function (merged) {
         queue.push({ note: merged, root: item.root, depth: item.depth + 1, mode: mode, type: type, underProofCard: childUnderProofCard })
       })
     }
@@ -182,6 +203,9 @@ var KnowledgeBaseUnifiedIndex = (function () {
     }
   }
   async function buildGeneration(rootNotes, source, mode, deps) {
+    const notRegistry = registryFilter()
+    rootNotes = rootNotes.filter(notRegistry)
+    if (!rootNotes.length) throw new Error('索引范围没有可用根卡片，原有索引已保留')
     if (deps.assertCurrent) deps.assertCurrent()
     var prefix = source === 'main' ? 'kb-search-index-' + mode : source === 'intermediate' ? 'intermediate-kb-index' : 'literature-classification-kb-index'
     var path = deps.folder + '/' + prefix + '-manifest.json'
@@ -194,7 +218,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     var generation = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
     var manifest = { metadata: { version: source === 'main' ? '3.0' : '2.0', type: source, mode: mode, indexPrefix: prefix, generation: generation, totalCards: 0, totalParts: 0, partSize: 500, targetTypes: targetTypes, rootIds: rootNotes.map(id), tempFiles: [] }, parts: [] }
     var scores = source === 'main' ? deps.main.getPersistedUsageScoreMap(mode) : deps.secondary.getPersistedUsageScoreMap(prefix)
-    var items = await collect(rootNotes, source, deps), batch = []
+    var items = await collect(rootNotes, source, deps, notRegistry), batch = []
     function writeVerified(file, payload) {
       var expected = JSON.stringify(payload)
       if (deps.assertCurrent) deps.assertCurrent()
@@ -220,6 +244,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     }
     await report(deps, 'saving', items.length, items.length, manifest.metadata.totalCards)
     await deps.yield()
+    if (rootNotes.some(note => !notRegistry(note))) throw new Error('索引根卡片已变化，原有索引已保留')
     flush()
     if (deps.assertCurrent) deps.assertCurrent()
     if (JSON.stringify(deps.read(incrementalPath)) !== baseline || JSON.stringify(deps.read(path)) !== previousSignature) throw new Error('索引期间已有索引更新，请重新执行')
@@ -229,7 +254,7 @@ var KnowledgeBaseUnifiedIndex = (function () {
     try {
       // No await across the commit: an excerpt cannot update the incremental file halfway through.
       writeVerified(path, manifest)
-      writeVerified(incrementalPath, { metadata: { version: source === 'main' ? 'incremental-1.0' : 'intermediate-incremental-1.0', cardCount: 0, lastUpdated: manifest.metadata.lastUpdated }, cards: [] })
+      writeVerified(incrementalPath, { metadata: { version: source === 'main' ? 'incremental-1.0' : 'intermediate-incremental-1.0', cardCount: 0, ...(source === 'main' ? {baseGeneration: generation} : {}), lastUpdated: manifest.metadata.lastUpdated }, cards: [] })
     } catch (error) {
       var restoreFailures = []
       function restore(file, payload) {
@@ -261,6 +286,6 @@ var KnowledgeBaseUnifiedIndex = (function () {
       throw error
     } finally { sources.forEach(function (source) { busySources.delete(source) }) }
   }
-  return { roots: roots, collect: collect, cardText: cardText, buildEntry: buildEntry, build: build, run: run }
+  return { roots: roots, excerptIndexEvidence: excerptIndexEvidence, readOnlyNote: readOnlyNote, collect: collect, cardText: cardText, buildEntry: buildEntry, build: build, run: run }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseUnifiedIndex

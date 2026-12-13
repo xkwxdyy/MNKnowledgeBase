@@ -10,6 +10,7 @@
     MESSAGE: 'bridgeRpcMessage',
   });
   const active = new Set();
+  const activeControls = new Set();
   const UNCHANGED_WIDTH_REASON_RE = /^(?:unchanged|no[_-]?change|already[_-]?(?:set|at[_-]?width|same)|same[_-]?width)$/i;
   const NON_FATAL_SKIP_WIDTH_REASON_RE = /^(?:skipped|unsupported|notebook[_-]?mismatch|collapsed|folded|branch[_-]?(?:closed|folded|collapsed)|hidden|unmounted|not[_-]?(?:mounted|visible|loaded|in[_-]?mindmap|on[_-]?map|found)|node[_-]?not[_-]?(?:mounted|visible|loaded|found)|reference|reference[_-]?note|invalid[_-]?target)$/i;
 
@@ -248,12 +249,30 @@
     throw error;
   }
 
-  function parseBridgeActionMessage(raw) {
-    const parser = typeof KnowledgeBaseBridgeActionMessage !== 'undefined' ? KnowledgeBaseBridgeActionMessage : require('./KnowledgeBaseBridgeActionMessage');
-    return parser.parse(raw);
+  function actionMessage() {
+    return typeof KnowledgeBaseBridgeActionMessage !== 'undefined' ? KnowledgeBaseBridgeActionMessage : require('./KnowledgeBaseBridgeActionMessage');
   }
+  const parseBridgeActionMessage = raw => actionMessage().parse(raw);
   function resultChannel() {
     return typeof KnowledgeBaseBridgeResults !== 'undefined' ? KnowledgeBaseBridgeResults : require('./KnowledgeBaseBridgeResults');
+  }
+
+  function excerptWorkflow() {
+    return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
+      : require('./KnowledgeBaseExcerptWorkflow');
+  }
+
+  function readExcerptWorkflow(owner, noteId, customDeps) {
+    const deps = {...defaultDeps(owner), ...customDeps};
+    const context = deps.context(owner);
+    if (!context) return {registryStatus: 'registry_unavailable', excerptWorkflowState: 'awaiting_verification'};
+    const env = {context, deps, getTarget: getWritableTarget};
+    return noteId === undefined ? excerptWorkflow().pendingCards(env, deps.excerptIO)
+      : excerptWorkflow().query(noteId, env, deps.excerptIO);
+  }
+
+  function attachToolbarExcerpt(owner, payload, customDeps) {
+    return excerptWorkflow().attachToolbarExcerpt(owner, payload, {...defaultDeps(owner), ...customDeps}, getWritableTarget, saveReceipt);
   }
 
   function getCommentMoveHelper() {
@@ -264,18 +283,26 @@
     return null;
   }
 
-  function defaultDeps() {
+  function defaultDeps(owner) {
+    const expectedWindow = owner?.window;
     return {
       context(owner) {
-        if (!owner?.window || owner.window !== MNUtil.currentWindow) return null;
+        if (!expectedWindow || owner?.window !== expectedWindow || expectedWindow !== MNUtil.currentWindow) return null;
         return MNUtil.currentNotebookId && MNUtil.dbFolder
           ? { studySetId: String(MNUtil.currentNotebookId), database: String(MNUtil.dbFolder) }
           : null;
       },
+      readExcerptIndexEvidence: id => owner.readExcerptIndexEvidence(id),
+      refreshExcerptIndex: (id, context, assertControl, revalidateExcerptTarget) => owner.refreshSearchCardIndex(id, {
+        indexSource: 'main', backgroundExcerptWorkflow: true, showErrorHUD: false, showSuccessHUD: false,
+        expectedDbFolder: context.database, expectedNotebookId: context.studySetId, assertControl, revalidateExcerptTarget,
+      }),
       getNote: id => Database.sharedInstance().getNoteById(id),
       wrapNote(note) {
         const wrapped = MNNote.new(note, false);
-        if (wrapped && String(wrapped.noteId) === String(note.noteId)) wrapped.note = note;
+        if (!wrapped || String(wrapped.noteId) !== String(note.noteId) ||
+            String(wrapped.notebookId) !== String(note.notebookId)) return null;
+        wrapped.note = note;
         return wrapped;
       },
       getStudyController: () => (typeof MNUtil !== 'undefined' && MNUtil ? MNUtil.studyController : null),
@@ -287,7 +314,16 @@
       writeReceipt: (file, data) => KnowledgeBasePlanRuntime.writeJSON(file, data),
       queryReviewDue: params => KnowledgeBaseReviewDueQuery.query(params),
       extractComments: (wrapped,params,deps,context) => KnowledgeBaseBridgeExtractComments.run(wrapped,params,deps,context),
+      digest: value => KnowledgeBasePlanDigest.sha256(value),
+      getTemplate: () => KnowledgeBaseTemplate,
+      getTopic: () => MNUtil.currentNotebook,
+      getMedia: hash => MNUtil.getMediaByHash(hash),
+      excerptSnapshot: note => (typeof KnowledgeBaseMergeTransaction !== 'undefined'
+        ? KnowledgeBaseMergeTransaction : require('./KnowledgeBaseMergeTransaction'))
+        .verifiedBridgeExcerptSnapshot(note, hash => MNUtil.getMediaByHash(hash)),
+      runUndoGrouping: fn => MNUtil.undoGrouping(fn),
       undoManager: () => UndoManager.sharedInstance(),
+      detachSource: (source, target, parent) => MNNote.detachMergedSourceFromParent(source, target, parent),
       saveDatabase: () => Database.sharedInstance().savedb(),
       logError: error => KnowledgeBaseUtils.addErrorLog(
         error,
@@ -298,13 +334,15 @@
     };
   }
 
+  function explainWritableTarget(id, studySetId, deps) {
+    const raw = deps.getNote(id);
+    const merge = typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
+      : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
+    const failedCheck = merge.explainWritable(raw,id,studySetId,false);
+    return {raw:failedCheck ? null : raw,failedCheck};
+  }
   function getWritableTarget(id, studySetId, deps) {
-    const target = deps.getNote(id);
-    if (!target || String(target.noteId) !== id || !target.notebookId ||
-        (studySetId !== null && String(target.notebookId) !== studySetId) ||
-        target.hidden || target.flashcard || target.groupNoteId ||
-        (target.originNoteId && String(target.originNoteId) !== id)) return null;
-    return target;
+    return explainWritableTarget(id,studySetId,deps).raw;
   }
 
   function getRequest(owner, id, deps, includeDenied = false) {
@@ -318,15 +356,20 @@
     if (typeof rpcId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(rpcId)) return null;
     const message = readKey(values, KEYS.MESSAGE);
     const params = parseBridgeActionMessage(message);
-    const action = params?.action || resultChannel().validMessageAction(message);
-    if (resultChannel().supported(action)) {
+    const terminal = actionMessage().terminalAction(message);
+    const action = terminal || params?.action || resultChannel().validMessageAction(message);
+    if (terminal || resultChannel().supported(action)) {
       const control = getWritableTarget(id, context.studySetId, deps);
-      if (!control || (action === 'ensureProofApplicationLinks' && control.summary)) return null;
-      return {context,params:params || {action,noteId:id,invalid:true},message,rpcId,file:deps.receiptPath(context,rpcId)};
+      if (!control || ((terminal || action === 'ensureProofApplicationLinks') && control.summary) ||
+          (actionMessage().isExcerptAction(action) && excerptWorkflow().excludes(control))) return null;
+      const invalid = {action,noteId:terminal ? null : id,invalid:true};
+      if (!params && action === 'mergeSingleExcerpt') Object.assign(invalid, actionMessage().mergeReceiptIdentity(message));
+      return {context,params:params || invalid,message,rpcId,
+        terminal: Boolean(terminal), controlKey: JSON.stringify([context.database,id]), file:deps.receiptPath(context,rpcId)};
     }
     const target = params && getWritableTarget(params.noteId, context.studySetId, deps);
     if (!target || (target.summary && !params.allowSummary && !includeDenied)) return null;
-    return { context, params, rpcId, file: deps.receiptPath(context, rpcId) };
+    return { context, params, rpcId, controlKey:JSON.stringify([context.database,id]), file:deps.receiptPath(context, rpcId) };
   }
 
   function summaryCard() {
@@ -339,6 +382,7 @@
     const reviewEverytime = params.reviewEverytime ?? false;
     const linkParentNote = params.linkParentNote ?? true;
     const options = { silent: true, throwOnFailure: true };
+    if (params.bridgeEvidence) options.bridgeEvidence = params.bridgeEvidence;
     if (requireSynchronous) {
       options.requireSynchronous = true;
       options.requireSuccessfulWrite = true;
@@ -548,6 +592,7 @@
         throw new Error(`BRIDGE_UNKNOWN_NOTE_TYPE: ${params.noteType}`);
       }
       const typeDef = template.types[params.noteType];
+      params.bridgeEvidence?.prepare(note, params.noteType, 'preserve');
       template.runUndoGroupingWithoutGlobalDBRefresh(() => {
         template.ensureLegacyCardTemplate(note, params.noteType, { preserveLinks: params.preserveLinks });
         if (params.setColor && Number.isFinite(Number(typeDef && typeDef.colorIndex))) {
@@ -571,13 +616,11 @@
   }
 
   function queryCardCommandsForNote(owner, noteId, customDeps) {
-    const deps = { ...defaultDeps(), ...customDeps };
+    const deps = { ...defaultDeps(owner), ...customDeps };
     const request = getRequest(owner, String(noteId || ''), deps);
-    if (!request || active.has(request.file)) return [];
+    if (!request || active.has(request.file) || activeControls.has(request.controlKey)) return [];
     const existing = deps.readReceipt(request.file);
-    if (existing && !(request.message && existing.rpcId === request.rpcId && existing.requestMessage === request.message &&
-        existing.anchorNoteId === noteId && existing.studySetId === request.context.studySetId &&
-        ['completed','error'].includes(existing.state))) return [];
+    if (existing && !resultChannel().canReplay(request, String(noteId), existing)) return [];
     const title = request.params.action === 'makeCard' ? '执行远程知识库制卡' : '执行远程知识库卡片操作';
     return [{ id: COMMAND_ID, title }];
   }
@@ -620,23 +663,33 @@
 
   function runCardCommandForNote(owner, commandId, noteId, customDeps) {
     if (!handlesCommand(commandId)) return false;
-    const deps = { ...defaultDeps(), ...customDeps };
+    const deps = { ...defaultDeps(owner), ...customDeps };
     const anchorNoteId = String(noteId || '');
     const request = getRequest(owner, anchorNoteId, deps, true);
-    if (!request || active.has(request.file)) return false;
+    if (!request || active.has(request.file) || activeControls.has(request.controlKey)) return false;
     if (request.message) {
       active.add(request.file);
+      activeControls.add(request.controlKey);
+      const release = () => { active.delete(request.file); activeControls.delete(request.controlKey); };
+      let asynchronous = false;
       try {
         const current = deps.context(owner);
         if (current?.database !== request.context.database || current?.studySetId !== request.context.studySetId) return false;
-        return resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
+        const result = resultChannel().finish(request,anchorNoteId,deps,saveReceipt,getWritableTarget,() => deps.context(owner));
+        if (typeof result?.then === 'function') {
+          asynchronous = true;
+          void result.catch(deps.logError).finally(release);
+          return true;
+        }
+        return result;
       } catch (error) { deps.logError(error); return false; }
-      finally { active.delete(request.file); }
+      finally { if (!asynchronous) release(); }
     }
     if (deps.readReceipt(request.file) !== null) return false;
     const { context, file, params, rpcId } = request;
     const receipt = { rpcId, action: params.action, studySetId: context.studySetId, anchorNoteId, targetNoteId: params.noteId };
     active.add(file);
+    activeControls.add(request.controlKey);
     try {
       // A durable claim survives reentry, crashes and replacement of the source card.
       saveReceipt(file, { ...receipt, state: 'running' }, deps);
@@ -693,11 +746,12 @@
       return false;
     } finally {
       active.delete(file);
+      activeControls.delete(request.controlKey);
     }
   }
 
   function runPendingBroadcast(owner, message, customDeps) {
-    const deps = {...defaultDeps(),...customDeps};
+    const deps = {...defaultDeps(owner),...customDeps};
     try {
       const params = parseBridgeActionMessage(message);
       if (!params || !resultChannel().supported(params.action)) return false;
@@ -710,7 +764,8 @@
   }
 
   const api = { COMMAND_ID, ADDON_OPTIONS_KEY, KEYS, parseBridgeActionMessage, makeCardFromBroadcast,
-    applyBridgeSetWidth, runBridgeAction, runPendingBroadcast, handlesCommand, queryCardCommandsForNote, runCardCommandForNote };
+    applyBridgeSetWidth, runBridgeAction, runPendingBroadcast, handlesCommand, queryCardCommandsForNote, runCardCommandForNote,
+    readExcerptWorkflow, attachToolbarExcerpt };
   root.KnowledgeBaseBridgeCardCommands = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

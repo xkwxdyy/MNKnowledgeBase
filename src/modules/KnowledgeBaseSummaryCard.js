@@ -196,7 +196,7 @@ var KnowledgeBaseSummaryCard = (() => {
     return archivedGeometry(fromBase64(base64), expectedType);
   }
 
-  function identity(row) {
+  function identity(row, ignoreOwner = false) {
     function content(value, depth) {
       if (depth > 24) throw fieldUnreadable();
       value = scalar(value);
@@ -214,7 +214,8 @@ var KnowledgeBaseSummaryCard = (() => {
       if (Array.isArray(value) || (typeof NSArray !== 'undefined' && kindOf(value, NSArray))) {
         return ['array', Array.from(readList(value), item => content(item, depth + 1))];
       }
-      return ['dictionary', rowKeys(value).sort().filter(name => depth !== 0 || name !== 'index')
+      return ['dictionary', rowKeys(value).sort().filter(name => depth !== 0 ||
+        (name !== 'index' && (!ignoreOwner || !['noteid','noteId','commentId','commentid'].includes(name))))
         .map(name => [name, content(readField(value, name), depth + 1)])];
     }
     return JSON.stringify(content(row, 0));
@@ -380,6 +381,8 @@ var KnowledgeBaseSummaryCard = (() => {
         const slot = old ?? (i === 0 ? start : next < 0 ? current.length : next);
         return [{ ...field, old, slot, name: names[i] }];
       });
+      params.bridgeEvidence?.prepare(note, typeName, 'preserve',
+        plan.filter(field => field.old !== undefined).map(field => field.name));
       if (!plan.length) return false;
       const db = typeof Database !== 'undefined' && typeof Database.sharedInstance === 'function'
         ? Database.sharedInstance() : null;
@@ -603,7 +606,7 @@ var KnowledgeBaseSummaryCard = (() => {
     if (!entered) throw new Error('BRIDGE_SUMMARY_UNDO_NOT_ENTERED');
     verify();
     if (params.action === 'makeCard' && params.focus) note.focusInMindMap(0.3);
-    if (params.action === 'ensureTemplateFields') {
+    if (params.action === 'ensureTemplateFields' || (params.action === 'makeCard' && params.bridgeEvidence)) {
       const expected = JSON.stringify(order(note, comments(note)));
       const placement = JSON.stringify(cardPlacement(note));
       return { noteId: note.noteId, changed: result.changed,
@@ -620,6 +623,6 @@ var KnowledgeBaseSummaryCard = (() => {
     if (indices.some(i => protectedRow(rows[i]))) throw new Error('BRIDGE_SUMMARY_LINK_PROTECTED');
     if (indices.some(i => i < boundary)) throw new Error('BRIDGE_SUMMARY_LINK_POSITION');
   }
-  return { run, snapshot, checkExtractSelection };
+  return { run, snapshot, checkExtractSelection, readRows: note => order(note, comments(note)), identity, richBytes };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseSummaryCard;

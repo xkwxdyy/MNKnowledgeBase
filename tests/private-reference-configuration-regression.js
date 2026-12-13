@@ -74,7 +74,7 @@ assert(messages.some(message => /根目录/.test(message)));
 const bundledReferences = {
   templates: { '定义': 'legacy-definition', '命题': 'legacy-proposition' },
   htmlCommentTemplates: { '证明': 'legacy-proof' },
-  roots: { preExcerpt: 'legacy-pre-excerpt' },
+  roots: { preExcerpt: 'legacy-pre-excerpt', defaultKnowledgeBase: 'marginnote4app://note/bundled-default' },
 };
 const bundledSource = source.replace(
   'const kbBundledReferenceNoteIds = {};',
@@ -94,4 +94,30 @@ assert.equal(upgrade.Template.types.定义.templateNoteId, 'user-definition');
 assert.equal(upgrade.Template.types.命题.templateNoteId, '', 'an explicit empty override must remain empty');
 assert.equal(upgrade.Template.singleHtmlCommentTemplateNoteIds.证明, 'legacy-proof');
 assert.equal(upgrade.KnowledgeBaseConfig.config.referenceNoteIds.templates.命题, '');
+assert.equal(upgrade.Template.getDefaultKnowledgeBaseRootId(), 'bundled-default');
+assert.equal(Template.getDefaultKnowledgeBaseRootId(), '');
+const rootId = '12345678-0000-4000-8000-0123456789AB';
+upgrade.KnowledgeBaseConfig.config.referenceNoteIds.roots = { defaultKnowledgeBase: 'marginnote4app://note/' + rootId };
+assert.equal(upgrade.Template.getDefaultSearchRootSelection().roots.default.id, rootId);
+const workflowSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseExcerptWorkflow.js'), 'utf8');
+vm.runInContext(workflowSource.replace('return {excludes, exclusionPredicate', 'return {nativeDeps, excludes, exclusionPredicate') + '\nthis.Workflow = KnowledgeBaseExcerptWorkflow;', upgrade);
+upgrade.KnowledgeBaseTemplate = upgrade.Template;
+assert.equal(upgrade.Workflow.nativeDeps().rootId(), rootId, 'registry lookup must receive the native ID, not its URL');
+for (const value of [rootId, '  ' + rootId + '  ', 'marginnote3app://note/' + rootId,
+    '  MARGINNOTE4APP://NOTE/' + rootId + ' ']) {
+  upgrade.KnowledgeBaseConfig.config.referenceNoteIds.roots.defaultKnowledgeBase = value;
+  assert.equal(upgrade.Template.getDefaultKnowledgeBaseRootId(),rootId);
+  assert.equal(upgrade.Workflow.nativeDeps().rootId(),rootId);
+}
+for (const value of ['', '  ', null, 'https://note/' + rootId, 'marginnote4app://notebook/' + rootId,
+    'marginnote4app://uistatus/' + rootId, 'marginnote4app://note/' + rootId + '/tail',
+    'marginnote4app://note/' + rootId + '?a=1', 'marginnote4app://note/' + rootId + '#f',
+    'marginnote4app://note/%41', 'prefix marginnote4app://note/' + rootId, 'marginnote4app://note/' + rootId + ' suffix',
+    'a'.repeat(129)]) {
+  upgrade.KnowledgeBaseConfig.config.referenceNoteIds.roots.defaultKnowledgeBase = value;
+  assert.equal(upgrade.Template.getDefaultKnowledgeBaseRootId(),'');
+  assert.equal(upgrade.Template.getDefaultSearchRootSelection().lastUsedRoot,'');
+  assert.equal(upgrade.Workflow.nativeDeps().rootId(),'');
+  assert.equal(upgrade.KnowledgeBaseConfig.config.referenceNoteIds.roots.defaultKnowledgeBase,value);
+}
 console.log('private reference defaults, persisted settings and mutation guards: ok');

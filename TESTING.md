@@ -26,7 +26,7 @@ npm test
 npm run test:integration
 ```
 
-运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager` 和 `internal`。`mntoolbar` 可指向包含 `xdyy_custom_actions_registry.js` 的插件目录或它的父目录。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。
+运行前，通过 `MNKB_PROJECT_ROOTS` 环境变量提供 JSON 对象，并将各值设为对应项目的绝对路径。支持的键包括 `mntoolbar`、`mnutils`、`mnai`、`mnpinner`、`mnliterature`、`mncommentmanager`、`mathresearchos` 和 `internal`。`mntoolbar` 可指向包含 `xdyy_custom_actions_registry.js` 的插件目录或它的父目录。`internal` 指向包含 `build.zsh` 和 `fetch.zsh` 的 `Tooling/internal/workflows` 目录。`mathresearchos` 指向包含 `system/scripts` 的 MathResearchOS 根目录，供 `bridge-merge-python-receipt-regression.js` 通过 Python 3 验证真实 CLI 的回执对账与提交拦截。
 
 该入口仅验证已配置源码的互操作契约。缺少路径配置时，测试明确失败；公开持续集成不运行该套件，不要求访问私有源码。
 
@@ -44,9 +44,28 @@ Mac 和 iPad 验收应分别记录安装包、宿主版本、测试入口与观�
 
 ## Bridge 制卡回执
 
+普通 `makeCard` 和 `ensureTemplateFields` 可使用同学习集的独立普通控制卡，并在消息中加入 `resultMode=terminal`。例如 `mnknowledgebase?action=makeCard&noteId=<SOURCE>&resultMode=terminal`。通过卡片命令执行，保持控制卡独占。从同一次 `batch-get` 的 MNKB addon-values 读取匹配的请求原文、`bridgeRpcResultId` 与 JSON 终态。必须等 `bridgeRpcPending` 清除。普通直接广播和省略此参数的磁盘回执入口保持原用法。
+
+同一次批读须确认已找到请求中的控制卡，且实际控制卡 ID 和学习集与请求一致。若 `bridgeRpcResultChunkCount="0"`，解析 `bridgeRpcResult`。若计数为 `"2"`，按下标拼接 `bridgeRpcResultChunk0` 与 `bridgeRpcResultChunk1` 后再解析 JSON。其他正数同样从下标 `0` 起读取，任一块缺失或类型异常时停止核验。确认 `bridgeRpcResultId` 和回执 `rpcId` 均等于提交编号，再核对 `requestMessage` 或 `requestDigest`、`action`、`targetNoteId`、`anchorNoteId` 和 `studySetId`。迁移后的 `resultNoteId` 可以不同于请求的 `targetNoteId`。
+
+| 回执状态 | 核对依据 |
+| --- | --- |
+| `completed` | 核对实际 `resultNoteId`、学习集、`changed` 和 `fieldVerification`。换卡时只使用回执核实的新 ID。 |
+| `skipped` | 执行器确认跳过。 |
+| `deferred` | 待识别，未排队。识别结束后另用编号提交。 |
+| `error` 或无可验终态 | 核对错误、源卡与可能的结果卡。若只是结果发布中断，独占原控制卡，以原编号及逐字相同的消息重新暂存，重播磁盘终态。业务状态未知时先对账。 |
+
+`mergeSingleExcerpt` 只接受显式卡片命令，默认把唯一指定的物理摘录放在原生评论首槽。使用真正的物理 ID，在独立普通控制卡上先提交 `mnknowledgebase?action=mergeSingleExcerpt&mode=preview&noteId=<HOST>&sourceNoteId=<PHYSICAL_ID>`。文档摘录与学习集脑图卡分属两个原生身份时，插件核对当前学习集映射及引用卡反向指向的物理 ID。预检只写回执元数据。提交时同一控制卡另用编号，将 `mode` 改为 `merge`，加入 `previewRpcId`，并将预检中的 `targetRevision`、`targetCommentCount`、`targetChildIdsHash` 和 `targetSubtreeHash` 分别原样编码为 `expectedTargetRevision`、`expectedTargetCommentCount`、`expectedChildIdsHash` 和 `expectedTargetSubtreeHash`。成功和错误终态均回显可唯一解析的顶层 `mode`。外部评论列表的修订号不用于该命令。核对实际物理归属、首槽及原证明子树。遇到 `requiresUndo:true` 时保留现场及未决记录，先在隔离环境对账或执行获准的原生撤销，再读取原对象并核验恢复。
+
+**主库启用前必先在隔离学习集完成一次真机合并与撤销首验。** 写入许可位于当前数据库的 `data/mnkb-organization/bridge-rpc/merge-single-excerpt-allow.json`，格式为含 `entries` 数组的对象。由本机维护者在许可中登记学习集、`scope`、宿主 `appVersion`、`appBuild`、`platform` 和验包报告中的 `candidateFingerprint`。首验仅登记 `scope=isolated`，实机确认相同构建和包后才可登记 `verified`。公开包、未授权构建、换包以及缺少验真字段均保持禁止写入。候选构建和离线回归与实机验收分别记录。
+
+既有撤销与重做记录允许通过预检及正常提交。失败后仅在写前两栈均空、观察期间本管理器仅发出本请求的匹配开闭通知、撤销前只有可撤销项时，才自动撤销一次，并在保存前后核对原始快照。其余发生变更的失败保留待对账记录，返回 `BRIDGE_MERGE_ROLLBACK_UNVERIFIED`、`changed:null`、`requiresUndo:true`。预检若返回 `writeErrorCode: "BRIDGE_MERGE_UNDO_UNAVAILABLE"`，`undoDiagnostic` 记录分组深度、接口可用性和宿主撤销查询的类型及标量值。
+
+写后模型根必须与预期集合精确相等。刷新前脑图只可保留合并前的完整投影或显示合并后的精确顺序。刷新后每轮先核对完整原生模型，包括首槽、旧评论、原文与证明子树，再读取脑图投影。模型核验通过后，若脑图仍为完整旧投影，终态保持待核验，最多等待一秒。模型出现差异即停止，成功时脑图必须严格匹配合并后的根顺序。跨原生调用周期后无法安全确证撤销归属，逾期或检查失败时保留待对账记录。终态错误中的 `mergeDiagnostic` 保留首错阶段、原因、未通过的检查与原生组和根节点计数等标量，回滚结果沿用原错误码。
+
 `node tests/bridge-card-commands-regression.js` 使用原生对象替身，直接运行生产制卡和等待判断。覆盖同步完成、跳过、待识别、失败回读、替换后的卡片身份和请求重放。普通插件广播另由 `node tests/broadcast-make-card-regression.js` 覆盖。
 
-`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
+`kbDispatchBridgeBroadcast` 读取控制卡上属于知识库插件的 `bridgeRpcPending`、`bridgeRpcId` 与 `bridgeRpcMessage`。当前请求须显式指定同一学习集的知识库目标。入口支持 `makeCard`（含不链接父卡的归类制卡）、`removeExcerptComment`、`mergeSingleExcerpt` 及 8 个低层卡片原语（`removeComments`、`moveComments`、`moveCommentToField`、`renewLinks`、`ensureProofApplicationLinks`、`toNoExcerpt`、`ensureTemplateFields`、`setWidth`）。跨插件消息和其他未列入白名单的动作不会出现在该入口。
 
 写入证明或反例并归位后，在普通控制卡上写入 Bridge 请求，消息为 `mnknowledgebase?action=ensureProofApplicationLinks&noteId=<SOURCE_ID>`。`id` 是 `noteId` 的别名，须且只能提供其中一个。对该控制卡发起 `POST /notes/<CONTROL_ID>/addon-command`，传入 `addon: "marginnote.extension.mnknowledgebase"`、`commandId: "kbDispatchBridgeBroadcast"` 和 `confirm: true`。直接广播只在源卡自身是普通控制卡且已写入同一待执行请求时生效。概要源卡须通过独立的普通控制卡和显式卡片命令提交，无需 `allowSummary`。
 

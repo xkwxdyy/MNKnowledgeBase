@@ -311,6 +311,27 @@
       sourceExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(sourceId, false)),
       targetExcerpt: api.captureNativeExcerptSnapshot(MNUtil.getNoteById(targetId, false)) };
   }
+  function bridgeSubtree(rootNote, read, childrenOf) {
+    const seen = new Set(), result = [], pending = [rootNote];
+    while (pending.length) {
+      const current = pending.pop(), id = string(current.noteId);
+      const key = id.toUpperCase();
+      if (!id || seen.has(key) || seen.size >= 5000) throw new Error('BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+      seen.add(key);
+      const children = childrenOf(current);
+      const childIds = children.map(child => string(child.noteId));
+      result.push([key, childIds.map(childId => childId.toUpperCase()), {
+        noteId:id, studySetId:string(current.notebookId), parentId:string(current.parentNote?.noteId), childIds,
+      }]);
+      for (let index = children.length - 1; index >= 0; index--) {
+        const child = read(childIds[index]);
+        if (!child || string(child.noteId) !== childIds[index] || string(child.parentNote?.noteId) !== id)
+          throw new Error('BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE');
+        pending.push(child);
+      }
+    }
+    return result;
+  }
   function mergeNativeContents(source, target, intent, intermediate, structure, beforeRetire) {
     const T = KnowledgeBaseTemplate, api = KnowledgeBaseMergeTransaction;
     assertNativeMergeAvailable(source, target);
@@ -712,5 +733,5 @@
     } catch (error) { result = { success: false, error: string(error.message || error) }; }
     await controller.runJavaScript(`window.MNKBOrganizationUI && window.MNKBOrganizationUI.complete(${JSON.stringify({ ...result, requestId })})`);
   }
-  root.KnowledgeBaseOrganizationRuntime = { handle, model, execute, describe, mergeContents, context, search };
+  root.KnowledgeBaseOrganizationRuntime = { handle, model, execute, describe, mergeContents, context, search, bridgeSubtree };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

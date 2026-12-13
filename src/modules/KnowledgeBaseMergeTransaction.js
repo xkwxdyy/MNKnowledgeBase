@@ -23,7 +23,7 @@ var KnowledgeBaseMergeTransaction = (() => {
   const pendingRemovals = new WeakMap();
   const consumedTargets = new WeakMap();
   const preparedMerges = new WeakMap();
-  const text = value => value === undefined || value === null || String(value) === '[object NSNull]' ? '' : String(value);
+  const text = value => value == null || ['[object NSNull]', '<null>'].includes(String(value)) ? '' : String(value);
   const canonicalLinks = value => text(value).replace(
     /marginnote[34]app:\/\/note\/([A-Za-z0-9-]+)/gi,
     (_m, nid) => `marginnote4app://note/${String(nid).toUpperCase()}`
@@ -78,17 +78,62 @@ var KnowledgeBaseMergeTransaction = (() => {
     const result = canonical(picture);
     // MNNote.excerptPic writes derived size/selList caches when read.
     delete result.size; delete result.selList;
-    result.selLst = Array.from(picture.selLst || []).map(selection => ({
+    if (picture.paint !== undefined) result.paint = canonical(picture.paint);
+    result.selLst = bridgeImageSelections(picture).map(selection => ({
       ...canonical(selection),
+      ...(selection.pageNo === undefined ? {} : {pageNo:canonical(selection.pageNo)}),
+      ...(selection.rotation === undefined ? {} : {rotation:canonical(selection.rotation)}),
       rect: excerptGeometry(selection.rect, ['x', 'y', 'width', 'height']),
       imgRect: excerptGeometry(selection.imgRect, ['x', 'y', 'width', 'height']),
     }));
     return result;
   }
+  function bridgeImageSelections(picture) {
+    const value = picture.selLst;
+    if (!value || text(value) === '') return [];
+    if (typeof value !== 'string' && Number.isSafeInteger(value.length) && value.length >= 0) return Array.from(value);
+    if (typeof value.objectAtIndex === 'function') {
+      const count = typeof value.count === 'function' ? value.count() : value.count;
+      if (Number.isSafeInteger(count) && count >= 0) return Array.from({length:count}, (_, index) => value.objectAtIndex(index));
+    }
+    fail('无法读取原生摘录选区');
+  }
   function primaryExcerptSnapshot(note) {
     if (!text(note && note.excerptText).trim() && !text(note && note.excerptPic)) return null;
     return JSON.stringify(canonical([excerptPictureSnapshot(note.excerptPic),
       ...['excerptText', 'excerptTextMarkdown', 'textFirst', 'docMd5', 'startPage', 'endPage'].map(field => note[field])]));
+  }
+  function bridgeExcerptSnapshot(note) {
+    return [primaryExcerptSnapshot(note),
+      ...['docMd5', 'startPage', 'endPage', 'startPos', 'endPos'].map(field => text(note[field]))];
+  }
+  function bridgeImageRectIsValid(rect) {
+    try {
+      const coords = excerptGeometry(rect, ['x', 'y', 'width', 'height']);
+      return Array.isArray(coords) && coords.every(value => value !== '' && Number.isFinite(Number(value))) &&
+        Number(coords[2]) > 0 && Number(coords[3]) > 0;
+    } catch (_) { return false; }
+  }
+  function verifiedBridgeExcerptSnapshot(note, getMedia) {
+    const picture = note.excerptPic;
+    const present = value => value !== false && text(value) !== '';
+    if (present(picture)) {
+      const hash = text(picture.paint).trim();
+      if (!hash) fail('invalid-native-excerpt-hash');
+      const selections = bridgeImageSelections(picture);
+      if (!selections.length || selections.some(selection =>
+        !bridgeImageRectIsValid(selection?.rect) ||
+        (present(selection.imgRect) && !bridgeImageRectIsValid(selection.imgRect)) ||
+        (present(selection.pageNo) && (!Number.isSafeInteger(Number(selection.pageNo)) ||
+          Number(selection.pageNo) < 0 || Number(selection.pageNo) > 10000)))) fail('invalid-native-excerpt-selection');
+      let length;
+      try {
+        const media = getMedia(hash);
+        length = typeof media?.length === 'function' ? media.length() : media?.length;
+      } catch (_) { fail('invalid-native-excerpt-media'); }
+      if (!Number.isSafeInteger(length) || length < 1) fail('invalid-native-excerpt-media');
+    }
+    return bridgeExcerptSnapshot(note);
   }
   function assertPrimaryExcerpt(sourceId, expected) {
     if (expected === null) return;
@@ -759,7 +804,8 @@ var KnowledgeBaseMergeTransaction = (() => {
     return receipt;
   }
   return { run, prepareBeforeUndoGroup, finalizeSourceRemoval, resolvePinMigrationAPI, registerExternalUndoReceipt,
-    captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt,
+    captureNativeExcerptSnapshot: primaryExcerptSnapshot, assertNativeExcerptSnapshot: assertPrimaryExcerpt, bridgeExcerptSnapshot,
+    verifiedBridgeExcerptSnapshot,
     hasUndoReceipts: () => receiptsByContext.has(currentMergeContext()),
     getUndoReceipts: () => Array.from(receiptsByContext.get(currentMergeContext())?.values() || []), forgetUndoReceipt };
 })();

@@ -10,11 +10,14 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 110);
-assert.deepEqual(files, entries.map(({ target }) => target).sort());
+assert.equal(entries.length, 113);
+assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
   'mnaddon.json': 'src/mnaddon.json',
+  'KnowledgeBaseBridgeMergeSingleExcerpt.js': 'src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js',
+  'KnowledgeBaseExcerptWorkflow.js': 'src/modules/KnowledgeBaseExcerptWorkflow.js',
+  'KnowledgeBaseBridgeTemplateResult.js': 'src/modules/KnowledgeBaseBridgeTemplateResult.js',
   'KnowledgeBaseHandwritingOCR.js': 'src/modules/KnowledgeBaseHandwritingOCR.js',
   'book-reading-library.html': 'src/web/book-reading-library.html',
   'scripts/book-reading-library.js': 'src/web/scripts/book-reading-library.js',
@@ -26,6 +29,19 @@ assert(files.includes('KnowledgeBaseHandwritingOCR.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/marked.js'));
 assert(files.includes('scripts/proof-structure-workbench/vendor/mathjax-tex-svg.js'));
 assert(files.every(file => !/^(tests|docs|mncardbox|MEMORY|Resources|node_modules|artifacts)\//.test(file)));
+assert(!files.includes('KnowledgeBaseReadOnlyStore.js'));
+assert(!files.includes('KnowledgeBaseExcerptTarget.js'));
+const excerptModules = ['KnowledgeBaseBridgeMergeSingleExcerpt','KnowledgeBaseExcerptWorkflow',
+  'KnowledgeBaseBridgeResults','KnowledgeBaseReviewDueQuery','KnowledgeBaseBridgeCardCommands'];
+for (const removed of ['KnowledgeBaseReadOnlyStore','KnowledgeBaseExcerptTarget'])
+  assert(!files.includes(removed + '.js'));
+assert(files.lastIndexOf('KnowledgeBaseBridgeMergeSingleExcerpt.js') <
+  files.lastIndexOf('KnowledgeBaseExcerptWorkflow.js'));
+const mainScript = fs.readFileSync(resolveRuntimePath('main.js'),'utf8');
+const requireAt = name => mainScript.indexOf("JSB.require('" + name + "')");
+assert.equal(requireAt('KnowledgeBaseReadOnlyStore'),-1);
+assert.equal(requireAt('KnowledgeBaseExcerptTarget'),-1);
+assert(excerptModules.every(name => requireAt(name) >= 0));
 const manifest = require('./manifest.json');
 const listed = [...manifest.offline, ...manifest.integration, ...manifest.browser].sort();
 const actual = fs.readdirSync(__dirname).filter(file =>
@@ -165,7 +181,7 @@ try {
   const sense = JSON.parse(originals.get(sourceByTarget.get(corpusJSON))).concepts[0].senses[0].id;
   const personal = {
     ...references,
-    roots: { defaultKnowledgeBase: 'fixture-root' },
+    roots: { defaultKnowledgeBase: 'marginnote4app://note/fixture-root' },
     mathTermSourceNoteIds: { [sense]: ['fixture-source'] },
   };
   fs.writeFileSync(path.join(copy, localProfile), JSON.stringify(personal));
@@ -173,10 +189,12 @@ try {
   assert.equal(personalBuild.status, 0, personalBuild.stderr);
   const personalResult = JSON.parse(personalBuild.stdout);
   assert.equal(personalResult.personalReferences, true);
-  assert.equal(personalResult.files, 110);
+  assert.equal(personalResult.files, entries.length);
+  assert.match(personalResult.candidateFingerprint, /^[a-f0-9]{64}$/);
   const personalVerify = build('--personal', '--references', localProfile, '--verify', personalResult.artifact);
   assert.equal(personalVerify.status, 0, personalVerify.stderr);
   assert.equal(JSON.parse(personalVerify.stdout).configuredPayloadParity, true);
+  assert.equal(JSON.parse(personalVerify.stdout).candidateFingerprint, personalResult.candidateFingerprint);
   const mismatchedVerify = build('--public', '--verify', personalResult.artifact);
   assert.equal(mismatchedVerify.status, 1);
   assert.match(mismatchedVerify.stderr, /Archive differs from source/);

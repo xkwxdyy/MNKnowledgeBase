@@ -88,6 +88,9 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseSummaryCard');
   JSB.require('KnowledgeBaseExcerptRemoval');
   JSB.require('KnowledgeBaseBridgeActionMessage');
+  JSB.require('KnowledgeBaseBridgeTemplateResult');
+  JSB.require('KnowledgeBaseBridgeMergeSingleExcerpt');
+  JSB.require('KnowledgeBaseExcerptWorkflow');
   JSB.require('KnowledgeBaseBridgeResults');
   JSB.require('KnowledgeBaseBridgeExtractComments');
   JSB.require('KnowledgeBaseReviewDueQuery');
@@ -1937,11 +1940,14 @@ JSB.newAddon = function(mainPath){
         if (self.window !== MNUtil.currentWindow) return;
 
         let message = "marginnote4app://addon/" + sender.userInfo.message
+        const actionMessage = typeof KnowledgeBaseBridgeActionMessage !== 'undefined' && KnowledgeBaseBridgeActionMessage
+        const queryMessage = actionMessage ? actionMessage.withoutFragment(message) : message
+        if (actionMessage && actionMessage.terminalAction(queryMessage)) return false
         // These RPCs require the same claimed anchor envelope even on a local broadcast.
         if (typeof KnowledgeBaseBridgeResults !== 'undefined' && KnowledgeBaseBridgeResults.validMessageAction(message)) {
           return KnowledgeBaseBridgeCardCommands.runPendingBroadcast(self, message)
         }
-        let config = MNUtil.parseURL(message)
+        let config = MNUtil.parseURL(queryMessage)
         let addon = config.pathComponents[0]
 
         if (addon === "mnknowledgebase") {
@@ -1976,7 +1982,7 @@ JSB.newAddon = function(mainPath){
           }
           switch (action) {
             case 'runToolbarKnowledgeOperation':
-              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window)
+              HtmlMarkdownUtils.runToolbarKnowledgeOperation(self.window, self)
               break;
             case 'batchRegexRenameTitles': {
               const rawIds = config.params.noteIds
@@ -3799,119 +3805,42 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.collectSupplementarySubtreeIndexNotes = async function(rootNote, options = {}) {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
     const notes = []
     const visitedIds = new Set()
     const yieldEvery = Math.max(1, Number(options.yieldEvery) || 100)
     const showProgressHUD = options.showProgressHUD !== false
     let skippedTypeCount = 0
     let childReadErrorCount = 0
-    let descendantResult = null
+    const queue = []
+    const enqueue = note => {
+      if (!note || excluded(note)) return
+      const id = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note.noteId)
+      if (!id || visitedIds.has(id)) return
+      visitedIds.add(id)
+      queue.push(note)
+    }
 
-    if (rootNote) {
-      const rootNoteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(rootNote.noteId)
-      if (rootNoteId) {
-        visitedIds.add(rootNoteId)
-        if (KnowledgeBaseTemplate.isClassificationNote(rootNote) || KnowledgeBaseTemplate.isKnowledgeNote(rootNote)) {
-          notes.push(rootNote)
-        } else {
-          skippedTypeCount += 1
-        }
-      }
-
+    // Inspect direct children only, with the registry pruned before any expansion.
+    enqueue(rootNote)
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const note = queue[cursor]
+      if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) notes.push(note)
+      else skippedTypeCount += 1
       try {
-        descendantResult = rootNote.descendantNodes
+        const children = note.childNotes
+        if (Array.isArray(children)) children.forEach(enqueue)
       } catch (error) {
-        KnowledgeBaseUtils.addErrorLog(
-          error,
-          'collectSupplementarySubtreeIndexNotes.descendantNodes',
-        )
+        childReadErrorCount += 1
+        KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.childNotes')
       }
-    }
-
-    // 优先使用 descendantNodes 获取的后代列表
-    // 如果 descendantNodes 不可用（如测试 mock），退回到 childNotes BFS
-    let descendants
-    let traversalMethod
-    if (descendantResult && Array.isArray(descendantResult.descendant)) {
-      descendants = descendantResult.descendant
-      traversalMethod = 'descendantNodes'
-    } else {
-      // 退回 BFS
-      descendants = []
-      traversalMethod = 'childNotes-bfs-fallback'
-      // 根卡片已处理，只把根卡片的直接子节点加入队列
-      const queue = []
-      if (rootNote) {
-        try {
-          const rootChildren = rootNote.childNotes
-          if (Array.isArray(rootChildren)) rootChildren.forEach(child => { if (child) queue.push(child) })
-        } catch (error) {
-          childReadErrorCount += 1
-          KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.rootChildren')
-        }
-      }
-      let cursorFallback = 0
-      while (cursorFallback < queue.length) {
-        const note = queue[cursorFallback]
-        cursorFallback += 1
-        const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-        if (!noteId || visitedIds.has(noteId)) continue
-        visitedIds.add(noteId)
-        if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
-          notes.push(note)
-        } else {
-          skippedTypeCount += 1
-        }
-        try {
-          const childNotes = note.childNotes
-          if (Array.isArray(childNotes)) childNotes.forEach(child => { if (child) queue.push(child) })
-        } catch (error) {
-          childReadErrorCount += 1
-          KnowledgeBaseUtils.addErrorLog(error, 'collectSupplementarySubtreeIndexNotes.childNotes')
-        }
-        if (visitedIds.size % yieldEvery === 0) {
-          if (showProgressHUD) {
-            MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${visitedIds.size} 张，符合 ${notes.length} 张`)
-          }
-          await MNUtil.delay(0.001)
-        }
-      }
-      return {
-        notes,
-        visitedCount: visitedIds.size,
-        skippedTypeCount,
-        childReadErrorCount,
-        traversalMethod,
-      }
-    }
-
-    for (let i = 0; i < descendants.length; i++) {
-      const note = descendants[i]
-      const noteId = KnowledgeBaseTemplate.normalizeNoteIdForCompare(note && note.noteId)
-      if (!noteId || visitedIds.has(noteId)) continue
-      visitedIds.add(noteId)
-
-      if (KnowledgeBaseTemplate.isClassificationNote(note) || KnowledgeBaseTemplate.isKnowledgeNote(note)) {
-        notes.push(note)
-      } else {
-        skippedTypeCount += 1
-      }
-
-      if (visitedIds.size % yieldEvery === 0) {
-        if (showProgressHUD) {
-          MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${visitedIds.size} 张，符合 ${notes.length} 张`)
-        }
+      if ((cursor + 1) % yieldEvery === 0) {
+        if (showProgressHUD) MNUtil.showHUD(`正在扫描选中子脑图... 已扫描 ${cursor + 1} 张，符合 ${notes.length} 张`)
         await MNUtil.delay(0.001)
       }
     }
 
-    return {
-      notes,
-      visitedCount: visitedIds.size,
-      skippedTypeCount,
-      childReadErrorCount,
-      traversalMethod,
-    }
+    return { notes, visitedCount: visitedIds.size, skippedTypeCount, childReadErrorCount, traversalMethod: 'childNotes-bfs' }
   }
 
   MNKnowledgeBaseClass.prototype.publishSupplementarySubtreeIndexPatch = function(indexResult, options = {}) {
@@ -4385,7 +4314,7 @@ JSB.newAddon = function(mainPath){
         if (scopeError) throw scopeError
         deps.assertCurrent()
         const rootNotes = KnowledgeBaseUnifiedIndex.roots(rootIds, resolveAvailableNote)
-        if (!rootNotes.length) throw new Error('索引范围尚未配置，原有索引已保留')
+        if (!rootNotes.length) throw new Error('索引范围没有可用根卡片，原有索引已保留')
         const manifest = await KnowledgeBaseUnifiedIndex.build(rootNotes, source, mode, deps)
         if (source === 'main') KnowledgeBaseConfig.recordLastIndexMode(mode)
         return manifest
@@ -4438,6 +4367,7 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.shouldIndexMainKnowledgeBaseNote = function(note, context = {}) {
+    if (typeof KnowledgeBaseExcerptWorkflow !== 'undefined' && KnowledgeBaseExcerptWorkflow.excludes(note)) return false
     if (KnowledgeBaseTemplate.isUnmergedProofStepPinkCard && KnowledgeBaseTemplate.isUnmergedProofStepPinkCard(note, context)) {
       return false
     }
@@ -4502,6 +4432,9 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype.collectLiteratureClassificationIndexRoots = function(rootNotes) {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
+    const visible = note => !excluded(note)
+    if (Array.isArray(rootNotes)) rootNotes = rootNotes.filter(visible)
     const stats = {
       rootCount: rootNotes.length,
       visitedCount: 0,
@@ -4519,7 +4452,7 @@ JSB.newAddon = function(mainPath){
     const enqueueChildren = (queue, note, path, stage) => {
       let children = []
       try {
-        children = note && Array.isArray(note.childNotes) ? note.childNotes : []
+        children = note && Array.isArray(note.childNotes) ? note.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '收集文献归类子卡片失败',
@@ -4566,7 +4499,7 @@ JSB.newAddon = function(mainPath){
     const collectClassificationChildren = (classificationNote, path) => {
       let children = []
       try {
-        children = Array.isArray(classificationNote.childNotes) ? classificationNote.childNotes : []
+        children = Array.isArray(classificationNote.childNotes) ? classificationNote.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '读取归类卡片子卡片失败',
@@ -4682,6 +4615,9 @@ JSB.newAddon = function(mainPath){
    * 阅读归类 A 只作为类型边界；A 下的完整普通归类 C 则切换回常规知识库规则。
    */
   MNKnowledgeBaseClass.prototype.collectLiteratureReadingIndexPlan = function(rootNotes) {
+    const excluded = typeof KnowledgeBaseExcerptWorkflow === 'undefined' ? () => false : KnowledgeBaseExcerptWorkflow.exclusionPredicate()
+    const visible = note => !excluded(note)
+    if (Array.isArray(rootNotes)) rootNotes = rootNotes.filter(visible)
     const stats = {
       rootCount: Array.isArray(rootNotes) ? rootNotes.length : 0,
       visitedCount: 0,
@@ -4709,7 +4645,7 @@ JSB.newAddon = function(mainPath){
     }
     const getChildren = note => {
       try {
-        return Array.isArray(note?.childNotes) ? note.childNotes : []
+        return Array.isArray(note?.childNotes) ? note.childNotes.filter(visible) : []
       } catch (error) {
         MNLog.error({
           message: '读取文献阅读索引子卡片失败',
@@ -9013,6 +8949,20 @@ JSB.newAddon = function(mainPath){
     return current
   }
 
+  MNKnowledgeBaseClass.prototype.readExcerptIndexEvidence = function(noteId, expectedEntry) {
+    return KnowledgeBaseUnifiedIndex.excerptIndexEvidence(
+      KnowledgeBaseIndexer, noteId, this.selectMainManifestForWebView(), expectedEntry,
+    )
+  }
+
+  MNKnowledgeBaseClass.prototype.queryExcerptWorkflow = function(targetNoteId) {
+    return KnowledgeBaseBridgeCardCommands.readExcerptWorkflow(this, targetNoteId)
+  }
+
+  MNKnowledgeBaseClass.prototype.listPendingExcerptCards = function() {
+    return KnowledgeBaseBridgeCardCommands.readExcerptWorkflow(this)
+  }
+
   MNKnowledgeBaseClass.prototype.refreshSearchCardIndex = function(noteId, options = {}) {
     return this.enqueueSearchDataOperation("refreshSearchCardIndex", () => {
       return this._refreshSearchCardIndex(noteId, options)
@@ -9020,9 +8970,12 @@ JSB.newAddon = function(mainPath){
   }
 
   MNKnowledgeBaseClass.prototype._refreshSearchCardIndex = async function(noteId, options = {}) {
+    const background = options.backgroundExcerptWorkflow === true
     // Organization jobs may wait in this queue while the active database changes.
     if ((options.expectedDbFolder && MNUtil.dbFolder !== options.expectedDbFolder) ||
         (options.expectedNotebookId && (String(MNUtil.currentNotebookId) !== options.expectedNotebookId || this.window !== MNUtil.currentWindow))) {
+      if (background) return {success:false,error:'BRIDGE_CONTEXT_CHANGED',id:String(noteId ?? '').trim(),
+        targetDiagnostic:{phase:'index_revalidate',failedCheck:'study_set_mismatch'}}
       return { success: false, error: '索引任务所属的学习集或数据库已切换' }
     }
     const rawId = noteId === undefined || noteId === null ? '' : String(noteId).trim()
@@ -9048,8 +9001,19 @@ JSB.newAddon = function(mainPath){
       source: 'main',
       indexPrefix: '',
     }
-    const note = MNNote.new(rawId, false)
+    let note
+    if (background) {
+      try {
+        note = options.revalidateExcerptTarget().note
+      } catch (error) {
+        return {success:false,error:error.message,id:rawId,targetDiagnostic:error.receipt?.targetDiagnostic}
+      }
+    } else {
+      note = MNNote.new(rawId, false)
+    }
     if (!note) {
+      if (background) return {success:false,error:'BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE',id:rawId,
+        targetDiagnostic:{phase:'index_revalidate',failedCheck:'wrapper_identity_mismatch'}}
       const removeResult = await this.removeSearchCardIndex(rawId, {
         showHUD: false,
         refreshRequestId,
@@ -9070,7 +9034,8 @@ JSB.newAddon = function(mainPath){
 
     const mode = KnowledgeBaseConfig.getSearchIndexMode()
     // Index refresh is read-only for cards; conversion needs an explicit internal opt-in.
-    const indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
+    let indexedNote = options.allowCardMutation === true ? (this.convertExcerptToNoExcerptIfNeeded(note) || note) : note
+    if (background) indexedNote = KnowledgeBaseUnifiedIndex.readOnlyNote(indexedNote, {template: KnowledgeBaseTemplate})
     const indexedNoteId = indexedNote && indexedNote.noteId ? String(indexedNote.noteId) : rawId
     const staleIds = indexedNoteId === rawId ? [] : [rawId]
     let previousIndexedCard = (this._webViewSearchDataCache?.fullIndexData?.cards || [])
@@ -9085,6 +9050,7 @@ JSB.newAddon = function(mainPath){
       incrementalResult = KnowledgeBaseIndexer.upsertIncrementalIndexEntry(indexedNote, mode, {
         staleIds,
         usageScore: previousUsageScore,
+        ...(background ? { showErrorHUD: false, preserveOtherIds: true } : {}),
       })
     } else if (typeof IntermediateKnowledgeIndexer !== 'undefined' &&
       IntermediateKnowledgeIndexer &&
@@ -9111,7 +9077,7 @@ JSB.newAddon = function(mainPath){
       }
     }
     // A confirmed empty entry must retire its previous searchable version.
-    if (incrementalResult?.skipped === true && ['empty-content', 'empty-search'].includes(incrementalResult.reason)) {
+    if (!background && incrementalResult?.skipped === true && ['empty-content', 'empty-search'].includes(incrementalResult.reason)) {
       const removed = await this.removeSearchCardIndex(indexedNoteId, {
         showHUD: false,
         refreshRequestId,
@@ -9138,6 +9104,10 @@ JSB.newAddon = function(mainPath){
       }
     }
 
+    const indexEvidence = background ? this.readExcerptIndexEvidence(indexedNoteId, incrementalResult.entry) : null
+    if (background && !indexEvidence) {
+      return { success: false, error: 'BRIDGE_EXCERPT_INDEX_UNVERIFIED', id: rawId }
+    }
     const entry = {
       ...incrementalResult.entry,
       indexSource: sourceSpec.source,
@@ -9154,7 +9124,7 @@ JSB.newAddon = function(mainPath){
     this.recordPersistedSearchIndexPatch(patchData)
 
     const controller = KnowledgeBaseUtils.webViewController
-    const canPushPatch = !!(
+    const canPushPatch = !background && !!(
       controller
       && controller.webViewLoaded
       && controller.currentHTMLType === 'search'
@@ -9201,6 +9171,7 @@ JSB.newAddon = function(mainPath){
       success: true,
       id: indexedNoteId,
       originalId: rawId,
+      ...(background ? { indexEvidence } : {}),
       entry,
       removedIds: patchData.removedIds,
       source,
