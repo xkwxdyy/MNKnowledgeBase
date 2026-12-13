@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {resolveRuntimePath} = require('./support/runtime-paths');
-const {fixture: mergeFixture, place} = require('./bridge-merge-single-excerpt-regression');
+const {fixture: mergeFixture, documentImage, place} = require('./bridge-merge-single-excerpt-regression');
 const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
 const workflow = require(resolveRuntimePath('KnowledgeBaseExcerptWorkflow.js'));
 
@@ -157,6 +157,29 @@ test('the toolbar path denies another window and a cancelled confirmation', asyn
   assert.equal(skipped.state,'skipped');
   assert.equal(skipped.changed,false);
   assert.equal(second.stats.merges,0);
+});
+
+test('a retired document mapping card still previews as alreadyMerged and completes the pending workflow', async () => {
+  const f = fixture(), origin = documentImage(f);
+  const getTopic = f.deps.getTopic;
+  // A successful native merge retires the study-set mapping card from
+  // topic.notes; its object survives only behind the target's first link.
+  f.deps.getTopic = () => {
+    const topic = getTopic();
+    return {...topic, notes:topic.notes.filter(note => note !== f.source || !note.groupNoteId)};
+  };
+  assert.equal(f.mark().excerptWorkflowState,'pending_excerpt');
+  const first = await f.attach({requestId:'toolbar-doc-1', sourceNoteId:origin.noteId});
+  assert.equal(first.state,'completed',JSON.stringify(first));
+  assert.equal(first.mergeStatus,'merged');
+  assert.equal(first.workflow.excerptWorkflowState,'completed');
+  assert.equal(f.source.groupNoteId,'HOST');
+  const again = await f.attach({requestId:'toolbar-doc-2', sourceNoteId:origin.noteId});
+  assert.equal(again.mergeStatus,'alreadyMerged');
+  assert.equal(again.changed,false);
+  assert.equal(again.state,'completed');
+  assert.equal(again.workflow.excerptWorkflowState,'completed');
+  assert.equal(f.stats.merges,1);
 });
 
 test('afterMerge reports an index failure without replacing the merge receipt', async () => {

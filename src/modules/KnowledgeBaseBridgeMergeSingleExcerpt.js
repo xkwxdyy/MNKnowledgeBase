@@ -57,10 +57,35 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     const exact = deps.getNote(requested);
     return exact || (key(requested) !== requested ? deps.getNote(key(requested)) || null : null);
   }
+  function ownerIds(note, studySet) {
+    try {
+      const scoped = typeof note?.realGroupNoteIdForTopicId === 'function'
+        ? text(note.realGroupNoteIdForTopicId(studySet)) : '';
+      return [...new Set([text(note?.groupNoteId), scoped].map(key)
+        .filter(owner => owner && owner !== key(id(note))))];
+    } catch (_) { return []; }
+  }
+  function ownership(note, target) {
+    return ownerIds(note, text(target.notebookId)).includes(key(id(target)));
+  }
+  function sourceLinks(target, note) {
+    return commentsOf(target).flatMap((row, index) =>
+      row?.type === 'LinkNote' && key(member(row)) === key(id(note)) ? [index] : []);
+  }
   function resolveDocumentReference(origin, target, deps) {
     const studySet = text(target.notebookId), notes = list(deps.getTopic()?.notes) || [];
-    const candidates = notes.filter(note => key(text(note?.originNoteId)) === key(id(origin)) &&
-      text(note.notebookId) === studySet);
+    const isReference = note => key(text(note?.originNoteId)) === key(id(origin)) &&
+      text(note.notebookId) === studySet;
+    const candidates = notes.filter(isReference);
+    // Native merge can retire a study-set mapping card from topic.notes while
+    // the target keeps the only LinkNote to it. Accept that linked card only
+    // when the target really owns it; a plain link proves nothing.
+    for (const row of commentsOf(target)) {
+      if (row?.type !== 'LinkNote') continue;
+      const note = lookup(deps, member(row));
+      if (!note || !isReference(note) || !ownership(note, target)) continue;
+      if (!candidates.some(item => key(id(item)) === key(id(note)))) candidates.push(note);
+    }
     if (candidates.length !== 1) rejectSource(candidates.length ? 'doc_reference_ambiguous' : 'doc_reference_missing');
     const note = lookup(deps, id(candidates[0])) || candidates[0];
     if (text(note.notebookId) !== studySet || key(text(note.originNoteId)) !== key(id(origin)))
@@ -94,6 +119,15 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
         rejectSource('doc_reference_not_leaf');
     } else if (children(origin).length) fail('SOURCE_HAS_CHILDREN');
     if (key(id(merged)) === key(id(target))) targetFailure('self');
+    // The real physical owner must be the target or nobody. An excerpt already
+    // owned by another card must never reach a native write.
+    if (ownerIds(merged, studySet).some(owner => owner !== key(id(target))))
+      rejectSource('source_owner_mismatch');
+    if (origin !== merged) {
+      const allowed = [key(id(origin)), key(id(merged)), key(id(target))];
+      if (ownerIds(origin, studySet).some(owner => !allowed.includes(owner)))
+        rejectSource('doc_origin_owner_mismatch');
+    }
     if (hasReverseChildMindMap(merged)) rejectSource(origin === merged ? 'source_submap_root' : 'doc_reference_submap_root');
     const evidence = excerptEvidence(origin, deps, origin === merged ? 'source_excerpt_unreadable' : 'doc_excerpt_unreadable');
     if (evidence?.[0] == null) fail('SOURCE_NOT_PHYSICAL', {changed:false, sourceDiagnostic:'source_excerpt_missing'});
@@ -107,13 +141,6 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       if (key(id(ancestor)) === key(id(target))) fail('SOURCE_PROTECTED');
     }
     return {origin, merged, evidence};
-  }
-  function ownership(note, target) {
-    try {
-      if (key(text(note?.groupNoteId)) === key(id(target))) return true;
-      return typeof note?.realGroupNoteIdForTopicId === 'function' &&
-        key(text(note.realGroupNoteIdForTopicId(text(target.notebookId)))) === key(id(target));
-    } catch (_) { return false; }
   }
   function firstSlotIs(target, note) {
     const first = commentsOf(target)[0];
@@ -150,11 +177,14 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
       targetChildIdsHash:snap.childIdsHash, targetSubtreeHash:snap.subtreeHash, ...extra};
   }
   function changedFailure(snap, expected, target) {
-    const changed = [];
-    if (String(snap.revision) !== String(expected.targetRevision)) changed.push('target_revision');
-    if (snap.count !== Number(expected.targetCommentCount)) changed.push('comment_count');
-    if (snap.childIdsHash !== expected.targetChildIdsHash) changed.push('child_ids');
-    if (snap.subtreeHash !== expected.targetSubtreeHash) changed.push('subtree');
+    const changed = [], revision = String(expected.expectedTargetRevision ?? ''),
+      count = Number(expected.expectedTargetCommentCount),
+      childIds = expected.expectedChildIdsHash ?? expected.expectedTargetChildIdsHash,
+      subtree = expected.expectedTargetSubtreeHash;
+    if (String(snap.revision) !== revision) changed.push('target_revision');
+    if (snap.count !== count) changed.push('comment_count');
+    if (snap.childIdsHash !== childIds) changed.push('child_ids');
+    if (snap.subtreeHash !== subtree) changed.push('subtree');
     const error = new Error('BRIDGE_MERGE_TARGET_CHANGED');
     error.receipt = {changed:false, targetNoteId:id(target), targetDiagnostic:{
       phase:'merge_preflight', failedCheck:'target_changed', changedFields:changed}};
@@ -233,12 +263,23 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     if (hasReverseChildMindMap(target)) targetFailure('submap_root');
     if (key(id(target)) === key(params.sourceNoteId)) targetFailure('self');
     const source = resolveSource(params, target, deps), snap = signature(target, deps);
-    if (firstSlotIs(target, source.merged)) {
-      return {...details(target, source, snap), mode:params.mode, mergeStatus:'alreadyMerged',
-        changed:false, canMerge:false, sourceOwnerNoteId:id(target), excerptIndex:1};
+    const owns = ownership(source.merged, target), links = sourceLinks(target, source.merged);
+    if (owns || links.length) {
+      // A card only counts as merged when the target really owns it, the source
+      // left its original parent and the first slot is the single link to it.
+      const exact = owns && links.length === 1 && links[0] === 0 && !source.merged.parentNote;
+      if (exact) {
+        return {...details(target, source, snap), mode:params.mode, mergeStatus:'alreadyMerged',
+          changed:false, canMerge:false, sourceOwnerNoteId:id(target), excerptIndex:1};
+      }
+      fail('RECONCILIATION_REQUIRED', {changed:null, excerptIndex:links.length === 1 ? links[0] + 1 : null,
+        sourceOwnerNoteId:owns ? id(target) : null, ...(owns ? {requiresUndo:true} : {})});
     }
-    if (ownership(source.merged, target)) fail('RECONCILIATION_REQUIRED', {
-      changed:null, requiresUndo:true, sourceOwnerNoteId:id(target)});
+    // A source carrying handwritten or plain comments is moved by the native
+    // merge beyond the single appended LinkNote. Reject it before any write.
+    if (commentsOf(source.merged).length) rejectSource('source_has_comments');
+    if (source.origin !== source.merged && commentsOf(source.origin).length)
+      rejectSource('doc_origin_has_comments');
     if (params.mode === 'preview') {
       return {...details(target, source, snap), mode:'preview', mergeStatus:'previewed',
         changed:false, canMerge:true, writeErrorCode:null};

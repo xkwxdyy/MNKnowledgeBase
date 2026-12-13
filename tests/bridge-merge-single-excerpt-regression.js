@@ -271,3 +271,32 @@ test('a source without physical excerpt evidence is rejected', () => {
   assert.equal(result.receipt.errorCode,'BRIDGE_MERGE_SOURCE_NOT_PHYSICAL');
   assert.equal(result.receipt.sourceDiagnostic,'source_excerpt_missing');
 });
+
+test('a source carrying comments is rejected at preflight with zero writes', () => {
+  const f = fixture();
+  f.source.comments.push({type:'TextNote',text:'keep'});
+  const preview = f.preview();
+  assert.equal(preview.ok,false);
+  assert.equal(preview.receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+  assert.equal(preview.receipt.sourceDiagnostic,'source_has_comments');
+  assert.equal(preview.receipt.changed,false);
+  assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0});
+});
+
+test('a plain first-slot link is not alreadyMerged and a foreign-owned source is rejected', () => {
+  const linked = fixture();
+  linked.host.comments.unshift({type:'LinkNote',noteid:'EXCERPT',commentId:'plain-link'});
+  const preview = linked.preview();
+  assert.equal(preview.ok,false);
+  assert.notEqual(preview.receipt.mergeStatus,'alreadyMerged');
+  assert.equal(preview.receipt.errorCode,'BRIDGE_MERGE_RECONCILIATION_REQUIRED');
+  assert.equal(preview.receipt.changed,null);
+  assert.equal(preview.receipt.sourceOwnerNoteId,null);
+  assert.deepEqual(linked.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0});
+  const foreign = fixture();
+  foreign.source.groupNoteId = 'OTHER-HOST';
+  const rejected = foreign.preview();
+  assert.equal(rejected.receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
+  assert.equal(rejected.receipt.sourceDiagnostic,'source_owner_mismatch');
+  assert.deepEqual(foreign.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0});
+});

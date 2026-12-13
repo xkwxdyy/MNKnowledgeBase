@@ -60,3 +60,12 @@ test('a preview from another request cannot authorize the merge', () => {
   assert.equal(result.receipt.errorCode,'BRIDGE_MERGE_PREVIEW_MISMATCH');
   zeroWrites(f);
 });
+
+test('a single proof-tag edit reports only the matching changed field', () => {
+  const f = fixture(), preview = f.preview();
+  f.proofB.hashtags = ['#late'];
+  const result = f.execute(preview);
+  assert.equal(result.receipt.errorCode,'BRIDGE_MERGE_TARGET_CHANGED');
+  assert.deepEqual(result.receipt.targetDiagnostic.changedFields,['subtree']);
+  zeroWrites(f);
+});
