@@ -15,8 +15,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
   const mergeExecutor = () => typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
     : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
   const same = (a, b) => a === b || (a != null && b != null && canonical(a) === canonical(b));
-  const targetAPI = () => typeof KnowledgeBaseExcerptTarget !== 'undefined' ? KnowledgeBaseExcerptTarget
-    : require('./KnowledgeBaseExcerptTarget');
+  const uuid = /^[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$/;
   const activeToolbarRequests = new Set();
   function bindingOf(note) {
     const raw = note?.note || note;
@@ -150,7 +149,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     if (!requested) fail('BRIDGE_EXCERPT_NO_WORKSPACE_ROOT', 'no_workspace_root');
     if (!validId(requested)) registryUnavailable();
     let root = env.deps.getNote(requested), expected = requested;
-    if (root == null && targetAPI().uuid.test(requested) && requested !== requested.toUpperCase()) {
+    if (root == null && uuid.test(requested) && requested !== requested.toUpperCase()) {
       expected = requested.toUpperCase();
       root = env.deps.getNote(expected);
     }
@@ -232,10 +231,8 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const text = String(value ?? '');
       return ['[object NSNull]', '<null>'].includes(text) ? '' : text.toUpperCase();
     };
-    const transaction = typeof KnowledgeBaseMergeTransaction !== 'undefined' ? KnowledgeBaseMergeTransaction
-      : require('./KnowledgeBaseMergeTransaction');
     const verifiedPhysical = raw => {
-      try { return transaction.verifiedBridgeExcerptSnapshot(raw, deps.getMedia); }
+      try { return mergeExecutor().excerptSnapshot(raw, deps); }
       catch (_) { fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE'); }
     };
     const rows = list(target.comments);
@@ -289,8 +286,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
           (!backing.excerptPic && (!backing.startPos || !backing.endPos)) || physical.some(item => item.id === id.toUpperCase()))
         fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
       if (bookId(backing) !== book) {
-        const topic = book === env.context.studySetId ? deps.getTopic() : deps.getNotebook(book);
-        const resolved = mergeExecutor().resolveDocumentReference(backing,target,topic,deps);
+        const resolved = mergeExecutor().resolveDocumentReference(backing,target,deps);
         if (nativeId(resolved.note.noteId) !== nativeId(id)) fail('BRIDGE_EXCERPT_SOURCE_UNAVAILABLE');
       }
       if (backing !== raw) {
@@ -329,53 +325,15 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       receipt:{targetDiagnostic:{phase,failedCheck,...(reason ? {reason} : {})}},
     });
   }
-  function registryExclusion(raw, env, io) {
-    const api = targetAPI(), {deps} = env;
-    const active = new Set(), completed = new Set();
-    try {
-      const local = journal(env.context, io).read();
-      const binding = local.binding || local.pendingInitialization?.binding;
-      const topic = bookId(raw);
-      function visit(note) {
-        const id = noteId(note), map = api.mapIdOf(note), parent = noteId(note?.parentNote);
-        if (!validId(id) || bookId(note) !== topic || active.has(id) || active.size + completed.size >= 5000 || map === null)
-          return 'registry_state_unavailable';
-        if (completed.has(id)) return null;
-        const marker = note.comments?.[0]?.text;
-        if (isBranch(note) || (binding?.branchNoteId === id && binding.studySetId === topic)) return 'registry_branch';
-        if (typeof marker === 'string' && marker.startsWith(bindingPrefix)) return 'registry_state_unavailable';
-        if ((!api.nil(note.parentNote) && (!parent || bookId(note.parentNote) !== topic)) || (map && !parent))
-          return 'registry_state_unavailable';
-        active.add(id);
-        for (const ancestorId of new Set([parent, map].filter(Boolean))) {
-          const ancestor = deps.getNote(ancestorId);
-          if (noteId(ancestor) !== ancestorId || bookId(ancestor) !== topic) return 'registry_state_unavailable';
-          const result = visit(ancestor);
-          if (result) return result;
-          if (ancestorId === parent && (!api.list(ancestor.childNotes)?.some(child => noteId(child) === id &&
-              bookId(child) === topic) || (ancestorId !== map && map !== api.mapIdOf(ancestor)))) return 'registry_state_unavailable';
-          if (ancestorId === map && !api.reverseMembers([note]).has(JSON.stringify([ancestorId, topic])))
-            return 'registry_state_unavailable';
-        }
-        completed.add(id);
-        active.delete(id);
-        return null;
-      }
-      return visit(raw);
-    } catch (_) { return 'registry_state_unavailable'; }
-  }
   function readTarget(id, env, io = nativeDeps(), phase = 'excerpt_preflight', allowInactive = false) {
-    const {deps, context} = env, api = targetAPI();
+    const {deps, context} = env, api = mergeExecutor();
     const raw = deps.getNote(id), topic = allowInactive ? null : context.studySetId;
     const reason = api.explainWritable(raw,id,topic);
     if (reason) targetFailure(reason,phase);
-    const [evidence] = api.classifyMany([raw],context,deps);
-    if (evidence.isSubMapRoot !== false)
-      targetFailure(evidence.isSubMapRoot ? 'submap_root' : 'submap_state_unavailable',phase,evidence.unavailableReason);
-    const owner = raw.realGroupNoteIdForTopicId?.(bookId(raw));
-    if (!api.nil(owner) && owner !== '' && String(owner) !== id) targetFailure('scoped_owner',phase);
-    const registry = registryExclusion(raw,env,io);
-    if (registry) targetFailure(registry,phase);
+    const owner = api.scopedOwner(raw,topic || bookId(raw));
+    if (owner && owner !== id) targetFailure('scoped_owner',phase);
+    if (api.hasReverseChildMindMap(raw)) targetFailure('submap_root',phase);
+    if (isBranch(raw)) targetFailure('registry_branch',phase);
     let note;
     try {
       note = deps.wrapNote(raw);
@@ -543,7 +501,7 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     env.assertControl();
     const root = readRoot(env, io);
     const rootId = noteId(root);
-    if ((rootId !== params.noteId && !(targetAPI().uuid.test(rootId) &&
+    if ((rootId !== params.noteId && !(uuid.test(rootId) &&
         rootId.toUpperCase() === params.noteId.toUpperCase())) || bookId(root) !== context.studySetId) registryUnavailable();
     const storage = journal(context, io), local = storage.read();
     if (params.mode === 'identify') {
@@ -729,7 +687,6 @@ var KnowledgeBaseExcerptWorkflow = (() => {
     const token = requestId ?? (deps.excerptIO?.uniqueId() || nativeDeps().uniqueId());
     const rpcId = 'toolbar-' + deps.digest(token).slice(0, 64);
     const previewRpcId = rpcId + '-preview';
-    const previewFile = deps.receiptPath(context, previewRpcId);
     const file = deps.receiptPath(context, rpcId);
     const anchorId = '@toolbar';
     const action = 'mergeSingleExcerpt';
@@ -751,32 +708,28 @@ var KnowledgeBaseExcerptWorkflow = (() => {
       const params = {action, noteId: targetNoteId, sourceNoteId};
       const io = deps.excerptIO || nativeDeps();
       const target = targetNote(targetNoteId, env, io);
-      const preview = merge.run({...params, mode: 'preview'}, {...env, rpcId: previewRpcId, file: previewFile});
+      const preview = merge.run({...params, mode: 'preview'}, {...env, rpcId: previewRpcId});
       if (preview.mergeStatus === 'alreadyMerged')
         return {...base, ...preview, state: 'completed', workflow: await afterMerge(preview, env)};
-      if (!preview.canMerge) throw new Error(preview.writeErrorCode || 'BRIDGE_MERGE_PREVIEW_UNAVAILABLE');
+      if (preview.canMerge !== true) throw new Error(preview.writeErrorCode || 'BRIDGE_MERGE_PREVIEW_UNAVAILABLE');
       const confirm = deps.confirmExcerptMerge || (() => MNUtil.confirm('合并单条原文摘录',
         '将选中摘录并入「' + String(target.noteTitle || targetNoteId) + '」的摘录区。'));
       if (await confirm(payload) !== true) return {...base, state: 'skipped', changed: false};
       assertContext();
-      save(previewFile, {...base, ...preview, rpcId: previewRpcId, state: 'completed'}, deps);
       save(file, {...base, state: 'running'}, deps);
-      let result, settle;
+      let result;
       try {
-        const {afterJournal, ...merged} = await merge.run({...params, mode: 'merge', previewRpcId,
+        const merged = await merge.run({...params, mode: 'merge', previewRpcId,
           expectedTargetRevision: preview.targetRevision, expectedTargetCommentCount: preview.targetCommentCount,
           expectedChildIdsHash: preview.targetChildIdsHash, expectedTargetSubtreeHash: preview.targetSubtreeHash},
-        {...env, rpcId, file});
-        settle = afterJournal;
+        {...env, rpcId, file, preview});
         result = {...base, ...merged, state: 'completed'};
       } catch (error) {
-        settle = error.afterJournal;
         result = {...base, changed: false, ...error.receipt, state: 'error', errorCode: String(error.message).split(':')[0]};
       }
       save(file, result, deps);
-      settle?.();
       if (result.state === 'completed') {
-        // The durable native receipt is finalized before asynchronous indexing.
+        // The durable receipt is finalized before asynchronous indexing.
         return {...result, workflow: await afterMerge(result, env)};
       }
       return result;

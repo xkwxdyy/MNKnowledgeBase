@@ -317,26 +317,13 @@
       digest: value => KnowledgeBasePlanDigest.sha256(value),
       getTemplate: () => KnowledgeBaseTemplate,
       getTopic: () => MNUtil.currentNotebook,
-      getNotebook: id => Database.sharedInstance().getNotebookById(id),
-      allNotebooks: () => Database.sharedInstance().allNotebooks(),
-      getReadOnlyStore: () => KnowledgeBaseReadOnlyStore.nativeProvider(),
-      getActiveProjection(context) {
-        const window = owner.window, controller = MNUtil.notebookController;
-        const view = controller?.mindmapView;
-        if (!view || window !== expectedWindow || window !== MNUtil.currentWindow) return null;
-        const result = {nodes:view.mindmapNodes, selection:view.selViewLst,
-          focus:controller.focusNote, visibleFocus:controller.visibleFocusNote};
-        return window === MNUtil.currentWindow && window === owner.window && controller === MNUtil.notebookController &&
-          view === controller.mindmapView && String(MNUtil.currentNotebookId) === context.studySetId &&
-          String(MNUtil.dbFolder) === context.database ? result : null;
-      },
-      getApplication: () => MNUtil.app,
       getMedia: hash => MNUtil.getMediaByHash(hash),
-      undoDepth: () => MNUtil._undoGroupingDepth ?? 0,
-      refreshStudySet: id => MNUtil.app.refreshAfterDBChanged(id),
-      waitForMergeView: () => MNUtil.delay(0.25),
-      detachSource: (source, target, parent) => MNNote.detachMergedSourceFromParent(source, target, parent),
+      excerptSnapshot: note => (typeof KnowledgeBaseMergeTransaction !== 'undefined'
+        ? KnowledgeBaseMergeTransaction : require('./KnowledgeBaseMergeTransaction'))
+        .verifiedBridgeExcerptSnapshot(note, hash => MNUtil.getMediaByHash(hash)),
+      runUndoGrouping: fn => MNUtil.undoGrouping(fn),
       undoManager: () => UndoManager.sharedInstance(),
+      detachSource: (source, target, parent) => MNNote.detachMergedSourceFromParent(source, target, parent),
       saveDatabase: () => Database.sharedInstance().savedb(),
       logError: error => KnowledgeBaseUtils.addErrorLog(
         error,
@@ -349,9 +336,9 @@
 
   function explainWritableTarget(id, studySetId, deps) {
     const raw = deps.getNote(id);
-    const api = typeof KnowledgeBaseExcerptTarget !== 'undefined' ? KnowledgeBaseExcerptTarget
-      : require('./KnowledgeBaseExcerptTarget');
-    const failedCheck = api.explainWritable(raw,id,studySetId,false);
+    const merge = typeof KnowledgeBaseBridgeMergeSingleExcerpt !== 'undefined' ? KnowledgeBaseBridgeMergeSingleExcerpt
+      : require('./KnowledgeBaseBridgeMergeSingleExcerpt');
+    const failedCheck = merge.explainWritable(raw,id,studySetId,false);
     return {raw:failedCheck ? null : raw,failedCheck};
   }
   function getWritableTarget(id, studySetId, deps) {

@@ -20,11 +20,19 @@ var KnowledgeBaseReviewDueQuery = (() => {
     WHERE c.ZTOPICID=? AND c.ZTOPICID NOT GLOB 'DELETED_*'
       AND (c.ZZINDEX & 2147516416)=32768`;
   function need(ok, code) { if (!ok) throw new Error('BRIDGE_REVIEW_DUE_' + code); }
-  const store = () => typeof KnowledgeBaseReadOnlyStore !== 'undefined' ? KnowledgeBaseReadOnlyStore
-    : require('./KnowledgeBaseReadOnlyStore');
-  const connectionErrors = /^(PATH_UNAVAILABLE|STORE_UNAVAILABLE|OPEN_FAILED|QUERY_FAILED|READ_ONLY_FAILED|BUSY_TIMEOUT_FAILED|TEMP_STORE_FAILED|NOT_WAL|CLOSE_FAILED)$/;
-  function rows(db, sql, args, fields) {
-    return store().readRows(db, sql, args, fields, Infinity, false);
+  function rows(db, query, args, fields) {
+    const rs = db.executeQueryWithArgumentsInArray(query, args);
+    need(rs, 'QUERY_FAILED');
+    const result = [];
+    try {
+      while (rs.next()) {
+        const row = {};
+        for (const field of fields) row[field] = rs.stringForColumn(field) ?? null;
+        result.push(row);
+      }
+      need([0,100,101].includes(db.lastErrorCode()), 'QUERY_FAILED');
+      return result;
+    } finally { rs.close(); }
   }
   function instant(coreTime) {
     if (coreTime == null || coreTime === '' || !Number.isFinite(Number(coreTime))) return null;
@@ -118,16 +126,42 @@ var KnowledgeBaseReviewDueQuery = (() => {
     } catch (_) { /* Legacy temporary storage is optional. */ }
   }
   function query(params) {
-    const reader = store(), provider = reader.nativeProvider();
-    try {
-      const source = reader.resolveStore(provider, false);
-      scrubLegacySlot(provider.fm, source.source);
-      return reader.withReadSnapshot(provider, source, {strict:false, timeout:1000},
-        db => readDeck(db, params, Date.now()));
-    } catch (error) {
-      if (connectionErrors.test(error?.message)) need(false, error.message);
-      throw error;
+    const fm = NSFileManager.defaultManager();
+    const root = String(MNUtil.dbFolder || '').replace(/\/+$/, '');
+    need(root.startsWith('/'), 'PATH_UNAVAILABLE');
+    const name = 'MarginNotes.sqlite';
+    let source = root.endsWith('/' + name) ? root : root + '/' + name;
+    if (!fm.fileExistsAtPath(source)) {
+      // Accept a database container only when it identifies one unambiguous store.
+      const found = [];
+      for (const parent of [root, root + '/MN4NotebookDatabase']) {
+        if (!fm.isDirectoryAtPath(parent)) continue;
+        for (const child of Array.from(fm.contentsOfDirectoryAtPath(parent) || [])) {
+          const file = parent + '/' + child + '/' + name;
+          if (/^\d+$/.test(child) && fm.fileExistsAtPath(file)) found.push(file);
+        }
+      }
+      need(found.length === 1, 'STORE_UNAVAILABLE');
+      source = found[0];
     }
+    scrubLegacySlot(fm, source);
+    // FMDB open() uses default flags on 5.1.0. SQLite's URI mode also restricts
+    // this connection at open time, before the connection-local query_only guard.
+    const uri = 'file:' + source.split('/').map(encodeURIComponent).join('/') + '?mode=ro';
+    const db = SQLiteDatabase.databaseWithPath(uri);
+    need(db, 'OPEN_FAILED');
+    try {
+      need(typeof db.openWithFlags === 'function' ? db.openWithFlags(1) : db.open(), 'OPEN_FAILED');
+      need(db.executeStatements('PRAGMA query_only = ON') &&
+        rows(db, 'PRAGMA query_only', [], ['query_only'])[0]?.query_only === '1', 'READ_ONLY_FAILED');
+      need(db.executeStatements('PRAGMA busy_timeout = 1000'), 'BUSY_TIMEOUT_FAILED');
+      need(db.executeStatements('PRAGMA temp_store = MEMORY'), 'TEMP_STORE_FAILED');
+      // One deferred read transaction pins the same WAL snapshot through schema, deck and cards.
+      need(db.executeStatements('BEGIN DEFERRED'), 'QUERY_FAILED');
+      const mode = rows(db, 'PRAGMA journal_mode', [], ['journal_mode'])[0]?.journal_mode;
+      need(String(mode).toLowerCase() === 'wal', 'NOT_WAL');
+      return readDeck(db, params, Date.now());
+    } finally { need(db.close(), 'CLOSE_FAILED'); }
   }
   return {query};
 })();

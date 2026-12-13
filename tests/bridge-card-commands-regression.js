@@ -680,7 +680,7 @@ test('setWidth hard host failure never emits import-rollback wording and default
       },
     },
   });
-  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseExcerptTarget.js', runtimeRoot), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeMergeSingleExcerpt.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeActionMessage.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeResults.js', runtimeRoot), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js', runtimeRoot), 'utf8'), sandbox);

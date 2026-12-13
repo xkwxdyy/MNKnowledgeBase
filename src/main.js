@@ -89,8 +89,6 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseExcerptRemoval');
   JSB.require('KnowledgeBaseBridgeActionMessage');
   JSB.require('KnowledgeBaseBridgeTemplateResult');
-  JSB.require('KnowledgeBaseReadOnlyStore');
-  JSB.require('KnowledgeBaseExcerptTarget');
   JSB.require('KnowledgeBaseBridgeMergeSingleExcerpt');
   JSB.require('KnowledgeBaseExcerptWorkflow');
   JSB.require('KnowledgeBaseBridgeResults');
