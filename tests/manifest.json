@@ -68,6 +68,7 @@
     "main-index-supplementary-root-regression.js",
     "make-card-conversion-regression.js",
     "make-card-idempotency-regression.js",
+    "makecard-review-dispatch-regression.js",
     "managed-reading-scenes-regression.js",
     "manual-card-actions-regression.js",
     "markdown-link-escaping-regression.js",

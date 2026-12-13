@@ -12,6 +12,12 @@ var KnowledgeBaseReviewQueue = (function () {
   var DEFAULT_YIELD_EVERY = 8
   var DEFAULT_CONFIRM_ATTEMPTS = 35
 
+  // One in-flight send-and-confirm promise per window, study set and card.
+  // A second caller reuses it instead of posting another AddToReview.
+  var inFlight = Object.create(null)
+  var windowIds = typeof WeakMap === 'function' ? new WeakMap() : null
+  var windowSeq = 0
+
   function text(value) { return value == null ? '' : String(value).trim() }
   function key(value) { return text(value).toUpperCase() }
   function template() { return typeof KnowledgeBaseTemplate !== 'undefined' ? KnowledgeBaseTemplate : null }
@@ -24,11 +30,21 @@ var KnowledgeBaseReviewQueue = (function () {
     var value = Number(options && options[name])
     return Number.isFinite(value) && value >= minimum ? Math.floor(value) : fallback
   }
+  function windowKeyOf(win) {
+    if (!win || (typeof win !== 'object' && typeof win !== 'function')) return 'window:none'
+    if (!windowIds) return 'window:shared'
+    var id = windowIds.get(win)
+    if (!id) { windowSeq += 1; id = 'window:' + windowSeq; windowIds.set(win, id) }
+    return id
+  }
 
+  // Admission and expansion resolve the declared type directly from the title.
+  // `getNoteType(note, true, false)` disables the colour guess, so an untyped
+  // excerpt that happens to be pink is not treated as a formal counterexample.
   function typeOf(note) {
     var maker = template()
     if (!maker || typeof maker.getNoteType !== 'function') return ''
-    try { return text(maker.getNoteType(note, true)) } catch (_) { return '' }
+    try { return text(maker.getNoteType(note, true, false)) } catch (_) { return '' }
   }
 
   // Reading proof links must stay side-effect free. Missing host helpers mean "no links".
@@ -109,9 +125,11 @@ var KnowledgeBaseReviewQueue = (function () {
     var yieldEvery = numberOption(options, 'yieldEvery', DEFAULT_YIELD_EVERY, 1)
     var attempts = numberOption(options, 'confirmAttempts', DEFAULT_CONFIRM_ATTEMPTS, 1)
     var reviewEverytime = options.reviewEverytime === true
+    var recursive = options.recursive !== false
     var context = resolveContext()
     var util = context.util, controller = context.controller
     var origin = context.origin, notebookId = context.notebookId
+    var scopePrefix = windowKeyOf(origin) + '|' + key(notebookId) + '|'
     var delay = util && typeof util.delay === 'function'
       ? function (seconds) { return util.delay(seconds) }
       : function () { return Promise.resolve() }
@@ -189,6 +207,27 @@ var KnowledgeBaseReviewQueue = (function () {
       result.skipped.push(noteId)
       result.skippedDetails.push({ noteId: noteId, reason: reason })
     }
+    // Sends one directed notification and confirms membership. Callers that
+    // race on the same card share this promise, which settles exactly once and
+    // is released from the table in either outcome. Explicit re-review
+    // (`reviewEverytime: true`) always starts a fresh send.
+    function reviewSlot(noteId, nativeNote, force) {
+      var scope = scopePrefix + key(noteId)
+      var pending = inFlight[scope]
+      if (!force && pending) return { promise: pending, reused: true }
+      var promise = (async function () {
+        if (!valid()) return 'aborted'
+        send(nativeNote)
+        return await verify(noteId)
+      })()
+      inFlight[scope] = promise
+      promise.then(function () {
+        if (inFlight[scope] === promise) delete inFlight[scope]
+      }, function () {
+        if (inFlight[scope] === promise) delete inFlight[scope]
+      })
+      return { promise: promise, reused: false }
+    }
 
     if (!rootNote || !result.rootNoteId) { result.status = 'skipped'; return settled() }
     if (!template()) { result.rootStatus = 'unavailable'; return settled() }
@@ -217,8 +256,8 @@ var KnowledgeBaseReviewQueue = (function () {
     } else {
       try {
         if (!valid()) return abort()
-        send(rootNative)
-        var rootConfirmed = await verify(result.rootNoteId)
+        var rootSlot = reviewSlot(result.rootNoteId, rootNative, reviewEverytime)
+        var rootConfirmed = await rootSlot.promise
         if (rootConfirmed === 'aborted') return abort()
         if (rootConfirmed !== true) {
           result.failed.push({ noteId: result.rootNoteId, reason: 'review-not-confirmed' })
@@ -233,6 +272,10 @@ var KnowledgeBaseReviewQueue = (function () {
         return finish()
       }
     }
+
+    // Single-card mode keeps the same admission, directed notification and
+    // confirmation, but never follows proof links.
+    if (!recursive) return finish()
 
     // Breadth-first expansion over proof links. Reviewed intermediaries still expand.
     var queue = [], seen = Object.create(null)
@@ -269,16 +312,19 @@ var KnowledgeBaseReviewQueue = (function () {
         continue
       }
       var linked = wrapped(nativeNote)
-      // Expand before the review check so a reviewed node can still reveal deeper prerequisites.
-      enqueue(linked, item.depth)
+      // Admission comes first: a rejected node must never expose its proof
+      // links, otherwise the chain could enqueue cards behind an untyped card.
       var filter = filterReason(linked, admitTypes, options.skip)
       if (filter) { skip(item.noteId, filter); continue }
+      // Admitted nodes expand even when already reviewed, so deeper
+      // prerequisites stay reachable.
+      enqueue(linked, item.depth)
       var present = inReview(controller, item.noteId, template())
       if (present === true) { skip(item.noteId, 'already-in-review'); continue }
       if (!valid()) return abort()
       try {
-        send(nativeNote)
-        var confirmed = await verify(item.noteId)
+        var slot = reviewSlot(item.noteId, nativeNote, false)
+        var confirmed = await slot.promise
         if (confirmed === 'aborted') return abort()
         if (confirmed !== true) {
           result.failed.push({ noteId: item.noteId, reason: 'review-not-confirmed' })
@@ -292,6 +338,12 @@ var KnowledgeBaseReviewQueue = (function () {
     return finish()
   }
 
-  return { run: run, admitTypes: ADMIT_TYPES.slice(), expandTypes: EXPAND_TYPES.slice() }
+  return {
+    run: run,
+    admitTypes: ADMIT_TYPES.slice(),
+    expandTypes: EXPAND_TYPES.slice(),
+    // Read-only capability flag for other clients: proof chains are owned here.
+    handlesProofChain: true,
+  }
 })()
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseReviewQueue

@@ -78,6 +78,28 @@ assert.equal(Template.parseNoteTitle({ title: '【定义 >> PREFIX】; 内容' }
 }
 
 {
+  // A full-width semicolon is stripped once and then converges, including repeated make-card.
+  const { note, writes } = trackedNote('【定义 >> PREFIX】；内容', 2);
+  for (let index = 0; index < 3; index++) {
+    Template.changeTitle(note, false, '定义', { syncIndex: false, syncContainLinks: false });
+    assert.equal(note.title, '【定义 >> PREFIX】; 内容', 'full-width separator must normalise once');
+    assert.doesNotMatch(note.title, /；/, 'no full-width separator may remain');
+  }
+  assert.deepEqual(writes(), { titleWrites: 1, colorWrites: 0 },
+    'only the first full-width repair may write the title');
+}
+
+{
+  // Repeated full-width separators from earlier passes collapse in a single repair.
+  const { note, writes } = trackedNote('【定义 >> PREFIX】；；；内容', 2);
+  Template.changeTitle(note, false, '定义', { syncIndex: false, syncContainLinks: false });
+  assert.equal(note.title, '【定义 >> PREFIX】; 内容');
+  Template.changeTitle(note, false, '定义', { syncIndex: false, syncContainLinks: false });
+  assert.equal(note.title, '【定义 >> PREFIX】; 内容');
+  assert.equal(writes().titleWrites, 1, 'a full-width damaged title must converge in one write');
+}
+
+{
   // A card damaged by the old behaviour converges in one pass and then stays untouched.
   const { note, writes } = trackedNote('【定义 >> PREFIX】; ; ; 内容', 2);
   Template.changeTitle(note, false, '定义', { syncIndex: false, syncContainLinks: false });

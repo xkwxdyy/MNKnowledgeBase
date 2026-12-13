@@ -1383,17 +1383,20 @@ class KnowledgeBaseTemplate {
 
   /** Recursive review runs after the synchronous card write; errors are reported, never thrown. */
   static enqueueMakeCardReview(note, reviewEverytime = false, options = {}) {
-    if (options.recursiveReview === false ||
-        typeof KnowledgeBaseReviewQueue === 'undefined' ||
-        !KnowledgeBaseReviewQueue || typeof KnowledgeBaseReviewQueue.run !== 'function') {
+    const queue = typeof KnowledgeBaseReviewQueue !== 'undefined' ? KnowledgeBaseReviewQueue : null
+    if (!queue || typeof queue.run !== 'function') {
       this.addToReview(note, reviewEverytime)
       return null
     }
+    // `recursiveReview: false` stays on the directed queue but processes the
+    // root card only, so it never depends on the current mind-map selection.
+    const recursive = options.recursiveReview !== false
     let task
     try {
-      task = KnowledgeBaseReviewQueue.run(note, {
+      task = queue.run(note, {
         valid: typeof options.valid === 'function' ? options.valid : undefined,
         reviewEverytime: reviewEverytime === true,
+        recursive,
         maxDepth: options.reviewMaxDepth,
         maxNodes: options.reviewMaxNodes,
         expandTypes: options.reviewExpandTypes,
@@ -1414,8 +1417,22 @@ class KnowledgeBaseTemplate {
       if (typeof options.onReviewResult === 'function') {
         try { options.onReviewResult(result) } catch (_) {}
       }
-      if (result && result.rootStatus === 'failed' && options.suppressReviewHUD !== true) {
+      if (!result || options.suppressReviewHUD === true) return
+      if (result.rootStatus === 'failed') {
         try { MNUtil.showHUD('卡片已制好，但未能加入复习，请检查学习集绑定的复习卡组') } catch (_) {}
+        return
+      }
+      const added = Array.isArray(result.added) ? result.added.length : 0
+      const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0
+      const failed = Array.isArray(result.failed) ? result.failed.length : 0
+      if (result.truncated === true || result.status === 'truncated') {
+        try {
+          MNUtil.showHUD(`卡片已制好；复习处理超限：已加入 ${added} 张，已跳过 ${skipped} 张，失败 ${failed} 张，超限未处理`)
+        } catch (_) {}
+      } else if (result.status === 'partial' || failed > 0) {
+        try {
+          MNUtil.showHUD(`卡片已制好；复习未全部完成：已加入 ${added} 张，已跳过 ${skipped} 张，失败 ${failed} 张`)
+        } catch (_) {}
       }
     }, error => {
       try {

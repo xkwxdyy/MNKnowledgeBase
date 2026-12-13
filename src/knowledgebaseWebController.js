@@ -2159,9 +2159,18 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
         if (result.rootStatus === "failed") {
           throw markSearchMoveUncertain(new Error("最终卡片的复习状态未通过核验，请检查卡片或执行原生撤销"))
         }
-        if (result.failed && result.failed.length) {
+        const added = Array.isArray(result.added) ? result.added.length : 0
+        const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0
+        const failed = Array.isArray(result.failed) ? result.failed.length : 0
+        // A long proof chain may stop at the node ceiling without any failure.
+        // Report the unprocessed remainder instead of pretending a full success.
+        if (result.truncated === true || result.status === "truncated") {
           try {
-            MNUtil.showHUD(`复习未全部完成：已加入 ${result.added.length} 张，失败 ${result.failed.length} 张`)
+            MNUtil.showHUD(`制卡已完成；复习处理超限：已加入 ${added} 张，已跳过 ${skipped} 张，失败 ${failed} 张，超限未处理`)
+          } catch (_) {}
+        } else if (result.status === "partial" || failed > 0) {
+          try {
+            MNUtil.showHUD(`制卡已完成；复习未全部完成：已加入 ${added} 张，已跳过 ${skipped} 张，失败 ${failed} 张`)
           } catch (_) {}
         }
         return
