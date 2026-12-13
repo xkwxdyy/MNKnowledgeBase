@@ -36,6 +36,7 @@ Before working in this repository, search upward from its Git root for a directo
 - Use `node build/build.js --public` to build an unconfigured package for public CI or release verification.
 - Packaging maps each `source` under `src/` to its existing archive `target` in `build/payload.json`. It checks ZIP integrity and exact parity with the selected configuration.
 - Cross-repository tests require explicit `MNKB_PROJECT_ROOTS` values and are separate from public CI.
+- Distribution is GitHub Release only. This repository has no 123pan package upload or plugin cold-archive directory; do not add one or copy the shared WebDAV release channel here.
 - Keep syntax, offline tests, integration tests, browser checks, package checks, and MarginNote device acceptance distinct in reports.
 
 ## Configuration boundaries
