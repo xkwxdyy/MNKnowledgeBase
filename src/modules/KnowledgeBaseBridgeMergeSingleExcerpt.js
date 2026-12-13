@@ -61,8 +61,12 @@ var KnowledgeBaseBridgeMergeSingleExcerpt = (() => {
     try {
       const scoped = typeof note?.realGroupNoteIdForTopicId === 'function'
         ? text(note.realGroupNoteIdForTopicId(studySet)) : '';
-      return [...new Set([text(note?.groupNoteId), scoped].map(key)
-        .filter(owner => owner && owner !== key(id(note))))];
+      // A verified document mapping card can echo its own physical origin
+      // excerpt from the study-set ownership lookup. That echo is a self
+      // mapping, not a foreign owner. An explicit groupNoteId still counts.
+      const reference = text(note?.originNoteId);
+      const owners = [text(note?.groupNoteId), reference && key(scoped) === key(reference) ? '' : scoped];
+      return [...new Set(owners.map(key).filter(owner => owner && owner !== key(id(note))))];
     } catch (_) { return []; }
   }
   function ownership(note, target) {

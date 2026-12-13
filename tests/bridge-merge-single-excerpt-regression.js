@@ -66,7 +66,8 @@ function fixture() {
     },
     runUndoGrouping(fn) { stats.groups++; return fn(); },
     saveDatabase() { stats.saves++; return true; },
-    getTopic: () => ({topicId:'BOOK',notes:[...objects.values()].filter(note => note.notebookId === 'BOOK')}),
+    getTopic: () => ({topicId:'BOOK',notes:[...objects.values()]
+      .filter(note => note.notebookId === 'BOOK' && !f.retired.has(note.noteId))}),
     logError() {},
   };
   host.merge = item => {
@@ -75,7 +76,9 @@ function fixture() {
     host.comments.push({type:'LinkNote',noteid:item.noteId,commentId:'physical'});
     host.noteTitle = host.noteTitle + item.noteTitle;
   };
-  const f = {control,metadata,objects,files,stats,host,source,oldParent,brother,proofA,deep,proofB,deps,note};
+  const f = {control,metadata,objects,files,stats,host,source,oldParent,brother,proofA,deep,proofB,deps,note,
+    retired:new Set()};
+  f.retire = noteId => f.retired.add(noteId);
   let serial = 0;
   f.run = (message, requested = 'rpc-' + ++serial) => {
     Object.assign(metadata,{bridgeRpcId:requested,bridgeRpcMessage:message,bridgeRpcPending:'1'});
@@ -299,4 +302,53 @@ test('a plain first-slot link is not alreadyMerged and a foreign-owned source is
   assert.equal(rejected.receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE');
   assert.equal(rejected.receipt.sourceDiagnostic,'source_owner_mismatch');
   assert.deepEqual(foreign.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0});
+});
+
+test('a mapping card echoing its physical origin stays a legal self mapping through preview, merge and retirement', () => {
+  const forms = [
+    ['null', () => null],
+    ['empty string', () => ''],
+    ['origin id', origin => origin.noteId],
+  ];
+  for (const [label, echo] of forms) {
+    const f = fixture(), origin = documentImage(f);
+    f.source.realGroupNoteIdForTopicId = () => echo(origin);
+    const preview = f.preview('HOST',origin.noteId);
+    assert.equal(preview.ok,true,label + ': ' + JSON.stringify(preview.receipt));
+    assert.equal(preview.receipt.mergeStatus,'previewed',label);
+    assert.equal(preview.receipt.canMerge,true,label);
+    assert.equal(preview.receipt.sourceNoteId,origin.noteId,label);
+    assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0},label);
+    const merged = f.execute(preview);
+    assert.equal(merged.ok,true,label + ': ' + JSON.stringify(merged.receipt));
+    assert.equal(merged.receipt.mergeStatus,'merged',label);
+    assert.equal(f.host.comments[0].noteid,f.source.noteId,label);
+    // Native merge can retire the mapping card from topic.notes while the
+    // target keeps the only LinkNote; the ownership echo must still pass.
+    f.retire(f.source.noteId);
+    const again = f.preview('HOST',origin.noteId);
+    assert.equal(again.ok,true,label + ': ' + JSON.stringify(again.receipt));
+    assert.equal(again.receipt.mergeStatus,'alreadyMerged',label);
+    assert.equal(again.receipt.changed,false,label);
+    assert.equal(again.receipt.canMerge,false,label);
+    assert.equal(again.receipt.excerptIndex,1,label);
+    assert.equal(again.receipt.sourceOwnerNoteId,'HOST',label);
+    assert.equal(f.stats.merges,1,label);
+  }
+});
+
+test('a mapping card still rejects a truly foreign owner echo and a foreign explicit group', () => {
+  const cases = [
+    ['scoped echo', f => { f.source.realGroupNoteIdForTopicId = () => 'OTHER-HOST'; }],
+    ['explicit group', f => { f.source.realGroupNoteIdForTopicId = () => f.source.originNoteId; f.source.groupNoteId = 'OTHER-HOST'; }],
+  ];
+  for (const [label, change] of cases) {
+    const f = fixture(), origin = documentImage(f);
+    change(f);
+    const result = f.preview('HOST',origin.noteId);
+    assert.equal(result.ok,false,label);
+    assert.equal(result.receipt.errorCode,'BRIDGE_MERGE_SOURCE_UNAVAILABLE',label);
+    assert.equal(result.receipt.sourceDiagnostic,'source_owner_mismatch',label);
+    assert.deepEqual(f.stats,{groups:0,merges:0,moves:0,saves:0,detaches:0},label);
+  }
 });
