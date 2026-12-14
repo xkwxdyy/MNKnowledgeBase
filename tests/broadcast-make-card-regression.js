@@ -50,6 +50,24 @@ const notes = {
       focusCalls.push({ noteId: 'CLS-1', duration });
     },
   },
+  'EX-1': {
+    noteId: 'EX-1',
+    notebookId: 'STUDY',
+    noteTitle: '【例子 >> 双证法】测试例子',
+    colorIndex: 7,
+    focusInMindMap(duration) {
+      focusCalls.push({ noteId: 'EX-1', duration });
+    },
+  },
+  'PROP-1': {
+    noteId: 'PROP-1',
+    notebookId: 'STUDY',
+    noteTitle: '【命题 >> 测试】结论成立',
+    colorIndex: 10,
+    focusInMindMap(duration) {
+      focusCalls.push({ noteId: 'PROP-1', duration });
+    },
+  },
 };
 
 let currentFocus = notes['FOCUS-1'];
@@ -139,7 +157,7 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
     noteId: 'NOTE-1',
     addToReview: false,
     reviewEverytime: false,
-    opts: { noteType: null, silent: true, throwOnFailure: true },
+    opts: { noteType: null, linkParentNote: true, silent: true, throwOnFailure: true },
   });
   assert.deepEqual(JSON.parse(JSON.stringify(undoCalls[0])), {
     feature: 'mnknowledgebase.broadcast.makeCard',
@@ -158,7 +176,7 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
     noteId: 'NOTE-1',
     addToReview: true,
     reviewEverytime: true,
-    opts: { noteType: '定义', silent: true, throwOnFailure: true },
+    opts: { noteType: '定义', linkParentNote: true, silent: true, throwOnFailure: true },
   });
   assert.deepEqual(JSON.parse(JSON.stringify(focusCalls)), [{ noteId: 'NOTE-1', duration: 0.3 }]);
 
@@ -169,6 +187,7 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   assert.equal(makeCalls.length, 3);
   assert.equal(makeCalls[2].addToReview, true);
   assert.equal(makeCalls[2].reviewEverytime, false);
+  assert.equal(makeCalls[2].opts.linkParentNote, true);
   assert.equal('recursiveReview' in makeCalls[2].opts, false, 'omitted recursiveReview must keep the legacy option shape');
 
   // 4. Omitting noteId falls back to MNNote.getFocusNote().
@@ -270,6 +289,22 @@ vm.runInContext('globalThis.receiver = ({\n' + handler + '\n});', context);
   });
   assert.equal(makeCalls.length, beforeMode + 4);
   assert.equal(makeCalls.at(-1).opts.recursiveReview, true);
+
+  // 10. Non-classification example and proposition cards forward linkParentNote=false.
+  for (const noteId of ['EX-1', 'PROP-1']) {
+    await context.receiver.onAddonBroadcast({
+      userInfo: { message: `mnknowledgebase?action=makeCard&noteId=${noteId}&addToReview=false&linkParentNote=false` },
+    });
+    assert.equal(makeCalls.at(-1).noteId, noteId);
+    assert.equal(makeCalls.at(-1).opts.linkParentNote, false);
+    for (const suffix of ['', '&linkParentNote=true']) {
+      await context.receiver.onAddonBroadcast({
+        userInfo: { message: `mnknowledgebase?action=makeCard&noteId=${noteId}&addToReview=false${suffix}` },
+      });
+      assert.equal(makeCalls.at(-1).noteId, noteId);
+      assert.equal(makeCalls.at(-1).opts.linkParentNote, true);
+    }
+  }
 
   assert.deepEqual(errors, []);
 

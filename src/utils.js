@@ -3547,7 +3547,10 @@ class KnowledgeBaseTemplate {
       // })
 
       stepStart = this._makeCardPerfNow();
-      this.templateMergedCardMake(note, lockedNoteType, { preserveExistingFieldContent: wasLegacy || preserveExistingFieldContent })
+      this.templateMergedCardMake(note, lockedNoteType, {
+        preserveExistingFieldContent: wasLegacy || preserveExistingFieldContent,
+        linkParentNote: options.linkParentNote,
+      })
       this._recordMakeCardPerf(perf, "templateMergedCardMake", stepStart);
       // KnowledgeBaseUtils.log("完成 templateMergedCardMake", "makeCard", {
       //   step: "templateMergedCardMake",
@@ -3642,7 +3645,9 @@ class KnowledgeBaseTemplate {
     );
 
     stepStart = this._makeCardPerfNow();
-    this.linkParentNote(note, true, false, lockedNoteType) // 链接广义的父卡片（可能是链接归类卡片）
+    if (options.linkParentNote !== false) {
+      this.linkParentNote(note, true, false, lockedNoteType) // 链接广义的父卡片（可能是链接归类卡片）
+    }
     this._recordMakeCardPerf(perf, "linkParentNote", stepStart);
     // KnowledgeBaseUtils.log("完成 linkParentNote", "templateMergedCardMake", {
     //   step: "linkParentNote",

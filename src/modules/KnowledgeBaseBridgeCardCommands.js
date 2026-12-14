@@ -404,7 +404,7 @@
           ...options, undoGrouping: false
         });
       } else {
-        processedNote = template.makeCard(note, addToReview, reviewEverytime, { noteType, ...options });
+        processedNote = template.makeCard(note, addToReview, reviewEverytime, { noteType, linkParentNote, ...options });
       }
     }, {
       feature: 'mnknowledgebase.broadcast.makeCard',

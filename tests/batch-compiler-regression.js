@@ -37,15 +37,17 @@ const HOST_GRAY_RTF = '{\\rtf1\\ansi\\ansicpg936\\cocoartf2908' +
   '{\\*\\expandedcolortbl;;\\cssrgb\\c60000\\c60000\\c60000;}' +
   "\\pard\\pardirnatural \\f0\\fs26 \\cf2 \\uc0\\'b9\\'d8\\'bc\\'fc\\'b4\\'ca\\'a3\\'ba" +
   '\\u25968 \\u23398 }';
-function fixture(count=10) {
-  const f = {created:0,saves:0,refresh:0,groups:0,grayRtf:grayRtfExpanded}, journal = new Map(), values = {}, writes = [];
-  const slots = [{kind:'markdown',text:'设 $x$ 𝔻'},{kind:'template_header',headerText:'证明'},
+function fixture(count=10, opts={}) {
+  const f = {created:0,saves:0,refresh:0,groups:0,grayRtf:grayRtfExpanded,templateIds:[]}, journal = new Map(), values = {}, writes = [];
+  const slots = opts.slots || [{kind:'markdown',text:'设 $x$ 𝔻'},{kind:'template_header',headerText:'证明'},
     {kind:'markdown',text:'证明 ∎'},{kind:'template_header',headerText:'相关思考'},
     {kind:'markdown',text:'思考'},{kind:'rich_gray',text:'关键词：数学'},
     ...['相关链接','应用'].map(headerText=>({kind:'template_header',headerText}))];
   const expected = hash(json(slots.map((s,i)=>[i+1,s.kind==='markdown'?'TextNote':'HtmlNote',s.text||s.headerText])));
+  const templateName = opts.templateName || '命题';
+  const colorIndex = opts.colorIndex ?? (templateName === '例子' ? 7 : 10);
   const cards = Array.from({length:count},(_,i)=>({cardKey:'k'+i,cardOpId:'op'+i,mode:'create_new',
-    title:'card'+i,parentNoteId:i===1?null:'p',parentRefCardKey:i===1?'k0':null,colorIndex:10,fillIndex:2,
+    title:'card'+i,parentNoteId:i===1?null:'p',parentRefCardKey:i===1?'k0':null,colorIndex,fillIndex:2,
     slots:structuredClone(slots),expectedSlotCount:slots.length,expectedContentSha256:expected}));
   function note(noteId,noteTitle) {
     return {noteId,noteTitle,notebookId:'book',childNotes:[],comments:[],
@@ -65,10 +67,13 @@ function fixture(count=10) {
           rtf:f.grayRtf(text)});
       }};
   }
-  const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template')};
+  const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template'),e:note('e','example template')};
   notes.t.comments = ['证明','相关思考','关键词 ','相关链接','应用'].map(text=>({
     type:'HtmlNote',text,rtf:'{\\rtf1 '+text+'}'}));
   notes.t.comments[2].medialst = [];
+  notes.e.comments = ['证明','相关思考','关键词 ','相关链接','应用'].map(text=>({
+    type:'HtmlNote',text,rtf:'{\\rtf1 example '+text+'}'}));
+  notes.e.comments[2].medialst = [];
   notes.c.options = {[bridge.ADDON_OPTIONS_KEY]:values};
   notes.c.setAddonValueForKey = (v,k)=>{
     writes.push(k);
@@ -79,15 +84,16 @@ function fixture(count=10) {
     readReceipt:path=>structuredClone(journal.get(path)??null),
     writeReceipt:(path,data)=>journal.set(path,structuredClone(data)),digest:hash,
     getNote:id=>notes[id],wrapNote:n=>n,getTemplate:()=>({cloneAndMergeById(n,id){
+      f.templateIds.push(id);
       n.comments.push(...structuredClone(notes[id].comments));
       return 'consumed';
-    },types:{命题:{templateNoteId:'t'}}}),
+    },types:opts.types || {命题:{templateNoteId:'t'}}}),
     batchNotebook:()=>({}),batchDocument:()=>!f.noDoc,
     batchCreate:title=>{const id='n'+(++f.created);return notes[id]=note(id,title);},
     batchGroup:fn=>{f.groups++;f.inGroup=true;try {fn();} finally {f.inGroup=false;}},
     batchRefresh:()=>f.refresh++,saveDatabase:()=>{assert(!f.inGroup);f.saves++;f.afterSave?.();return !f.saveFail;},
     logError:e=>{throw e;}};
-  const job = {schemaVersion:1,studySetId:'book',controlNoteId:'c',templateName:'命题',
+  const job = {schemaVersion:1,studySetId:'book',controlNoteId:'c',templateName,
     allowSummary:false,requireMainDocument:true,cards,backlinks:[]};
   function run(id='a',rpcId='rpc'+id,status=false) {
     const jobId = job.jobId = 'kbjob_'+id, action = status?'batchCompileStatus':'batchCompileCards';
@@ -116,6 +122,66 @@ test('native style receipt',()=>{
   const f=fixture(1);
   assert.deepEqual(f.run().cards[0].styleAudit,{templateRtfVerified:true,headerRtfCount:4,
     headerRtfMatched:4,keywordGrayVerified:true,markdownAllTrue:true});
+});
+const exampleSlots = [
+  {kind:'markdown',role:'陈述',text:'设 $a_n$ 为测试陈述，证明目标结论。'},
+  {kind:'template_header',headerText:'证明'},
+  {kind:'markdown',role:'证明',text:'<span id="method">方法一：直接展开</span>'},
+  {kind:'markdown',role:'证明',text:'证法一：由定义直接计算可得 $a_n^2\\ge 0$。'},
+  {kind:'markdown',role:'证明',text:'证法二：由归纳法可得目标结论。∎'},
+  {kind:'template_header',headerText:'相关思考'},
+  {kind:'markdown',role:'相关思考',text:'相关思考：对比例子与命题的适用边界。'},
+  {kind:'rich_gray',role:'关键词',text:'关键词：例子、双证法、方法分隔条、∎'},
+  {kind:'template_header',headerText:'相关链接'},
+  {kind:'markdown',role:'相关链接',text:'- [相关命题](marginnote4app://note/PARENT)'},
+  {kind:'template_header',headerText:'应用'},
+  {kind:'markdown',role:'应用',text:'应用：用于检验例子卡原生批编译。'},
+];
+const bothTemplates = {命题:{templateNoteId:'t'},例子:{templateNoteId:'e'}};
+test('example card compiles with the native example template and full style audit',()=>{
+  const f=fixture(1,{templateName:'例子',slots:exampleSlots,types:bothTemplates});
+  const r=f.run();
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.status,'completed');
+  assert.deepEqual(f.templateIds,['e']);
+  assert.equal(f.cards[0].colorIndex,7);
+  const card=r.cards[0];
+  assert.equal(card.stage,'verified');
+  assert.equal(card.slotCount,12);
+  assert.equal(card.contentSha256,f.expected);
+  assert.deepEqual(card.styleAudit,{templateRtfVerified:true,headerRtfCount:4,
+    headerRtfMatched:4,keywordGrayVerified:true,markdownAllTrue:true});
+  const comments=f.notes.n1.comments;
+  assert.equal(comments.length,12);
+  assert.equal(comments.filter(c=>c.text.trim()==='关键词').length,0);
+  assert.ok(comments.some(c=>c.type==='TextNote'&&c.text.includes('<span id="method">')));
+  assert.ok(comments.some(c=>c.type==='TextNote'&&c.text.includes('∎')));
+  assert.equal(comments[7].text,'关键词：例子、双证法、方法分隔条、∎');
+});
+test('invalid batch templateName is rejected',()=>{
+  for (const templateName of ['定义','未知','toString']) {
+    const f=fixture(1,{templateName});
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
+});
+test('missing example template is rejected',()=>{
+  const f=fixture(1,{templateName:'例子'});
+  const r=f.run();
+  assert.equal(r.errorCode,'KB_BATCH_TEMPLATE_HEADER_MISSING');
+  assert.equal(r.status,'rejected');
+  assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+});
+test('example role rejects mismatched card colors',()=>{
+  for (const [templateName,colorIndex] of [['例子',10],['命题',7]]) {
+    const f=fixture(1,{templateName,colorIndex,types:bothTemplates});
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
 });
 for (const [rtf,code] of [[undefined,'NATIVE_TEMPLATE_RTF_MISSING'],['{\\rtf1 other}','TEMPLATE_RTF_MISMATCH']]) {
   test(code,()=>{

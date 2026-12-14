@@ -1100,6 +1100,92 @@ test('control-card receipts carry target classification failures across the exis
   assert.equal(rejected.receipt.changed,false);
   assert.deepEqual(rejected.receipt.targetDiagnostic,{phase:'merge_preflight',failedCheck:'submap_root'});
   assert.deepEqual(f.run(rejected.message,rejected.requested).receipt,rejected.receipt);
-  assert.equal(f.storeOpens,undefined);
-  assert.equal(f.stats.groups + f.stats.merges + f.stats.saves,0);
+ assert.equal(f.storeOpens,undefined);
+ assert.equal(f.stats.groups + f.stats.merges + f.stats.saves,0);
+});
+
+function makeCardChainFixture() {
+  const templateMerged = sourceBetween(
+    '  static templateMergedCardMake(note,',
+    '  /**\n   * 处理定义卡片与命题/例子卡片之间的链接',
+  );
+  const makeCard = sourceBetween('  static makeCard(note,', '  /**\n   * 已合并模板的卡片制卡');
+  const linked = [];
+  const ctx = vm.createContext({
+    linked,
+    KnowledgeBaseUtils: { log() {}, addErrorLog() {} },
+    KnowledgeBaseDefinitionConcept: { getRuntime: () => ({ deferMakeCard: () => false }) },
+  });
+  vm.runInContext(`globalThis.Template = class {
+    static types = {归类:{colorIndex:0},命题:{colorIndex:10},例子:{colorIndex:7}};
+    static withImportedTemplateRepair(){ return {handled:false}; }
+    static getMakeCardReviewPolicy(){ return {allowed:false,reason:'test'}; }
+    static assertSynchronousMakeAvailable(){}
+    static checkExcerptShellLocation(){}
+    static getExistingDefinitionPropositionParent(){ return null; }
+    static assertMakeCardTemplateAvailable(){}
+    static _beginMakeCardPerf(){ return {}; }
+    static _makeCardPerfNow(){ return 0; }
+    static _recordMakeCardPerf(){}
+    static _finishMakeCardPerf(){}
+    static getQuickReadingMakeCardPolicy(){ return {mode:'full'}; }
+    static getNoteType(note){ return note.type || null; }
+    static getNoteTypeByColor(color){ return color===7?'例子':color===10?'命题':null; }
+    static isIntermediateKnowledge(){ return false; }
+    static isOldTemplateCard(){ return false; }
+    static hasCompleteMakeCardFields(){ return false; }
+    static refreshNotes(){}
+    static sanitizeNoteCommentsForMake(){}
+    static renewNote(note){ return note; }
+    static mergeTemplateAndAutoMoveNoteContent(){}
+    static changeTitle(){}
+    static changeNoteColor(){}
+    static moveClassificationLinksFromApplicationToRelatedField(){}
+    static linkParentNote(note,force,accumulate,noteType){
+      linked.push({noteId:note.noteId,colorIndex:note.colorIndex,noteType});
+      note.comments.push({type:'TextNote',text:'parent-bucket-link:'+note.noteId,parentLink:true});
+    }
+    static autoMoveNewContent(){}
+    static moveTaskCardLinksToRelatedField(){}
+    static moveSummaryLinksToTop(){}
+    static handleDefinitionPropositionLinks(){}
+    static ensureProofLinkedNotesApplicationLinks(){}
+    static cleanupMakeCardClassificationLinkFields(){}
+    static queueIntermediateKnowledgeCompletion(){}
+    static syncFinalMakeCardIndex(){ return {success:true}; }
+    static completeIntermediateKnowledge(){}
+    static shouldSuppressQuickReadingDefinitionIndexHUD(){ return false; }
+    static runUndoGroupingWithoutGlobalDBRefresh(fn){ return fn(); }
+    ${templateMerged}
+    ${makeCard}
+  };`, ctx);
+  return { Template: ctx.Template, linked };
+}
+
+test('makeCardFromBroadcast passes linkParentNote through makeCard to templateMergedCardMake', () => {
+  for (const colorIndex of [7, 10]) {
+    for (const [params, expectLinked] of [
+      [{ linkParentNote: false }, false],
+      [{ linkParentNote: true }, true],
+      [{}, true],
+    ]) {
+      const { Template, linked } = makeCardChainFixture();
+      const note = {
+        noteId: 'TARGET',
+        notebookId: 'STUDY',
+        colorIndex,
+        type: colorIndex === 7 ? '例子' : '命题',
+        comments: [],
+      };
+      const result = mod.makeCardFromBroadcast(note, {
+        addToReview: false,
+        reviewEverytime: false,
+        ...params,
+      }, true, Template);
+      assert.equal(result, note);
+      assert.equal(linked.length, expectLinked ? 1 : 0);
+      assert.equal(note.comments.some(comment => comment.parentLink), expectLinked);
+      if (expectLinked) assert.equal(linked[0].noteType, colorIndex === 7 ? '例子' : '命题');
+    }
+  }
 });

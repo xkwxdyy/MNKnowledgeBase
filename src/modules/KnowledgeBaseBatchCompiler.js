@@ -9,6 +9,7 @@ var KnowledgeBaseBatchCompiler = (() => {
   const bytes = s => encodeURIComponent(s).replace(/%../g,'x').length;
   const nonempty = s => typeof s === 'string' && s.trim().length > 0;
   const fingerprint = (list,hash) => hash(json(list.map((c,i) => [i+1,c.type,c.text || ''])));
+  const roleColors = {命题:10, 例子:7};
   let busy = false;
   function need(ok, code = 'INVALID_PAYLOAD') {
     if (!ok) throw Object.assign(new Error('KB_BATCH_' + code), {code:'KB_BATCH_' + code});
@@ -42,7 +43,8 @@ var KnowledgeBaseBatchCompiler = (() => {
     const job = JSON.parse(payload);
     fields(job,'schemaVersion jobId studySetId controlNoteId templateName chunkSizeCards requireMainDocument allowSummary cards backlinks');
     need(['schemaVersion','jobId','studySetId','controlNoteId'].every(k => job[k] === identity[k]),'IDENTITY_MISMATCH');
-    need(job.requireMainDocument === true && job.allowSummary === false && job.templateName === '命题');
+    need(job.requireMainDocument === true && job.allowSummary === false &&
+      Object.prototype.hasOwnProperty.call(roleColors, job.templateName));
     need(Array.isArray(job.backlinks) && !job.backlinks.length,'UNSUPPORTED_MODE');
     need(Array.isArray(job.cards) && job.cards.length);
     if (job.chunkSizeCards === undefined) job.chunkSizeCards = 8;
@@ -492,7 +494,7 @@ var KnowledgeBaseBatchCompiler = (() => {
       const book = deps.batchNotebook(studySetId);
       const doc = book && deps.batchDocument(book);
       need(doc,'MAIN_DOCUMENT_MISSING');
-      const templateId = deps.getTemplate().types['命题']?.templateNoteId;
+      const templateId = deps.getTemplate().types[job.templateName]?.templateNoteId;
       const template = templateId && deps.getNote(templateId);
       need(template && template.noteId === templateId && templateId !== anchorId,'TEMPLATE_HEADER_MISSING');
       const headers = comments(template);
@@ -504,6 +506,7 @@ var KnowledgeBaseBatchCompiler = (() => {
         const {cardKey,cardOpId,parentNoteId,parentRefCardKey} = card;
         need(nonempty(cardKey) && nonempty(cardOpId) && !byKey.has(cardKey) && !ops.has(cardOpId),'DUPLICATE_KEY');
         need(nonempty(card.title) && [0,2,3,5,7,9,10,12].includes(card.colorIndex) && card.fillIndex === 2);
+        need(card.colorIndex === roleColors[job.templateName],'INVALID_PAYLOAD');
         const parent = byKey.get(parentRefCardKey);
         need((nonempty(parentNoteId) && parentRefCardKey == null) || (parentNoteId == null && parent),'TOPOLOGY');
         if (parentNoteId) guardParent(card,target(parentNoteId));
