@@ -317,6 +317,11 @@
       digest: value => KnowledgeBasePlanDigest.sha256(value),
       getTemplate: () => KnowledgeBaseTemplate,
       getTopic: () => MNUtil.currentNotebook,
+      batchNotebook: id => Database.sharedInstance().getNotebookById(id),
+      batchDocument: book => book.mainDocMd5 && MNUtil.getDocById(book.mainDocMd5),
+      batchCreate: (title, book, doc) => Note.createWithTitleNotebookDocument(title, book, doc),
+      batchGroup: fn => KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(fn, {feature:'mnknowledgebase.batchCompileCards'}),
+      batchRefresh: id => Application.sharedInstance().refreshAfterDBChanged(id),
       getMedia: hash => MNUtil.getMediaByHash(hash),
       excerptSnapshot: note => (typeof KnowledgeBaseMergeTransaction !== 'undefined'
         ? KnowledgeBaseMergeTransaction : require('./KnowledgeBaseMergeTransaction'))

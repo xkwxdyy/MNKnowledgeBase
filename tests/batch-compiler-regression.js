@@ -1,0 +1,184 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const bridge = require('../src/modules/KnowledgeBaseBridgeCardCommands');
+const hash = value => createHash('sha256').update(value).digest('hex');
+const json = JSON.stringify;
+let passed = 0;
+function test(name,fn) { fn(); console.log('PASS',name); passed++; }
+function fixture(count=10) {
+  const f = {created:0,saves:0,refresh:0,groups:0}, journal = new Map(), values = {}, writes = [];
+  const slots = [{kind:'markdown',text:'设 $x$ 𝔻'},{kind:'template_header',headerText:'证明'},
+    {kind:'markdown',text:'证明 ∎'},{kind:'template_header',headerText:'相关思考'},
+    {kind:'markdown',text:'思考'},{kind:'rich_gray',text:'关键词：数学'}];
+  const expected = hash(json(slots.map((s,i)=>[i+1,s.kind==='markdown'?'TextNote':'HtmlNote',s.text||s.headerText])));
+  const cards = Array.from({length:count},(_,i)=>({cardKey:'k'+i,cardOpId:'op'+i,mode:'create_new',
+    title:'card'+i,parentNoteId:i===1?null:'p',parentRefCardKey:i===1?'k0':null,colorIndex:10,fillIndex:2,
+    slots:structuredClone(slots),expectedSlotCount:slots.length,expectedContentSha256:expected}));
+  function note(noteId,noteTitle) {
+    return {noteId,noteTitle,notebookId:'book',childNotes:[],comments:[],
+      addChild(child){child.parentNote=this; this.childNotes.push(child);},
+      appendMarkdownComment(text){
+        if (f.fail === noteId) throw Error('markdown failed');
+        this.comments.push({type:'TextNote',text,markdown:!f.downgrade});
+      },
+      appendHtmlComment(html,text){this.comments.push({type:'HtmlNote',text,html});},
+      appendRichTextComment(text,style){
+        assert.deepEqual(style,{fontName:'PingFangSC-Regular',fontSize:13,textColor:'#999999'});
+        this.comments.push({type:'HtmlNote',text});
+      }};
+  }
+  const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template')};
+  notes.t.comments = ['证明','相关思考'].map(text=>({type:'HtmlNote',text,html:'<b>'+text+'</b>'}));
+  notes.c.options = {[bridge.ADDON_OPTIONS_KEY]:values};
+  notes.c.setAddonValueForKey = (v,k)=>{
+    writes.push(k);
+    if (v===null) delete values[k]; else {assert(Buffer.byteLength(v)<=16384);values[k]=v;}
+    return true;
+  };
+  const deps = {context:()=>({studySetId:'book',database:'db'}),receiptPath:(_,id)=>id,
+    readReceipt:path=>structuredClone(journal.get(path)??null),
+    writeReceipt:(path,data)=>journal.set(path,structuredClone(data)),digest:hash,
+    getNote:id=>notes[id],wrapNote:n=>n,getTemplate:()=>({types:{命题:{templateNoteId:'t'}}}),
+    batchNotebook:()=>({}),batchDocument:()=>!f.noDoc,
+    batchCreate:title=>{const id='n'+(++f.created);return notes[id]=note(id,title);},
+    batchGroup:fn=>{f.groups++;f.inGroup=true;try {fn();} finally {f.inGroup=false;}},
+    batchRefresh:()=>f.refresh++,saveDatabase:()=>{assert(!f.inGroup);f.saves++;f.afterSave?.();return !f.saveFail;},
+    logError:e=>{throw e;}};
+  const job = {schemaVersion:1,studySetId:'book',controlNoteId:'c',templateName:'命题',
+    allowSummary:false,requireMainDocument:true,cards,backlinks:[]};
+  function run(id='a',rpcId='rpc'+id,status=false) {
+    const jobId = job.jobId = 'kbjob_'+id, action = status?'batchCompileStatus':'batchCompileCards';
+    const payload = json(job), payloadSha256 = hash(payload);
+    const meta = {schemaVersion:1,studySetId:'book',controlNoteId:'c',jobId,rpcId,action,
+      issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+60000).toISOString(),
+      chunkCount:2,totalBytes:Buffer.byteLength(payload),payloadSha256};
+    values.kbBatchChunk_000=payload.slice(0,20);
+    values.kbBatchChunk_001=payload.slice(20);
+    f.edit?.(values,meta);
+    values.kbBatchMeta=json(meta);
+    values.bridgeRpcId=rpcId;
+    values.bridgeRpcPending='1';
+    values.bridgeRpcMessage='mnknowledgebase?action='+action+'&jobId='+jobId+'&rpcId='+rpcId+'&schemaVersion=1'+
+      (status?'':'&chunkCount=2&payloadSha256='+payloadSha256);
+    bridge.runCardCommandForNote({},'kbDispatchBridgeBroadcast','c',deps);
+    if (values.bridgeRpcPending) return null;
+    assert.equal(values.bridgeRpcResultId,rpcId);
+    assert.equal(writes.at(-1),'bridgeRpcPending');
+    return JSON.parse(values.bridgeRpcResult||Array.from({length:+values.bridgeRpcResultChunkCount},
+      (_,i)=>values['bridgeRpcResultChunk'+i]).join(''));
+  }
+  return Object.assign(f,{run,job,cards,notes,values,journal,deps,expected});
+}
+test('two groups, topology and byte-exact slots',()=>{
+  const f=fixture(),r=f.run();
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.cards[1].parentNoteId,'n1');
+  assert.equal(r.cards.length,10);
+  assert(r.cards.every(c=>c.stage==='verified'&&c.contentSha256===f.expected));
+  assert.deepEqual([f.groups,f.saves,f.refresh],[2,2,2]);
+});
+for (const [name,change,code] of [
+  ['reorder',f=>f.cards[9].slots.reverse(),'CONTENT_SHA256'],
+  ['tamper',f=>f.cards[0].slots[0].text+='x','CONTENT_SHA256'],
+  ['no document',f=>f.noDoc=true,'MAIN_DOCUMENT_MISSING'],
+  ['missing header',f=>f.notes.t.comments.pop(),'TEMPLATE_HEADER_MISSING'],
+  ['update',f=>f.cards[0].mode='update','UNSUPPORTED_MODE'],
+  ['delete',f=>f.cards[1].removeComments=[1],'UNSUPPORTED_MODE'],
+  ['missing chunk',f=>f.edit=v=>delete v.kbBatchChunk_000,'CHUNK_COUNT'],
+  ['extra chunk',f=>f.edit=v=>v.kbBatchChunk_002='x','CHUNK_COUNT'],
+  ['bad hash',f=>f.edit=(_,m)=>m.payloadSha256='a'.repeat(64),'PAYLOAD_SHA256'],
+  ['expired',f=>f.edit=(_,m)=>m.expiresAt='2000-01-01','EXPIRED'],
+  ['renamed',f=>f.cards[0].expectedParentTitle='other','PARENT_TITLE'],
+  ['siblings',f=>f.cards[0].expectedParentChildIds=['new'],'PARENT_CHILDREN'],
+  ['cycle',f=>f.cards[1].parentRefCardKey='k1','TOPOLOGY'],
+  ['missing parent',f=>f.cards[1].parentRefCardKey='none','TOPOLOGY'],
+  ['wrong book',f=>f.notes.p.notebookId='other','TARGET_INVALID'],
+  ['duplicate op',f=>f.cards[2].cardOpId='op0','DUPLICATE_KEY'],
+  ['nonblank control',f=>f.notes.c.comments.push({}),'CONTROL_INVALID'],
+  ['wrong control',f=>f.job.controlNoteId='other','IDENTITY_MISMATCH'],
+  ['group bound',f=>f.job.chunkSizeCards=17,'INVALID_PAYLOAD']
+]) test(name,()=>{
+  const f=fixture();change(f);
+  const r=f.run();
+  assert.equal(r.errorCode,'KB_BATCH_'+code);
+  assert.equal(r.status,'rejected');
+  assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+});
+test('markdown exception and uncertain shells',()=>{
+  const f=fixture(12);f.fail='n10';
+  const r=f.run();
+  assert.equal(r.ok,false);assert.equal(r.status,'partial_failed');
+  assert(r.cards.slice(0,8).every(c=>c.stage==='verified'));
+  assert.equal(r.cards[8].stage,'provisional');
+  assert.equal(r.cards[9].failedSlot,1);
+  assert.equal(r.cards[9].observedSlotCount,0);
+  assert(r.cards.slice(10).every(c=>c.stage==='not_executed'&&c.shellStage==='attached'));
+  assert.equal(f.run('b').errorCode,'KB_BATCH_DUPLICATE_CARD_KEY_CONFLICT');
+  assert.equal(f.created,12);assert.equal(f.inGroup,false);
+});
+test('no Markdown fallback',()=>{
+  const f=fixture();f.downgrade=true;assert.equal(f.run().errorCode,'KB_BATCH_SLOT_MISMATCH');
+  assert.equal(f.notes.n1.comments.length,1);
+});
+test('save false',()=>{
+  const f=fixture();f.saveFail=true;const r=f.run();
+  assert.equal(r.errorCode,'KB_BATCH_SAVE_FAILED');assert(!r.cards.some(c=>c.stage==='verified'));
+  assert.equal(f.refresh,0);
+});
+test('saved bytes changed',()=>{
+  const f=fixture();f.afterSave=()=>f.notes.n2.comments[0].text='设 $y$ 𝔻';
+  const r=f.run();assert.equal(r.errorCode,'KB_BATCH_CONTENT_SHA256');
+  assert(!r.cards.some(c=>c.stage==='verified'));
+});
+test('replay, duplicate job, duplicate rpc and status',()=>{
+  const f=fixture(),first=f.run(),before=f.journal.size;
+  assert.deepEqual(f.run(),first);
+  assert.equal(f.run('b','rpca'),null);
+  assert.equal(f.run('a','again').errorCode,'KB_BATCH_DUPLICATE_JOB');
+  assert.deepEqual(f.run('a','status',true).cards,first.cards);
+  assert.equal(f.run('unknown','read',true).status,'not_found');
+  assert.equal(f.journal.size,before);assert.equal(f.created,10);
+});
+test('cross-job reuse, conflict and native drift',()=>{
+  const f=fixture();f.run();
+  assert(f.run('b').cards.every((c,i)=>c.existed&&c.noteId==='n'+(i+1)));
+  f.cards[0].expectedContentSha256='a'.repeat(64);
+  assert.equal(f.run('c').errorCode,'KB_BATCH_DUPLICATE_CARD_KEY_CONFLICT');
+  f.cards[0].expectedContentSha256=f.expected;f.notes.n1.comments.reverse();
+  assert.equal(f.run('d').errorCode,'KB_BATCH_CONTENT_SHA256');
+  assert.equal(f.created,10);
+});
+test('chunked result publication',()=>{
+  const f=fixture(60),r=f.run();
+  assert(+f.values.bridgeRpcResultChunkCount>1);
+  assert.deepEqual(r.cards,f.journal.get('rpca').cards);assert.equal(r.cards.length,60);
+});
+test('durable attempted record survives allocation journal fault',()=>{
+  const f=fixture(),write=f.deps.writeReceipt;
+  f.deps.writeReceipt=(path,data)=>{
+    if (path.endsWith('registry.json') && Object.values(data.entries).some(e=>e.stage==='allocated')) return false;
+    return write(path,data);
+  };
+  const r=f.run();
+  assert.equal(r.status,'partial_failed');
+  assert.equal(r.cards[0].noteId,'n1');
+  assert.equal(f.run('b').errorCode,'KB_BATCH_DUPLICATE_CARD_KEY_CONFLICT');
+  assert.equal(f.created,1);
+});
+test('deferred undo callback cannot write',()=>{
+  const f=fixture();let callback;
+  f.deps.batchGroup=fn=>{callback=fn;};
+  assert.equal(f.run().errorCode,'KB_BATCH_UNDO_GROUP');
+  callback();assert.equal(f.created,0);
+});
+test('bad registry cannot become an empty registry',()=>{
+  const f=fixture();f.journal.set('db/data/mnkb-batch-compiler/registry.json',false);
+  assert.equal(f.run().errorCode,'KB_BATCH_REGISTRY_INVALID');assert.equal(f.created,0);
+});
+test('whole group fails verification after sibling drift',()=>{
+  const f=fixture();f.afterSave=()=>f.notes.p.childNotes.reverse();
+  const r=f.run();assert.equal(r.errorCode,'KB_BATCH_PARENT_CHILDREN');
+  assert(r.cards.every(c=>c.stage!=='verified'));
+});
+console.log(passed+' cases passed');

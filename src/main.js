@@ -95,6 +95,7 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseBridgeResults');
   JSB.require('KnowledgeBaseBridgeExtractComments');
   JSB.require('KnowledgeBaseReviewDueQuery');
+  JSB.require('KnowledgeBaseBatchCompiler');
   JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 

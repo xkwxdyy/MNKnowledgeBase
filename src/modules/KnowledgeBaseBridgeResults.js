@@ -5,7 +5,7 @@ var KnowledgeBaseBridgeResults = (() => {
   const optionKey = 'addon.marginnote.extension.mnknowledgebase';
   const get = (obj,k) => typeof obj?.objectForKey === 'function' ? obj.objectForKey(k) : obj?.[k];
   const read = (note,k) => get(get(note.options,optionKey),k);
-  const supported = action => ['queryReviewDue', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
+  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'queryReviewDue', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
   function chunks(value) {
     let chunk = '', size = 0;
     const out = [];
@@ -84,7 +84,7 @@ var KnowledgeBaseBridgeResults = (() => {
   }
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
-    const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId,studySetId:context.studySetId};
+    const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId ?? null,studySetId:context.studySetId};
     if (params.action === 'mergeSingleExcerpt' && ['preview', 'merge'].includes(params.mode)) base.mode = params.mode;
     const assertContext = () => {
       const current = currentContext();
@@ -115,6 +115,15 @@ var KnowledgeBaseBridgeResults = (() => {
     }
     if (terminal && ['markExcerptPending', 'refreshSearchCardIndex'].includes(params.action)) base.excerptWorkflowState = 'awaiting_verification';
     const env = {anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor,assertContext};
+    if (params.action === 'batchCompileCards' || params.action === 'batchCompileStatus') {
+      const compiler = typeof KnowledgeBaseBatchCompiler !== 'undefined' ? KnowledgeBaseBatchCompiler
+        : require('./KnowledgeBaseBatchCompiler');
+      const result = compiler.run(params, env, () => save(file, {...base,state:'running'}, deps));
+      const receipt = {...base, ...result, state:result.ok ? 'completed' : 'error'};
+      if (result.status !== 'rejected' && params.action === 'batchCompileCards') save(file,receipt,deps);
+      publish(anchor,receipt);
+      return result.ok;
+    }
     let receipt;
     let detail;
     let settled;

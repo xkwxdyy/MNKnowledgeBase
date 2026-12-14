@@ -8,6 +8,10 @@
     "target": "KnowledgeBaseBridgeCardCommands.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseBatchCompiler.js",
+    "target": "KnowledgeBaseBatchCompiler.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeExtractComments.js",
     "target": "KnowledgeBaseBridgeExtractComments.js"
   },
