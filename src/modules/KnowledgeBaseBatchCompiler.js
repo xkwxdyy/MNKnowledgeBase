@@ -55,11 +55,10 @@ var KnowledgeBaseBatchCompiler = (() => {
       if (slot.kind === 'template_header') {
         fields(slot,'kind headerText');
         need(nonempty(slot.headerText));
-        const found = headers.filter(c => c.type === 'HtmlNote' && c.text?.trim() === slot.headerText.trim() && c.html);
+        const found = headers.filter(c => c.type === 'HtmlNote' && c.text === slot.headerText);
         need(found.length === 1,'TEMPLATE_HEADER_MISSING');
         const c = found[0];
-        // Let the host size the original HTML. Native NSValue is not a JS size pair.
-        return {type:c.type,text:c.text,html:c.html,size:{width:0,height:0},tag:c.tag ?? ''};
+        return {type:c.type,text:c.text,rtf:requiredRtf(c)};
       }
       need(['markdown','rich_gray'].includes(slot.kind),'UNSUPPORTED_MODE');
       fields(slot,slot.kind === 'markdown' ? 'kind role text' : 'kind role text style');
@@ -69,22 +68,61 @@ var KnowledgeBaseBatchCompiler = (() => {
       const style = {...gray,...slot.style};
       need(nonempty(style.fontName) && Number.isFinite(style.fontSize) && style.fontSize > 0 &&
         /^#[a-fA-F0-9]{6}$/.test(style.textColor));
+      need(Object.keys(gray).every(k => style[k] === gray[k]) &&
+        /^关键词：\s*\S/.test(slot.text) && !/[\r\n#]|\*\*/.test(slot.text),'INVALID_KEYWORDS');
       return {type:'HtmlNote',text:slot.text,style};
     });
     need(fingerprint(slots,deps.digest) === card.expectedContentSha256,'CONTENT_SHA256');
+    const layout = slots.filter(s => s.type === 'HtmlNote').map(s => s.style ? '关键词' : s.text);
+    need(json(layout) === json(['证明','相关思考','关键词','相关链接','应用']),'TEMPLATE_LAYOUT');
+    need(slots.filter(s => s.style).length === 1,'KEYWORD_COUNT');
+    const marker = placeholder(headers);
+    slots.find(s => s.style).marker = requiredRtf(marker);
     return slots;
+  }
+  function requiredRtf(c) {
+    const summary = typeof KnowledgeBaseSummaryCard !== 'undefined' ?
+      KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard');
+    let data;
+    try { data = summary.richBytes(c); } catch (_) { data = null; }
+    need(data,'NATIVE_TEMPLATE_RTF_MISSING');
+    return data;
+  }
+  function placeholder(rows) {
+    const matches = rows.filter(c => c.text?.trim() === '关键词');
+    const c = matches[0];
+    need(matches.length === 1,'KEYWORD_PLACEHOLDER_COUNT');
+    need(c.type === 'HtmlNote' && /^关键词 ?$/.test(c.text),'KEYWORD_PLACEHOLDER_TYPE');
+    for (const k of ['link','paint','handwriting','url']) {
+      const value = get(c,k);
+      need(!value || (typeof NSNull !== 'undefined' && value === NSNull.new()),
+        'KEYWORD_PROTECTED_' + k.toUpperCase());
+    }
+    need(!/<a\b[^>]*href=/i.test(c.html || ''),'KEYWORD_PROTECTED_HTML');
+    return c;
   }
   function checkSlot(c,slot) {
     need(c && c.type === slot.type && c.text === slot.text &&
-      (slot.type !== 'TextNote' || c.markdown === true) && (!slot.html || c.html === slot.html),'SLOT_MISMATCH');
+      (slot.type !== 'TextNote' || c.markdown === true),'SLOT_MISMATCH');
+    if (slot.rtf) need(requiredRtf(c) === slot.rtf,'TEMPLATE_RTF_MISMATCH');
+    if (slot.style) need(/#999999\b|rgb\(\s*153,\s*153,\s*153\s*\)/i.test(c.html || '') ||
+      grayRtf(requiredRtf(c)),'KEYWORD_GRAY');
   }
-  function append(n,s,i) {
+  function grayRtf(data) {
+    // Cocoa records sRGB #999999 as 60% in the expanded color table.
+    return /\{\\colortbl[^}]*\\red153\\green153\\blue153;/.test(data) ||
+      /\{\\\*\\expandedcolortbl[^}]*\\cssrgb\\c60000\\c60000\\c60000;/.test(data);
+  }
+  function insert(n,wrapped,s,i) {
+    const end = comments(n).length;
+    need(i <= end,'SLOT_COUNT');
     if (s.type === 'TextNote') n.appendMarkdownComment(s.text);
-    else if (s.html) n.appendHtmlComment(s.html,s.text,s.size,s.tag);
     else n.appendRichTextComment(s.text,s.style);
     const list = comments(n);
-    need(list.length === i+1,'SLOT_COUNT');
-    checkSlot(list[i],s);
+    need(list.length === end+1,'SLOT_COUNT');
+    checkSlot(list[end],s);
+    if (end !== i) wrapped.moveCommentsByIndexArr([end],i);
+    checkSlot(comments(n)[i],s);
   }
 
   function run(params,env,claim) {
@@ -137,6 +175,13 @@ var KnowledgeBaseBatchCompiler = (() => {
       row.contentSha256 = fingerprint(list,deps.digest);
       need(row.slotCount === card.expectedSlotCount && row.contentSha256 === card.expectedContentSha256,'CONTENT_SHA256');
       slots.forEach((s,i) => checkSlot(list[i],s));
+      need(list.filter(c => /^关键词(?:：|$)/.test(c.text.trim())).length === 1,'KEYWORD_COUNT');
+      const headers = slots.filter(s => s.rtf);
+      const count = headers.length;
+      row.templateSourceSha256 = deps.digest(item.templateId);
+      row.headerRtfLengths = headers.map(s => s.rtf.length);
+      row.styleAudit = {templateRtfVerified:true,headerRtfCount:count,headerRtfMatched:count,
+        keywordGrayVerified:true,markdownAllTrue:true};
     }
     function record(item,stage) {
       const {row,key,card} = item;
@@ -172,12 +217,50 @@ var KnowledgeBaseBatchCompiler = (() => {
       const {row,slots} = item;
       const n = checkShell(item);
       need(!comments(n).length,'NONEMPTY_SHELL');
-      slots.forEach((slot,i) => {
+      const wrapped = deps.wrapNote(n);
+      const first = slots.findIndex(s => s.rtf);
+      const keyword = slots.findIndex(s => s.style);
+
+      function step(i) {
         row.failedSlot = i+1;
         write(file,result);
         assertContext();
-        append(n,slot,i);
+      }
+      for (let i=0;i<first;i++) {
+        step(i);
+        insert(n,wrapped,slots[i],i);
+      }
+      step(first);
+      const cloneId = deps.getTemplate().cloneAndMergeById(wrapped,item.templateId);
+      // A consumed clone may still resolve in the undo context. Check live membership.
+      need(cloneId && cloneId !== item.templateId && cloneId !== n.noteId,'TEMPLATE_CLONE_ID');
+      const clone = deps.getNote(cloneId);
+      if (clone?.noteId) {
+        const roots = deps.batchNotebook(studySetId).notes;
+        need(roots && !Array.from(roots).some(c => c.noteId === cloneId) &&
+          !(clone.parentNote && children(clone.parentNote).includes(cloneId)),'TEMPLATE_CLONE_RESIDUE');
+      }
+      const merged = comments(n);
+      need(merged.length === first+5,'TEMPLATE_LAYOUT');
+      const original = placeholder(merged);
+      const marker = requiredRtf(original);
+      slots.filter(s => s.type === 'HtmlNote').forEach((s,j) => {
+        if (s.style) need(merged[first+j].text === original.text && marker === s.marker,'KEYWORD_PLACEHOLDER_POSITION');
+        else checkSlot(merged[first+j],s);
       });
+      for (let i=first+1;i<slots.length;i++) {
+        if (slots[i].type !== 'TextNote') continue;
+        step(i);
+        insert(n,wrapped,slots[i],i);
+      }
+      step(keyword);
+      insert(n,wrapped,slots[keyword],keyword);
+      const before = comments(n);
+      const candidate = placeholder(before);
+      need(before.length === slots.length+1 && before[keyword+1].text === candidate.text &&
+        candidate.text === original.text && requiredRtf(candidate) === marker,'KEYWORD_PLACEHOLDER');
+      wrapped.removeCommentsByIndexArr([keyword+1]);
+      need(comments(n).length === slots.length,'KEYWORD_PLACEHOLDER');
       row.failedSlot = null;
       verify(item);
       record(item,'provisional');
@@ -213,7 +296,7 @@ var KnowledgeBaseBatchCompiler = (() => {
         need(card.mode === 'create_new','UNSUPPORTED_MODE');
         const {cardKey,cardOpId,parentNoteId,parentRefCardKey} = card;
         need(nonempty(cardKey) && nonempty(cardOpId) && !byKey.has(cardKey) && !ops.has(cardOpId),'DUPLICATE_KEY');
-        need(nonempty(card.title) && Number.isInteger(card.colorIndex) && Number.isInteger(card.fillIndex));
+        need(nonempty(card.title) && [0,2,3,5,7,9,10,12].includes(card.colorIndex) && card.fillIndex === 2);
         const parent = byKey.get(parentRefCardKey);
         need((nonempty(parentNoteId) && parentRefCardKey == null) || (parentNoteId == null && parent),'TOPOLOGY');
         if (parentNoteId) guardParent(card,target(parentNoteId));
@@ -226,7 +309,7 @@ var KnowledgeBaseBatchCompiler = (() => {
         const slots = prepareSlots(card,headers,deps);
         const row = {cardKey,cardOpId,stage:'not_executed',noteId:null,parentNoteId:parentNoteId || null,
           existed:false,slotCount:0,contentSha256:null,errorCode:null,error:null,failedSlot:null,resumable:false};
-        const item = {card,parent,key,slots,row};
+        const item = {card,parent,key,slots,row,templateId};
         if (old) {
           Object.assign(row,{noteId:old.noteId,existed:true,parentNoteId:parentId(item) || null,stage:'verified'});
           verify(item);

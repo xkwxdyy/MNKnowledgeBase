@@ -68,7 +68,6 @@ var KnowledgeBaseSummaryCard = (() => {
   }
   function encodedBytes(value) {
     if (typeof value.base64Encoding === 'function') return scalar(value.base64Encoding());
-    if (typeof value.base64EncodedStringWithOptions === 'function') return scalar(value.base64EncodedStringWithOptions(0));
     return null;
   }
   const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

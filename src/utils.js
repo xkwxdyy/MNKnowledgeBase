@@ -10670,7 +10670,9 @@ class KnowledgeBaseTemplate {
       error.code = "KB_TEMPLATE_MISSING"
       throw error
     }
+    const cloneId = clonedNote.note.noteId
     note.merge(clonedNote.note)
+    return cloneId
   }
 
   /**

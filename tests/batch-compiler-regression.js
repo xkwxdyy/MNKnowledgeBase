@@ -10,7 +10,8 @@ function fixture(count=10) {
   const f = {created:0,saves:0,refresh:0,groups:0}, journal = new Map(), values = {}, writes = [];
   const slots = [{kind:'markdown',text:'设 $x$ 𝔻'},{kind:'template_header',headerText:'证明'},
     {kind:'markdown',text:'证明 ∎'},{kind:'template_header',headerText:'相关思考'},
-    {kind:'markdown',text:'思考'},{kind:'rich_gray',text:'关键词：数学'}];
+    {kind:'markdown',text:'思考'},{kind:'rich_gray',text:'关键词：数学'},
+    ...['相关链接','应用'].map(headerText=>({kind:'template_header',headerText}))];
   const expected = hash(json(slots.map((s,i)=>[i+1,s.kind==='markdown'?'TextNote':'HtmlNote',s.text||s.headerText])));
   const cards = Array.from({length:count},(_,i)=>({cardKey:'k'+i,cardOpId:'op'+i,mode:'create_new',
     title:'card'+i,parentNoteId:i===1?null:'p',parentRefCardKey:i===1?'k0':null,colorIndex:10,fillIndex:2,
@@ -22,14 +23,19 @@ function fixture(count=10) {
         if (f.fail === noteId) throw Error('markdown failed');
         this.comments.push({type:'TextNote',text,markdown:!f.downgrade});
       },
-      appendHtmlComment(html,text){this.comments.push({type:'HtmlNote',text,html});},
+      moveCommentsByIndexArr([i],j){this.comments.splice(j,0,...this.comments.splice(i,1));},
+      removeCommentsByIndexArr([i]){
+        assert.equal(this.comments[i].text,'关键词 ');
+        if (!f.keep) this.comments.splice(i,1);
+      },
       appendRichTextComment(text,style){
         assert.deepEqual(style,{fontName:'PingFangSC-Regular',fontSize:13,textColor:'#999999'});
-        this.comments.push({type:'HtmlNote',text});
+        this.comments.push({type:'HtmlNote',text,html:'#999999'});
       }};
   }
   const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template')};
-  notes.t.comments = ['证明','相关思考'].map(text=>({type:'HtmlNote',text,html:'<b>'+text+'</b>'}));
+  notes.t.comments = ['证明','相关思考','关键词 ','相关链接','应用'].map(text=>({
+    type:'HtmlNote',text,rtf:'{\\rtf1 '+text+'}'}));
   notes.c.options = {[bridge.ADDON_OPTIONS_KEY]:values};
   notes.c.setAddonValueForKey = (v,k)=>{
     writes.push(k);
@@ -39,7 +45,10 @@ function fixture(count=10) {
   const deps = {context:()=>({studySetId:'book',database:'db'}),receiptPath:(_,id)=>id,
     readReceipt:path=>structuredClone(journal.get(path)??null),
     writeReceipt:(path,data)=>journal.set(path,structuredClone(data)),digest:hash,
-    getNote:id=>notes[id],wrapNote:n=>n,getTemplate:()=>({types:{命题:{templateNoteId:'t'}}}),
+    getNote:id=>notes[id],wrapNote:n=>n,getTemplate:()=>({cloneAndMergeById(n,id){
+      n.comments.push(...structuredClone(notes[id].comments));
+      return 'consumed';
+    },types:{命题:{templateNoteId:'t'}}}),
     batchNotebook:()=>({}),batchDocument:()=>!f.noDoc,
     batchCreate:title=>{const id='n'+(++f.created);return notes[id]=note(id,title);},
     batchGroup:fn=>{f.groups++;f.inGroup=true;try {fn();} finally {f.inGroup=false;}},
@@ -70,6 +79,39 @@ function fixture(count=10) {
   }
   return Object.assign(f,{run,job,cards,notes,values,journal,deps,expected});
 }
+test('native style receipt',()=>{
+  const f=fixture(1);
+  assert.deepEqual(f.run().cards[0].styleAudit,{templateRtfVerified:true,headerRtfCount:4,
+    headerRtfMatched:4,keywordGrayVerified:true,markdownAllTrue:true});
+});
+for (const [rtf,code] of [[undefined,'NATIVE_TEMPLATE_RTF_MISSING'],['{\\rtf1 other}','TEMPLATE_RTF_MISMATCH']]) {
+  test(code,()=>{
+    const f=fixture(1);
+    f.afterSave=()=>Object.assign(f.notes.n1.comments[1],{html:'<b>证明</b>',rtf});
+    assert.equal(f.run().errorCode,'KB_BATCH_'+code);
+  });
+}
+test('Cocoa sRGB gray and post-save color drift',()=>{
+  const f=fixture(1);
+  f.afterSave=()=>Object.assign(f.notes.n1.comments[5],{html:'',
+    rtf:'{\\rtf1 {\\*\\expandedcolortbl;;\\cssrgb\\c60000\\c60000\\c60000;}}'});
+  assert.equal(f.run().ok,true);
+  f.notes.n1.comments[5].rtf='{\\rtf1 {\\colortbl;\\red135\\green135\\blue135;}}';
+  assert.equal(f.run('changed').errorCode,'KB_BATCH_KEYWORD_GRAY');
+});
+test('duplicate placeholder and live clone are rejected',()=>{
+  const f=fixture(1);
+  f.notes.t.comments.push(f.notes.t.comments[2]);
+  assert.equal(f.run().errorCode,'KB_BATCH_KEYWORD_PLACEHOLDER_COUNT');
+  const g=fixture(1);
+  g.notes.consumed={noteId:'consumed'};
+  g.deps.batchNotebook=()=>({notes:[g.notes.consumed]});
+  assert.equal(g.run().errorCode,'KB_BATCH_TEMPLATE_CLONE_RESIDUE');
+});
+test('retained keyword',()=>{
+  const f=fixture(1);f.keep=true;
+  assert.equal(f.run().errorCode,'KB_BATCH_KEYWORD_PLACEHOLDER');
+});
 test('two groups, topology and byte-exact slots',()=>{
   const f=fixture(),r=f.run();
   assert.equal(r.ok,true,r.error);
