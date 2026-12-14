@@ -140,6 +140,50 @@ test('replay, duplicate job, duplicate rpc and status',()=>{
   assert.equal(f.run('unknown','read',true).status,'not_found');
   assert.equal(f.journal.size,before);assert.equal(f.created,10);
 });
+test('status keeps frozen compile identity',()=>{
+  const f=fixture(),first=f.run('a','rpca');
+  const path='db/data/mnkb-batch-compiler/jobs/kbjob_a.json';
+  const stored=f.journal.get(path),digest=stored.payloadSha256;
+  assert.equal(stored.compileRpcId,'rpca');
+  assert.equal(digest,hash(json(f.job)));
+  const q=f.run('a','rpcq',true);
+  assert.equal(q.rpcId,'rpcq');
+  assert.equal(q.queryRpcId,'rpcq');
+  assert.equal(q.compileRpcId,'rpca');
+  assert.equal(q.payloadSha256,digest);
+  assert.deepEqual(q.cards,first.cards);
+  // Same job id and card keys, new conditions, status query after a lost response:
+  // the old digest must stay visible so the Python side can reject it.
+  f.cards[0].title='changed conditions';
+  const q2=f.run('a','rpcq2',true);
+  assert.equal(q2.compileRpcId,'rpca');
+  assert.equal(q2.payloadSha256,digest);
+  assert.notEqual(q2.payloadSha256,hash(json(f.job)));
+});
+test('status never fabricates missing compile identity',()=>{
+  const f=fixture();f.run('a','rpca');
+  const path='db/data/mnkb-batch-compiler/jobs/kbjob_a.json';
+  const stored=f.journal.get(path);
+  delete stored.compileRpcId;delete stored.payloadSha256;
+  f.journal.set(path,stored);
+  const q=f.run('a','rpcq',true);
+  assert.equal(q.compileRpcId,undefined);
+  assert.equal(q.payloadSha256,undefined);
+  assert.equal(q.queryRpcId,'rpcq');
+  assert.equal(q.status,'completed');
+});
+test('running journal freezes compile identity before any card write',()=>{
+  const f=fixture(),seen=[],write=f.deps.writeReceipt;
+  f.deps.writeReceipt=(path,data)=>{
+    if (data && data.state==='running') seen.push(structuredClone(data));
+    return write(path,data);
+  };
+  f.run('a');
+  const running=seen.find(r=>r.action==='batchCompileCards');
+  assert(running,'missing running journal');
+  assert.equal(running.compileRpcId,'rpca');
+  assert.equal(running.payloadSha256,hash(json(f.job)));
+});
 test('cross-job reuse, conflict and native drift',()=>{
   const f=fixture();f.run();
   assert(f.run('b').cards.every((c,i)=>c.existed&&c.noteId==='n'+(i+1)));

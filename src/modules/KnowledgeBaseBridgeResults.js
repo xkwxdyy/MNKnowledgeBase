@@ -85,6 +85,10 @@ var KnowledgeBaseBridgeResults = (() => {
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
     const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId ?? null,studySetId:context.studySetId};
+    if (params.action === 'batchCompileCards') {
+      base.compileRpcId = rpcId;
+      base.payloadSha256 = params.payloadSha256 ?? null;
+    }
     if (params.action === 'mergeSingleExcerpt' && ['preview', 'merge'].includes(params.mode)) base.mode = params.mode;
     const assertContext = () => {
       const current = currentContext();

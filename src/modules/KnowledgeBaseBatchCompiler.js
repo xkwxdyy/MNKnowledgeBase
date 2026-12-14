@@ -91,9 +91,14 @@ var KnowledgeBaseBatchCompiler = (() => {
     const {context,anchorId,rpcId,deps,assertControl,assertContext,getTarget,save} = env;
     const {database,studySetId} = context;
     const {action,jobId} = params;
+    const query = action === 'batchCompileStatus';
     const identity = {schemaVersion:1,action,jobId:jobId || '',rpcId,studySetId,controlNoteId:anchorId};
+    // Freeze the original compile identity before the first journal write. A later
+    // status probe only adds queryRpcId and can never relabel an older completed job
+    // as this run, nor backfill fields that a legacy journal never stored.
+    const frozen = query ? {} : {compileRpcId:rpcId,payloadSha256:params.payloadSha256};
     const timingMs = {total:0,precheck:0,allocate:0,compile:0,save:0,verify:0};
-    const result = {...identity,ok:false,status:'rejected',errorCode:null,error:null,batchesCount:0,timingMs,cards:[]};
+    const result = {...identity,...frozen,ok:false,status:'rejected',errorCode:null,error:null,batchesCount:0,timingMs,cards:[]};
     const start = Date.now();
     const dir = database + '/data/mnkb-batch-compiler/';
     const file = dir + 'jobs/' + jobId + '.json', registryFile = dir + 'registry.json';
@@ -187,7 +192,9 @@ var KnowledgeBaseBatchCompiler = (() => {
       if (action === 'batchCompileStatus') {
         if (!previous) return {...result,status:'not_found'};
         need(previous.studySetId === studySetId && previous.controlNoteId === anchorId && previous.jobId === jobId,'IDENTITY_MISMATCH');
-        return {...previous,...identity};
+        // Keep previous.compileRpcId and previous.payloadSha256 verbatim; identity may
+        // only carry rpcId/action/jobId for the query itself.
+        return {...previous,...identity,queryRpcId:rpcId};
       }
       need(previous === null && !busy,'DUPLICATE_JOB');
       busy = locked = true;
