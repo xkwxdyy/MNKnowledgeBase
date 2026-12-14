@@ -98,20 +98,227 @@ var KnowledgeBaseBatchCompiler = (() => {
       need(!value || (typeof NSNull !== 'undefined' && value === NSNull.new()),
         'KEYWORD_PROTECTED_' + k.toUpperCase());
     }
+    need(emptyList(get(c,'medialst')),'KEYWORD_PROTECTED_MEDIALST');
     need(!/<a\b[^>]*href=/i.test(c.html || ''),'KEYWORD_PROTECTED_HTML');
     return c;
+  }
+  function emptyList(value) {
+    if (value === undefined || value === null) return true;
+    if (typeof NSNull !== 'undefined' && value === NSNull.new()) return true;
+    if (Array.isArray(value)) return value.length === 0;
+    if (typeof value.count === 'function') return value.count() === 0;
+    if (typeof value.count === 'number') return value.count === 0;
+    if (typeof value.length === 'number') return value.length === 0;
+    return false;
   }
   function checkSlot(c,slot) {
     need(c && c.type === slot.type && c.text === slot.text &&
       (slot.type !== 'TextNote' || c.markdown === true),'SLOT_MISMATCH');
     if (slot.rtf) need(requiredRtf(c) === slot.rtf,'TEMPLATE_RTF_MISMATCH');
-    if (slot.style) need(/#999999\b|rgb\(\s*153,\s*153,\s*153\s*\)/i.test(c.html || '') ||
-      grayRtf(requiredRtf(c)),'KEYWORD_GRAY');
+    if (slot.style) need(grayRtf(requiredRtf(c)),'KEYWORD_GRAY');
   }
   function grayRtf(data) {
-    // Cocoa records sRGB #999999 as 60% in the expanded color table.
-    return /\{\\colortbl[^}]*\\red153\\green153\\blue153;/.test(data) ||
-      /\{\\\*\\expandedcolortbl[^}]*\\cssrgb\\c60000\\c60000\\c60000;/.test(data);
+    try { return rtfForegroundGray(data); } catch (_) { return false; }
+  }
+  // Verify the actual foreground color of every visible body character. HTML and
+  // bare color-table strings are never proof; Cocoa writes the authoritative gray
+  // in \expandedcolortbl (\cssrgb\c60000 = 60% sRGB = #999999) and an ordinary
+  // \red135 fallback, while plain RTF callers may use \red153 directly.
+  function rtfForegroundGray(data) {
+    if (typeof data !== 'string' || !/^\{\\rtf[0-9]+(?=[\\{}\s])/.test(data)) return false;
+    const tables = {normal:null, expanded:null};
+    const used = new Set();
+    let sawVisible = false, closed = false, i = 1;
+    const tableDest = new Set(['colortbl','expandedcolortbl']);
+    const skipDest = new Set(['fonttbl','colortbl','expandedcolortbl','stylesheet','info','pict',
+      'header','headerl','headerr','headerf','footer','footerl','footerr','footerf','footnote',
+      'listtable','listoverridetable','revtbl','rsidtbl','generator','xmlnstbl','themedata',
+      'colorschememapping','latentstyles','datastore','mmathPr']);
+    const isWs = code => code === 9 || code === 10 || code === 11 || code === 12 || code === 13 || code === 32;
+    const root = {cf:0,uc:1,fallback:0,skip:false,awaitDest:false,ignorable:false,table:null,dest:'root'};
+    const stack = [root];
+    function finishSlot(t) {
+      if (t.type === 'normal') {
+        if (t.r === null && t.g === null && t.b === null) t.slots.push(null);
+        else if (t.r !== null && t.g !== null && t.b !== null) t.slots.push({r:t.r,g:t.g,b:t.b});
+        else return false;
+        t.r = t.g = t.b = null;
+        return true;
+      }
+      if (!t.cssrgb && !t.comps.length) t.slots.push(null);
+      else if (t.cssrgb && t.comps.length === 3) t.slots.push({r:t.comps[0],g:t.comps[1],b:t.comps[2]});
+      else return false;
+      t.cssrgb = false;
+      t.comps = [];
+      return true;
+    }
+    function readWord() {
+      const start = i;
+      while (i < data.length && /[A-Za-z]/.test(data[i])) i++;
+      const word = data.slice(start, i).toLowerCase();
+      let num = null;
+      if (data[i] === '-' || (data[i] >= '0' && data[i] <= '9')) {
+        const numStart = i;
+        if (data[i] === '-') i++;
+        const digitsStart = i;
+        while (i < data.length && data[i] >= '0' && data[i] <= '9') i++;
+        if (i === digitsStart) return null;
+        num = Number(data.slice(numStart, i));
+        if (!Number.isSafeInteger(num)) return null;
+      }
+      if (data[i] === ' ') i++;
+      return {word,num};
+    }
+    while (i < data.length) {
+      if (closed) {
+        if (!isWs(data.charCodeAt(i))) return false;
+        i++;
+        continue;
+      }
+      const f = stack[stack.length - 1];
+      const ch = data[i];
+      if (ch === '{') {
+        if (f.table) return false;
+        stack.push({cf:f.cf,uc:f.uc,fallback:0,skip:f.skip,awaitDest:!f.skip,ignorable:false,table:null,dest:null});
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (stack.length === 1) {
+          closed = true;
+          i++;
+          continue;
+        }
+        const done = stack.pop();
+        if (done.table) {
+          const t = done.table;
+          if (t.type === 'normal' ? (t.r !== null || t.g !== null || t.b !== null)
+            : (t.cssrgb || t.comps.length)) return false;
+          if (tables[t.type] !== null) return false;
+          tables[t.type] = t.slots;
+        }
+        i++;
+        continue;
+      }
+      if (ch === '\\') {
+        i++;
+        if (i >= data.length) return false;
+        const c = data[i];
+        if (/[A-Za-z]/.test(c)) {
+          const w = readWord();
+          if (!w) return false;
+          if (f.table) {
+            const t = f.table;
+            if (t.type === 'normal') {
+              if (!['red','green','blue'].includes(w.word) || w.num === null || w.num < 0 || w.num > 255) return false;
+              const key = w.word === 'red' ? 'r' : w.word === 'green' ? 'g' : 'b';
+              if (t[key] !== null) return false;
+              t[key] = w.num;
+            } else if (w.word === 'cssrgb') {
+              if (w.num !== null || t.cssrgb || t.comps.length) return false;
+              t.cssrgb = true;
+            } else if (w.word === 'c') {
+              if (w.num === null || !t.cssrgb || t.comps.length >= 3 || w.num < 0 || w.num > 100000) return false;
+              t.comps.push(w.num);
+            } else return false;
+            continue;
+          }
+          if (f.awaitDest) {
+            f.awaitDest = false;
+            if (tableDest.has(w.word) && stack.length === 2) {
+              const type = w.word === 'colortbl' ? 'normal' : 'expanded';
+              if (tables[type] !== null) return false;
+              f.dest = w.word;
+              f.table = type === 'normal'
+                ? {type,slots:[],r:null,g:null,b:null}
+                : {type,slots:[],cssrgb:false,comps:[]};
+              continue;
+            }
+            if (f.ignorable || skipDest.has(w.word)) { f.skip = true; f.dest = w.word; continue; }
+            f.dest = w.word;
+          }
+          if (f.skip) continue;
+          if (w.word === 'cf') {
+            if (w.num === null || w.num < 0 || w.num > 65535) return false;
+            f.cf = w.num;
+            continue;
+          }
+          if (w.word === 'uc') {
+            if (w.num === null || w.num < 0 || w.num > 1024) return false;
+            f.uc = w.num;
+            continue;
+          }
+          if (w.word === 'u') {
+            if (w.num === null || w.num < -32768 || w.num > 65535) return false;
+            const code = w.num < 0 ? w.num + 65536 : w.num;
+            if (!isWs(code)) { sawVisible = true; used.add(f.cf); }
+            f.fallback = f.uc;
+            continue;
+          }
+          if (w.word === 'plain') { f.cf = 0; f.uc = 1; continue; }
+          if (w.word === 'bin') {
+            if (w.num === null || w.num < 0 || i + w.num > data.length) return false;
+            i += w.num;
+            continue;
+          }
+          continue;
+        }
+        if (c === "'") {
+          i++;
+          const hex = data.slice(i, i + 2);
+          if (!/^[0-9a-fA-F]{2}$/.test(hex)) return false;
+          i += 2;
+          if (f.table) return false;
+          if (f.awaitDest) f.awaitDest = false;
+          if (f.skip) continue;
+          if (f.fallback > 0) { f.fallback--; continue; }
+          if (!isWs(parseInt(hex, 16))) { sawVisible = true; used.add(f.cf); }
+          continue;
+        }
+        i++;
+        if (f.table) return false;
+        if (f.awaitDest) {
+          if (c === '*') { f.ignorable = true; continue; }
+          f.awaitDest = false;
+        }
+        if (f.skip) continue;
+        if (c === '*') continue;
+        if (c === '\\' || c === '{' || c === '}' || c === '_' || c === '-') {
+          sawVisible = true;
+          used.add(f.cf);
+        }
+        continue;
+      }
+      const code = data.charCodeAt(i);
+      i++;
+      if (f.table) {
+        if (code === 59) { if (!finishSlot(f.table)) return false; continue; }
+        if (isWs(code)) continue;
+        return false;
+      }
+      if (f.awaitDest) f.awaitDest = false;
+      if (f.skip) continue;
+      if (f.fallback > 0) { f.fallback--; continue; }
+      if (isWs(code)) continue;
+      sawVisible = true;
+      used.add(f.cf);
+    }
+    if (!closed || stack.length !== 1 || !sawVisible || !used.size) return false;
+    for (const index of used) {
+      if (!Number.isSafeInteger(index) || index <= 0) return false;
+      if (tables.expanded && index < tables.expanded.length && tables.expanded[index]) {
+        const c = tables.expanded[index];
+        if (c.r !== 60000 || c.g !== 60000 || c.b !== 60000) return false;
+        continue;
+      }
+      if (tables.normal && index < tables.normal.length && tables.normal[index]) {
+        const c = tables.normal[index];
+        if (c.r !== 153 || c.g !== 153 || c.b !== 153) return false;
+        continue;
+      }
+      return false;
+    }
+    return true;
   }
   function insert(n,wrapped,s,i) {
     const end = comments(n).length;
