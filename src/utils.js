@@ -3681,7 +3681,9 @@ class KnowledgeBaseTemplate {
     // })
 
     stepStart = this._makeCardPerfNow();
-    this.handleDefinitionPropositionLinks(note, lockedNoteType) // 处理定义-命题/例子之间的链接
+    if (options.linkParentNote !== false) {
+      this.handleDefinitionPropositionLinks(note, lockedNoteType) // 处理定义-命题/例子之间的链接
+    }
     this._recordMakeCardPerf(perf, "handleDefinitionPropositionLinks", stepStart);
     // KnowledgeBaseUtils.log("完成 handleDefinitionPropositionLinks", "templateMergedCardMake", {
     //   step: "handleDefinitionPropositionLinks",

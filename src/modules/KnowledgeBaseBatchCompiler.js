@@ -44,6 +44,7 @@ var KnowledgeBaseBatchCompiler = (() => {
     fields(job,'schemaVersion jobId studySetId controlNoteId templateName chunkSizeCards requireMainDocument allowSummary cards backlinks');
     need(['schemaVersion','jobId','studySetId','controlNoteId'].every(k => job[k] === identity[k]),'IDENTITY_MISMATCH');
     need(job.requireMainDocument === true && job.allowSummary === false &&
+      typeof job.templateName === 'string' &&
       Object.prototype.hasOwnProperty.call(roleColors, job.templateName));
     need(Array.isArray(job.backlinks) && !job.backlinks.length,'UNSUPPORTED_MODE');
     need(Array.isArray(job.cards) && job.cards.length);
@@ -507,6 +508,12 @@ var KnowledgeBaseBatchCompiler = (() => {
         need(nonempty(cardKey) && nonempty(cardOpId) && !byKey.has(cardKey) && !ops.has(cardOpId),'DUPLICATE_KEY');
         need(nonempty(card.title) && [0,2,3,5,7,9,10,12].includes(card.colorIndex) && card.fillIndex === 2);
         need(card.colorIndex === roleColors[job.templateName],'INVALID_PAYLOAD');
+        const trimmed = card.title.trim();
+        const titleRole = trimmed.match(/^【(命题|定义|例子?|反例|思想方法|问题|思路|归类)(?:\s*(?:>>|[:：])|】)/);
+        if (titleRole) {
+          const role = titleRole[1] === '例' ? '例子' : titleRole[1];
+          need(role === job.templateName,'INVALID_PAYLOAD');
+        }
         const parent = byKey.get(parentRefCardKey);
         need((nonempty(parentNoteId) && parentRefCardKey == null) || (parentNoteId == null && parent),'TOPOLOGY');
         if (parentNoteId) guardParent(card,target(parentNoteId));

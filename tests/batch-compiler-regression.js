@@ -183,6 +183,35 @@ test('example role rejects mismatched card colors',()=>{
     assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
   }
 });
+test('non-string templateName array is rejected',()=>{
+  const f=fixture(1,{templateName:['命题']});
+  const r=f.run();
+  assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+  assert.equal(r.status,'rejected');
+  assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+});
+test('formal title role must match templateName regardless of leading whitespace',()=>{
+  for (const [opts,title] of [
+    [{templateName:'命题',colorIndex:10},'  【例子 >> 极限】测试'],
+    [{templateName:'例子',colorIndex:7},'【命题 >> 极限】测试'],
+    [{templateName:'例子',colorIndex:7},'【定义 >> 极限】测试'],
+  ]) {
+    const f=fixture(1,{...opts,types:bothTemplates});
+    f.cards[0].title=title;
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
+});
+test('formal title role matching templateName is accepted',()=>{
+  const f=fixture(1,{templateName:'例子',colorIndex:7,slots:exampleSlots,types:bothTemplates});
+  f.cards[0].title='【例子 >> 极限】测试';
+  const r=f.run();
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.status,'completed');
+  assert.deepEqual(f.templateIds,['e']);
+});
 for (const [rtf,code] of [[undefined,'NATIVE_TEMPLATE_RTF_MISSING'],['{\\rtf1 other}','TEMPLATE_RTF_MISMATCH']]) {
   test(code,()=>{
     const f=fixture(1);

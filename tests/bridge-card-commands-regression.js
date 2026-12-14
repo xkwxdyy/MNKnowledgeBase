@@ -1189,3 +1189,118 @@ test('makeCardFromBroadcast passes linkParentNote through makeCard to templateMe
     }
   }
 });
+
+function definitionLinkChainFixture() {
+  const templateMerged = sourceBetween(
+    '  static templateMergedCardMake(note,',
+    '  /**\n   * 处理定义卡片与命题/例子卡片之间的链接',
+  );
+  const makeCard = sourceBetween('  static makeCard(note,', '  /**\n   * 已合并模板的卡片制卡');
+  const handleLinks = sourceBetween(
+    '  static handleDefinitionPropositionLinks(note,',
+    '  /**\n   * 是否已经链接广义父卡片了',
+  );
+  const calls = { linkParentNote: [], moveField: [], appended: [] };
+  const ctx = vm.createContext({
+    calls,
+    KnowledgeBaseUtils: { log() {}, addErrorLog() {} },
+    KnowledgeBaseDefinitionConcept: { getRuntime: () => ({ deferMakeCard: () => false }) },
+  });
+  vm.runInContext(`globalThis.Template = class {
+    static types = {归类:{colorIndex:0},命题:{colorIndex:10},例子:{colorIndex:7}};
+    static withImportedTemplateRepair(){ return {handled:false}; }
+    static getMakeCardReviewPolicy(){ return {allowed:false,reason:'test'}; }
+    static assertSynchronousMakeAvailable(){}
+    static checkExcerptShellLocation(){}
+    static getExistingDefinitionPropositionParent(){ return null; }
+    static assertMakeCardTemplateAvailable(){}
+    static _beginMakeCardPerf(){ return {}; }
+    static _makeCardPerfNow(){ return 0; }
+    static _recordMakeCardPerf(){}
+    static _finishMakeCardPerf(){}
+    static getQuickReadingMakeCardPolicy(){ return {mode:'full'}; }
+    static getNoteType(note){ return note && note.type || null; }
+    static getNoteTypeByColor(color){ return color===7?'例子':color===10?'命题':null; }
+    static isIntermediateKnowledge(){ return false; }
+    static isOldTemplateCard(){ return false; }
+    static hasCompleteMakeCardFields(){ return false; }
+    static refreshNotes(){}
+    static sanitizeNoteCommentsForMake(){}
+    static renewNote(note){ return note; }
+    static mergeTemplateAndAutoMoveNoteContent(){}
+    static changeTitle(){}
+    static changeNoteColor(){}
+    static moveClassificationLinksFromApplicationToRelatedField(){}
+    static linkParentNote(note,force,accumulate,noteType){
+      calls.linkParentNote.push({noteId:note.noteId,force,accumulate,noteType});
+    }
+    static autoMoveNewContent(){}
+    static moveTaskCardLinksToRelatedField(){}
+    static moveSummaryLinksToTop(){}
+    static ensureProofLinkedNotesApplicationLinks(){}
+    static cleanupMakeCardClassificationLinkFields(){}
+    static queueIntermediateKnowledgeCompletion(){}
+    static syncFinalMakeCardIndex(){ return {success:true}; }
+    static completeIntermediateKnowledge(){}
+    static shouldSuppressQuickReadingDefinitionIndexHUD(){ return false; }
+    static runUndoGroupingWithoutGlobalDBRefresh(fn){ return fn(); }
+    static getNoteIndexInAnotherNote(note,anotherNote){
+      return (anotherNote.comments || []).findIndex(c => c.type === 'linkComment' && c.text === note.noteId);
+    }
+    static moveCommentsArrToField(note,indexArr,field,toBottom){
+      calls.moveField.push({noteId:note.noteId,indexArr:Array.from(indexArr),field,toBottom});
+      return true;
+    }
+    ${handleLinks}
+    ${templateMerged}
+    ${makeCard}
+  };`, ctx);
+  return { Template: ctx.Template, calls };
+}
+
+test('linkParentNote=false skips definition mutual links on both ends for real parent-child pairs', () => {
+  const pairs = [
+    ['定义','例子',7],
+    ['定义','命题',10],
+    ['例子','定义',5],
+    ['命题','定义',5],
+  ];
+  for (const [parentType,childType,childColor] of pairs) {
+    for (const [params,expectLinked] of [
+      [{ linkParentNote:false },false],
+      [{ linkParentNote:true },true],
+      [{},true],
+    ]) {
+      const { Template, calls } = definitionLinkChainFixture();
+      const makeNote = (noteId,type,colorIndex) => ({
+        noteId,notebookId:'STUDY',type,colorIndex,comments:[],
+        appendNoteLink(other,linkType){
+          calls.appended.push({from:noteId,to:other.noteId,linkType});
+          this.comments.push({type:'linkComment',text:other.noteId,linkType});
+        },
+      });
+      const parent = makeNote('PARENT',parentType,parentType==='例子'?7:parentType==='命题'?10:5);
+      const child = makeNote('TARGET',childType,childColor);
+      child.parentNote = parent;
+      const result = mod.makeCardFromBroadcast(child, {
+        addToReview:false,
+        reviewEverytime:false,
+        ...params,
+      }, true, Template);
+      assert.equal(result,child);
+      const childLinks = child.comments.filter(c => c.type === 'linkComment');
+      const parentLinks = parent.comments.filter(c => c.type === 'linkComment');
+      if (!expectLinked) {
+        assert.equal(childLinks.length,0,`${parentType}->${childType} child links`);
+        assert.equal(parentLinks.length,0,`${parentType}->${childType} parent links`);
+        assert.equal(calls.appended.length,0);
+        assert.equal(calls.linkParentNote.length,0);
+      } else {
+        assert.deepEqual(childLinks.map(c => c.text),['PARENT']);
+        assert.deepEqual(parentLinks.map(c => c.text),['TARGET']);
+        assert.equal(calls.appended.length,2);
+        assert.deepEqual(calls.linkParentNote.map(c => [c.noteId,c.noteType]),[['TARGET',childType]]);
+      }
+    }
+  }
+});
