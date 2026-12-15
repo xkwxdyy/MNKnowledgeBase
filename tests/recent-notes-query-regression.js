@@ -145,6 +145,44 @@ for (const getNotebookById of [() => null, () => nsn(), () => ({ notes: 42 }), (
 assert.throws(() => query.query({}, { getNotebookById: () => notebook, now: () => startMs }),
   /BRIDGE_RECENT_NOTES_STUDY_SET_NOT_FOUND/);
 
+// Accessor and method failures on container or card fields fail closed instead of
+// returning an empty or partial success result with a fresh cursor.
+for (const [label, makeNote] of [
+  ['noteId getter throws', () => ({ notebookId: 'book-1', get noteId() { throw new Error('boom'); } })],
+  ['hidden getter throws', () => ({ noteId: 't-hidden', notebookId: 'book-1', get hidden() { throw new Error('boom'); } })],
+  ['groupNoteId getter throws', () => ({ noteId: 't-group', notebookId: 'book-1', get groupNoteId() { throw new Error('boom'); } })],
+  ['notebookId getter throws', () => ({ noteId: 't-notebook', get notebookId() { throw new Error('boom'); } })],
+  ['flashcard getter throws', () => ({ noteId: 't-flash', notebookId: 'book-1', get flashcard() { throw new Error('boom'); } })],
+  ['parentNote getter throws', () => ({ noteId: 't-parent', notebookId: 'book-1', get parentNote() { throw new Error('boom'); } })],
+  ['parentNote.noteId getter throws', () => ({ noteId: 't-parent-id', notebookId: 'book-1',
+    parentNote: { get noteId() { throw new Error('boom'); } } })],
+  ['noteTitle getter throws', () => ({ noteId: 't-title', notebookId: 'book-1', get noteTitle() { throw new Error('boom'); } })],
+  ['colorIndex getter throws', () => ({ noteId: 't-color', notebookId: 'book-1', get colorIndex() { throw new Error('boom'); } })],
+  ['fillIndex getter throws', () => ({ noteId: 't-fill', notebookId: 'book-1', get fillIndex() { throw new Error('boom'); } })],
+  ['createDate getter throws', () => ({ noteId: 't-create', notebookId: 'book-1', get createDate() { throw new Error('boom'); } })],
+  ['modifiedDate getter throws', () => ({ noteId: 't-modified', notebookId: 'book-1', get modifiedDate() { throw new Error('boom'); } })],
+  ['timeIntervalSince1970 getter throws', () => ({ noteId: 't-date-prop', notebookId: 'book-1',
+    modifiedDate: { get timeIntervalSince1970() { throw new Error('boom'); } } })],
+  ['timeIntervalSince1970 method throws', () => ({ noteId: 't-date-method', notebookId: 'book-1',
+    modifiedDate: { timeIntervalSince1970() { throw new Error('boom'); } } })],
+]) {
+  assert.throws(() => query.query({ studySetId: 'book-1' }, {
+    getNotebookById: () => ({ notes: [makeNote()] }),
+    now: () => startMs,
+  }), /BRIDGE_RECENT_NOTES_READ_FAILED/, label);
+}
+for (const [label, container] of [
+  ['container count value getter throws', { get count() { throw new Error('boom'); }, objectAtIndex: () => null }],
+  ['container count method throws', { count() { throw new Error('boom'); }, objectAtIndex: () => null }],
+  ['container length getter throws', { get length() { throw new Error('boom'); } }],
+  ['container objectAtIndex throws', { count: 2, objectAtIndex() { throw new Error('boom'); } }],
+]) {
+  assert.throws(() => query.query({ studySetId: 'book-1' }, {
+    getNotebookById: () => ({ notes: container }),
+    now: () => startMs,
+  }), /BRIDGE_RECENT_NOTES_READ_FAILED/, label);
+}
+
 // modifiedSinceIso accepts cards newer by modification time or by creation time, with >=.
 const modifiedHit = run({ modifiedSinceIso: '2026-12-15T04:00:00.000Z' });
 assert.deepEqual(modifiedHit.items.map(item => item.noteId), ['c3', 'c1', 'c2', 'c5', 'c4', 'c12']);
@@ -317,8 +355,9 @@ function makeHarness({ notebooks = new Map(), anchorId = 'anchor', summary = fal
     },
   };
   const owner = {};
+  const context = { studySetId: 'book-1', database: 'test-db' };
   const deps = {
-    context: () => ({ studySetId: 'book-1', database: 'test-db' }),
+    context: () => context,
     receiptPath: (_, rpcId) => rpcId,
     readReceipt: id => journal.get(id) || null,
     writeReceipt: (id, value) => journal.set(id, structuredClone(value)),
@@ -334,6 +373,9 @@ function makeHarness({ notebooks = new Map(), anchorId = 'anchor', summary = fal
     state.bridgeRpcPending = '1';
     state.bridgeRpcStatus = 'pending';
     state.bridgeRpcMessage = message;
+    return bridge.runCardCommandForNote(owner, bridge.COMMAND_ID, anchorId, deps);
+  }
+  function replay() {
     return bridge.runCardCommandForNote(owner, bridge.COMMAND_ID, anchorId, deps);
   }
   function receipt() {
@@ -357,7 +399,7 @@ function makeHarness({ notebooks = new Map(), anchorId = 'anchor', summary = fal
     assert.deepEqual(parsed, journal.get(state.bridgeRpcId));
     return { receipt: parsed, raw, chunkCount: count };
   }
-  return { state, journal, writes, errors, counters, queryCalls, start, receipt, anchor, deps, owner };
+  return { state, journal, writes, errors, counters, queryCalls, start, replay, receipt, anchor, deps, owner, context };
 }
 
 // End-to-end control-card flow through CardCommands + Results + the default query injection.
@@ -463,6 +505,147 @@ try {
     assert.equal(harness.state.bridgeRpcResultChunkCount, '0');
     assert.equal(Object.keys(harness.state).some(key => /Chunk\d+$/.test(key)), false);
     assert.deepEqual(harness.counters, { savedb: 0, refresh: 0, focus: 0 });
+  }
+
+  // P1-1: cross-study-set success receipts must replay by the original rpcId
+  // after a lost receipt, and stay bound to the control card's study set.
+  {
+    const harness = makeHarness({ notebooks });
+    const message = 'mnknowledgebase?action=queryRecentNotes&noteId=anchor&studySetId=large-book&limit=500';
+    assert.equal(harness.start(message), true);
+    const first = harness.receipt();
+    const rpcId = harness.state.bridgeRpcId;
+    assert.ok(first.chunkCount > 1);
+    assert.equal(first.receipt.state, 'completed');
+    assert.equal(first.receipt.studySetId, 'large-book');
+    assert.equal(first.receipt.controlStudySetId, 'book-1');
+    assert.equal(first.receipt.returnedCount, 500);
+    assert.equal(harness.queryCalls.count, 1);
+
+    delete harness.state.bridgeRpcResultId;
+    harness.state.bridgeRpcPending = '1';
+    harness.state.bridgeRpcStatus = 'pending';
+    assert.equal(harness.state.bridgeRpcId, rpcId);
+    assert.equal(harness.state.bridgeRpcMessage, message);
+    assert.equal(bridge.queryCardCommandsForNote(harness.owner, 'anchor', harness.deps).length, 1);
+
+    assert.equal(harness.replay(), true);
+    assert.equal(harness.state.bridgeRpcId, rpcId);
+    const replayed = harness.receipt();
+    assert.equal(harness.queryCalls.count, 1);
+    assert.equal(replayed.raw, first.raw);
+    assert.equal(replayed.chunkCount, first.chunkCount);
+    assert.deepEqual(replayed.receipt, first.receipt);
+    assert.equal(replayed.receipt.studySetId, 'large-book');
+    assert.equal(replayed.receipt.controlStudySetId, 'book-1');
+    assert.equal(harness.state.bridgeRpcStatus, 'completed');
+    assert.equal(bridge.queryCardCommandsForNote(harness.owner, 'anchor', harness.deps).length, 0);
+    assert.deepEqual(harness.counters, { savedb: 0, refresh: 0, focus: 0 });
+    assert.deepEqual(harness.errors, []);
+  }
+
+  // Same-study-set replay remains a valid control comparison.
+  {
+    const harness = makeHarness({ notebooks });
+    const message = 'mnknowledgebase?action=queryRecentNotes&noteId=anchor&studySetId=book-1';
+    assert.equal(harness.start(message), true);
+    const first = harness.receipt();
+    const rpcId = harness.state.bridgeRpcId;
+    assert.equal(first.receipt.studySetId, 'book-1');
+    assert.equal(first.receipt.controlStudySetId, 'book-1');
+    assert.equal(harness.queryCalls.count, 1);
+
+    delete harness.state.bridgeRpcResultId;
+    harness.state.bridgeRpcPending = '1';
+    harness.state.bridgeRpcStatus = 'pending';
+    assert.equal(harness.replay(), true);
+    const replayed = harness.receipt();
+    assert.equal(harness.state.bridgeRpcId, rpcId);
+    assert.equal(harness.queryCalls.count, 1);
+    assert.equal(replayed.raw, first.raw);
+    assert.deepEqual(replayed.receipt, first.receipt);
+    assert.deepEqual(harness.counters, { savedb: 0, refresh: 0, focus: 0 });
+    assert.deepEqual(harness.errors, []);
+  }
+
+  // Switching the control card context to another study set must reject replay
+  // for the same rpcId and message instead of republishing the old receipt.
+  {
+    const harness = makeHarness({ notebooks });
+    const message = 'mnknowledgebase?action=queryRecentNotes&noteId=anchor&studySetId=large-book&limit=500';
+    assert.equal(harness.start(message), true);
+    const first = harness.receipt();
+    const rpcId = harness.state.bridgeRpcId;
+
+    delete harness.state.bridgeRpcResultId;
+    harness.state.bridgeRpcPending = '1';
+    harness.state.bridgeRpcStatus = 'pending';
+    harness.context.studySetId = 'book-2';
+    harness.anchor.notebookId = 'book-2';
+    assert.equal(bridge.queryCardCommandsForNote(harness.owner, 'anchor', harness.deps).length, 0);
+    assert.equal(harness.replay(), false);
+    assert.equal(harness.state.bridgeRpcId, rpcId);
+    assert.equal(harness.state.bridgeRpcPending, '1');
+    assert.equal(harness.state.bridgeRpcResultId, undefined);
+    assert.equal(harness.state.bridgeRpcMessage, message);
+    assert.equal(harness.queryCalls.count, 1);
+    assert.deepEqual(harness.journal.get(rpcId), first.receipt);
+    assert.deepEqual(harness.errors, []);
+  }
+
+  // P1-2: container and critical field read failures must fail closed through
+  // the control-card channel without ok:true or a new serverNowIso cursor.
+  {
+    const brokenNotesBook = {};
+    Object.defineProperty(brokenNotesBook, 'notes', {
+      enumerable: true,
+      get() { throw new Error('injected notes getter failure'); },
+    });
+    const failingNotebooks = new Map([
+      ['broken-notes-book', brokenNotesBook],
+      ['broken-index-book', { notes: {
+        count: () => 2,
+        objectAtIndex(index) {
+          if (index === 1) throw new Error('injected objectAtIndex failure');
+          return { noteId: 'ok-card', notebookId: 'broken-index-book', noteTitle: '正常', colorIndex: 0,
+            fillIndex: 1, parentNote: null,
+            createDate: '2026-12-15T05:00:00.000Z', modifiedDate: '2026-12-15T05:00:00.000Z' };
+        },
+      } }],
+      ['broken-modified-book', { notes: [{
+        noteId: 'bad-modified', notebookId: 'broken-modified-book', noteTitle: '坏字段',
+        get modifiedDate() { throw new Error('injected modifiedDate getter failure'); },
+      }] }],
+      ['broken-title-book', { notes: [{
+        noteId: 'bad-title', notebookId: 'broken-title-book',
+        get noteTitle() { throw new Error('injected noteTitle getter failure'); },
+      }] }],
+      ['broken-hidden-book', { notes: [{
+        noteId: 'bad-hidden', notebookId: 'broken-hidden-book',
+        get hidden() { throw new Error('injected hidden getter failure'); },
+      }] }],
+    ]);
+    for (const [label, studySetId] of [
+      ['book.notes getter throws', 'broken-notes-book'],
+      ['NSArray count=2 objectAtIndex(1) throws', 'broken-index-book'],
+      ['modifiedDate getter throws', 'broken-modified-book'],
+      ['noteTitle getter throws', 'broken-title-book'],
+      ['hidden getter throws', 'broken-hidden-book'],
+    ]) {
+      const harness = makeHarness({ notebooks: failingNotebooks });
+      const message = 'mnknowledgebase?action=queryRecentNotes&noteId=anchor&studySetId=' + studySetId;
+      assert.equal(harness.start(message), false, label);
+      const { receipt } = harness.receipt();
+      assert.equal(receipt.state, 'error', label);
+      assert.equal(receipt.errorCode, 'BRIDGE_RECENT_NOTES_READ_FAILED', label);
+      assert.equal('ok' in receipt, false, label);
+      assert.equal('serverNowIso' in receipt, false, label);
+      assert.equal(receipt.resultNoteId, null, label);
+      assert.equal(receipt.studySetId, 'book-1', label);
+      assert.equal(receipt.controlStudySetId, 'book-1', label);
+      assert.equal(harness.queryCalls.count, 1, label);
+      assert.deepEqual(harness.counters, { savedb: 0, refresh: 0, focus: 0 }, label);
+    }
   }
 
   {

@@ -60,10 +60,16 @@ var KnowledgeBaseBridgeResults = (() => {
     return supported(action) ? action : null;
   }
   function canReplay(request, anchorId, previous) {
-    return Boolean(request.message && previous && previous.rpcId === request.rpcId &&
-      previous.requestMessage === request.message && previous.action === request.params.action &&
-      previous.anchorNoteId === anchorId && previous.studySetId === request.context.studySetId &&
-      (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state));
+    if (!request.message || !previous || previous.rpcId !== request.rpcId ||
+        previous.requestMessage !== request.message || previous.action !== request.params.action ||
+        previous.anchorNoteId !== anchorId) return false;
+    if (request.params.action === 'queryRecentNotes') {
+      if ((previous.controlStudySetId ?? previous.studySetId) !== request.context.studySetId) return false;
+      if (previous.state === 'completed' && previous.studySetId !== request.params.studySetId) return false;
+    } else if (previous.studySetId !== request.context.studySetId) {
+      return false;
+    }
+    return (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state);
   }
   function excerptWorkflow() {
     return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
@@ -85,6 +91,7 @@ var KnowledgeBaseBridgeResults = (() => {
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
     const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId ?? null,studySetId:context.studySetId};
+    if (params.action === 'queryRecentNotes') base.controlStudySetId = context.studySetId;
     if (params.action === 'batchCompileCards') {
       base.compileRpcId = rpcId;
       base.payloadSha256 = params.payloadSha256 ?? null;

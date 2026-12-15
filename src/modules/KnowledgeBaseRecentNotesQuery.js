@@ -22,13 +22,17 @@ var KnowledgeBaseRecentNotesQuery = (() => {
     return false;
   }
 
-  const read = (obj, key) => {
-    try { return obj ? obj[key] : undefined; } catch (_) { return undefined; }
+  // Reading any critical card field or container member must distinguish a real
+  // null/undefined/NSNull value from an accessor that throws: the former keeps
+  // the existing empty semantics, the latter fails the whole query closed.
+  const readField = (obj, key) => {
+    if (!obj) return undefined;
+    try { return obj[key]; } catch (_) { return fail('READ_FAILED'); }
   };
 
   function text(value) {
     if (value === null || value === undefined || isNSNullLike(value)) return '';
-    try { return String(value); } catch (_) { return ''; }
+    try { return String(value); } catch (_) { return fail('READ_FAILED'); }
   }
 
   function finiteInt(raw) {
@@ -45,24 +49,31 @@ var KnowledgeBaseRecentNotesQuery = (() => {
 
   function toEpochMs(raw) {
     if (raw === null || raw === undefined || isNSNullLike(raw)) return null;
-    if (raw instanceof Date ||
-        (typeof raw === 'object' && typeof raw.getTime === 'function' &&
-         Object.prototype.toString.call(raw) === '[object Date]')) {
-      const value = raw.getTime();
-      return validEpochMs(value) ? value : null;
-    }
     if (typeof raw === 'object') {
-      try {
-        const interval = raw.timeIntervalSince1970;
-        if (typeof interval === 'function') {
-          const ms = Math.round(interval.call(raw) * 1000);
-          return validEpochMs(ms) ? ms : null;
-        }
-        if (typeof interval === 'number') {
-          const ms = Math.round(interval * 1000);
-          return validEpochMs(ms) ? ms : null;
-        }
-      } catch (_) { return null; }
+      let dateLike = raw instanceof Date;
+      if (!dateLike) {
+        try {
+          dateLike = typeof raw.getTime === 'function' &&
+            Object.prototype.toString.call(raw) === '[object Date]';
+        } catch (_) { fail('READ_FAILED'); }
+      }
+      if (dateLike) {
+        let value;
+        try { value = raw.getTime(); } catch (_) { fail('READ_FAILED'); }
+        return validEpochMs(value) ? value : null;
+      }
+      let interval;
+      try { interval = raw.timeIntervalSince1970; } catch (_) { fail('READ_FAILED'); }
+      if (typeof interval === 'function') {
+        let seconds;
+        try { seconds = interval.call(raw); } catch (_) { fail('READ_FAILED'); }
+        const ms = Math.round(seconds * 1000);
+        return validEpochMs(ms) ? ms : null;
+      }
+      if (typeof interval === 'number') {
+        const ms = Math.round(interval * 1000);
+        return validEpochMs(ms) ? ms : null;
+      }
       return null;
     }
     if (typeof raw === 'string') {
@@ -73,18 +84,18 @@ var KnowledgeBaseRecentNotesQuery = (() => {
   }
 
   function parentNoteIdOf(note) {
-    const parent = read(note, 'parentNote');
+    const parent = readField(note, 'parentNote');
     if (parent === null || parent === undefined || isNSNullLike(parent)) return null;
-    const rawId = read(parent, 'noteId');
+    const rawId = readField(parent, 'noteId');
     if (rawId === null || rawId === undefined || isNSNullLike(rawId)) return null;
     const id = text(rawId);
     return id === '' ? null : id;
   }
 
   function titleOf(note) {
-    const raw = read(note, 'noteTitle');
+    const raw = readField(note, 'noteTitle');
     if (raw === null || raw === undefined || isNSNullLike(raw)) return '';
-    try { return String(raw); } catch (_) { return ''; }
+    try { return String(raw); } catch (_) { return fail('READ_FAILED'); }
   }
 
   function optionalTimeMs(raw, code) {
@@ -98,12 +109,12 @@ var KnowledgeBaseRecentNotesQuery = (() => {
     if (raw === null || raw === undefined || isNSNullLike(raw)) return 'empty';
     if (Array.isArray(raw)) return 'array';
     if (typeof raw !== 'object') return null;
-    if (typeof raw.objectAtIndex === 'function') {
-      const count = read(raw, 'count');
+    if (typeof readField(raw, 'objectAtIndex') === 'function') {
+      const count = readField(raw, 'count');
       if (typeof count === 'function' || typeof count === 'number') return 'nsarray';
       return null;
     }
-    const length = read(raw, 'length');
+    const length = readField(raw, 'length');
     return Number.isSafeInteger(length) && length >= 0 ? 'arraylike' : null;
   }
 
@@ -147,22 +158,20 @@ var KnowledgeBaseRecentNotesQuery = (() => {
     const serverNowIso = new Date(startedMs).toISOString();
 
     let rawNotes;
-    try { rawNotes = read(book, 'notes'); } catch (_) { fail('STUDY_SET_NOT_FOUND'); }
+    try { rawNotes = book.notes; } catch (_) { fail('READ_FAILED'); }
     const shape = notesShape(rawNotes);
     if (shape === null) fail('STUDY_SET_NOT_FOUND');
 
     let count = 0;
     if (shape === 'array' || shape === 'arraylike') {
-      count = rawNotes.length;
+      try { count = rawNotes.length; } catch (_) { fail('READ_FAILED'); }
     } else if (shape === 'nsarray') {
+      let rawCount;
       try {
-        const rawCount = typeof rawNotes.count === 'function' ? rawNotes.count() : rawNotes.count;
-        if (!Number.isSafeInteger(rawCount) || rawCount < 0) fail('STUDY_SET_NOT_FOUND');
-        count = rawCount;
-      } catch (error) {
-        if (/^BRIDGE_RECENT_NOTES_/.test(String(error && error.message || error))) throw error;
-        fail('STUDY_SET_NOT_FOUND');
-      }
+        rawCount = typeof rawNotes.count === 'function' ? rawNotes.count() : rawNotes.count;
+      } catch (_) { fail('READ_FAILED'); }
+      if (!Number.isSafeInteger(rawCount) || rawCount < 0) fail('STUDY_SET_NOT_FOUND');
+      count = rawCount;
     }
 
     const modifiedSinceMs = optionalTimeMs(p.modifiedSinceIso, 'INVALID_MODIFIED_SINCE');
@@ -189,27 +198,27 @@ var KnowledgeBaseRecentNotesQuery = (() => {
       let note;
       try {
         note = shape === 'nsarray' ? rawNotes.objectAtIndex(index) : rawNotes[index];
-      } catch (_) { continue; }
+      } catch (_) { fail('READ_FAILED'); }
       if (!note || typeof note !== 'object' || isNSNullLike(note)) continue;
 
-      const rawNoteId = read(note, 'noteId');
+      const rawNoteId = readField(note, 'noteId');
       if (typeof rawNoteId !== 'string' || rawNoteId.trim() === '') continue;
       const noteId = rawNoteId;
       if (seen.has(noteId)) fail('AMBIGUOUS_NOTE');
       seen.add(noteId);
 
-      if (read(note, 'hidden') === true) continue;
-      if (text(read(note, 'groupNoteId')) !== '') continue;
-      const notebookId = text(read(note, 'notebookId'));
+      if (readField(note, 'hidden') === true) continue;
+      if (text(readField(note, 'groupNoteId')) !== '') continue;
+      const notebookId = text(readField(note, 'notebookId'));
       if (notebookId.startsWith('DELETED_')) continue;
       if (notebookId !== '' && notebookId !== studySetId) continue;
-      if (read(note, 'flashcard') === true) continue;
+      if (readField(note, 'flashcard') === true) continue;
 
       totalNoteCount++;
-      const createdMs = toEpochMs(read(note, 'createDate'));
-      const modifiedMs = toEpochMs(read(note, 'modifiedDate'));
+      const createdMs = toEpochMs(readField(note, 'createDate'));
+      const modifiedMs = toEpochMs(readField(note, 'modifiedDate'));
       const effectiveModifiedMs = modifiedMs !== null ? modifiedMs : createdMs;
-      const colorIndex = finiteInt(read(note, 'colorIndex'));
+      const colorIndex = finiteInt(readField(note, 'colorIndex'));
 
       if (colorSet && (colorIndex === null || !colorSet.has(colorIndex))) continue;
       if (modifiedSinceMs !== null) {
@@ -224,7 +233,7 @@ var KnowledgeBaseRecentNotesQuery = (() => {
         parentNoteId: parentNoteIdOf(note),
         title: titleOf(note),
         colorIndex,
-        fillIndex: finiteInt(read(note, 'fillIndex')),
+        fillIndex: finiteInt(readField(note, 'fillIndex')),
         createMs: createdMs,
         modifyMs: modifiedMs,
         sortModified: effectiveModifiedMs,
