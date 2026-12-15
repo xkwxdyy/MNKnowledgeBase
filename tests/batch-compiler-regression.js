@@ -67,13 +67,17 @@ function fixture(count=10, opts={}) {
           rtf:f.grayRtf(text)});
       }};
   }
-  const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template'),e:note('e','example template')};
+  const notes = {p:note('p','parent'),c:note('c','control'),t:note('t','template'),
+    e:note('e','example template'),r:note('r','counterexample template')};
   notes.t.comments = ['证明','相关思考','关键词 ','相关链接','应用'].map(text=>({
     type:'HtmlNote',text,rtf:'{\\rtf1 '+text+'}'}));
   notes.t.comments[2].medialst = [];
   notes.e.comments = ['证明','相关思考','关键词 ','相关链接','应用'].map(text=>({
     type:'HtmlNote',text,rtf:'{\\rtf1 example '+text+'}'}));
   notes.e.comments[2].medialst = [];
+  notes.r.comments = ['反例','相关思考','关键词 ','相关链接','应用'].map(text=>({
+    type:'HtmlNote',text,rtf:'{\\rtf1 counterexample '+text+'}'}));
+  notes.r.comments[2].medialst = [];
   notes.c.options = {[bridge.ADDON_OPTIONS_KEY]:values};
   notes.c.setAddonValueForKey = (v,k)=>{
     writes.push(k);
@@ -138,6 +142,108 @@ const exampleSlots = [
   {kind:'markdown',role:'应用',text:'应用：用于检验例子卡原生批编译。'},
 ];
 const bothTemplates = {命题:{templateNoteId:'t'},例子:{templateNoteId:'e'}};
+const allTemplates = {命题:{templateNoteId:'t'},例子:{templateNoteId:'e'},反例:{templateNoteId:'r'}};
+const counterexampleSlots = [
+  {kind:'markdown',role:'陈述',text:'设数列 $a_n$ 满足题设条件，考察结论是否成立。'},
+  {kind:'template_header',headerText:'反例'},
+  {kind:'markdown',role:'反例',text:'反例：取 $a_n=(-1)^n$，题设条件成立而结论不成立。'},
+  {kind:'template_header',headerText:'相关思考'},
+  {kind:'markdown',role:'相关思考',text:'相关思考：反例说明条件不可削弱。'},
+  {kind:'rich_gray',role:'关键词',text:'关键词：反例、条件必要性、收敛'},
+  {kind:'template_header',headerText:'相关链接'},
+  {kind:'markdown',role:'相关链接',text:'- [相关命题](marginnote4app://note/PARENT)'},
+  {kind:'template_header',headerText:'应用'},
+  {kind:'markdown',role:'应用',text:'应用：用于检验反例卡原生批编译。'},
+];
+test('counterexample card compiles with the native counterexample template and full style audit',()=>{
+  const f=fixture(1,{templateName:'反例',colorIndex:3,slots:counterexampleSlots,types:allTemplates});
+  f.cards[0].title='【反例 >> 数列收敛】条件不可削弱';
+  const r=f.run();
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.status,'completed');
+  assert.deepEqual(f.templateIds,[allTemplates['反例'].templateNoteId]);
+  assert.notEqual(allTemplates['反例'].templateNoteId,allTemplates['命题'].templateNoteId);
+  assert.notEqual(allTemplates['反例'].templateNoteId,allTemplates['例子'].templateNoteId);
+  assert.equal(f.cards[0].colorIndex,3);
+  assert.equal(f.cards[0].fillIndex,2);
+  const created=f.notes.n1;
+  assert.equal(created.colorIndex,3);
+  assert.equal(created.fillIndex,2);
+  const card=r.cards[0];
+  assert.equal(card.stage,'verified');
+  assert.equal(card.slotCount,10);
+  assert.equal(card.contentSha256,f.expected);
+  assert.deepEqual(card.styleAudit,{templateRtfVerified:true,headerRtfCount:4,
+    headerRtfMatched:4,keywordGrayVerified:true,markdownAllTrue:true});
+  const comments=created.comments;
+  assert.equal(comments.length,10);
+  assert.equal(comments[1].type,'HtmlNote');
+  assert.equal(comments[1].text,'反例');
+  assert.ok(comments.every(c=>!c.text.includes('证明')));
+  assert.equal(comments.filter(c=>c.text.trim()==='关键词').length,0);
+  assert.equal(comments[5].text,'关键词：反例、条件必要性、收敛');
+});
+test('counterexample role rejects mismatched card colors',()=>{
+  for (const colorIndex of [10,7]) {
+    const f=fixture(1,{templateName:'反例',colorIndex,slots:counterexampleSlots,types:allTemplates});
+    f.cards[0].title='【反例 >> 极限】测试';
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
+});
+test('counterexample role rejects formal titles of other roles',()=>{
+  for (const title of ['【命题 >> 极限】测试','【例子 >> 极限】测试']) {
+    const f=fixture(1,{templateName:'反例',colorIndex:3,slots:counterexampleSlots,types:allTemplates});
+    f.cards[0].title=title;
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
+});
+test('counterexample role rejects proof first header',()=>{
+  const wrongSlots=structuredClone(counterexampleSlots);
+  wrongSlots[1].headerText='证明';
+  const missing=fixture(1,{templateName:'反例',colorIndex:3,slots:wrongSlots,types:allTemplates});
+  const missingResult=missing.run();
+  assert.equal(missingResult.errorCode,'KB_BATCH_TEMPLATE_HEADER_MISSING');
+  assert.equal(missingResult.status,'rejected');
+  assert.deepEqual([missing.created,missing.saves,missing.journal.size],[0,0,0]);
+  const forged=fixture(1,{templateName:'反例',colorIndex:3,slots:wrongSlots,types:allTemplates});
+  forged.notes.r.comments[0].text='证明';
+  const forgedResult=forged.run();
+  assert.equal(forgedResult.errorCode,'KB_BATCH_TEMPLATE_LAYOUT');
+  assert.equal(forgedResult.status,'rejected');
+  assert.deepEqual([forged.created,forged.saves,forged.journal.size],[0,0,0]);
+});
+test('proof and example roles reject counterexample first header',()=>{
+  const wrongSlots=structuredClone(counterexampleSlots);
+  wrongSlots[1].headerText='反例';
+  for (const [templateName,colorIndex,templateKey] of [['命题',10,'t'],['例子',7,'e']]) {
+    const missing=fixture(1,{templateName,colorIndex,slots:wrongSlots,types:allTemplates});
+    const missingResult=missing.run();
+    assert.equal(missingResult.errorCode,'KB_BATCH_TEMPLATE_HEADER_MISSING');
+    assert.equal(missingResult.status,'rejected');
+    assert.deepEqual([missing.created,missing.saves,missing.journal.size],[0,0,0]);
+    const forged=fixture(1,{templateName,colorIndex,slots:wrongSlots,types:allTemplates});
+    forged.notes[templateKey].comments[0].text='反例';
+    const forgedResult=forged.run();
+    assert.equal(forgedResult.errorCode,'KB_BATCH_TEMPLATE_LAYOUT');
+    assert.equal(forgedResult.status,'rejected');
+    assert.deepEqual([forged.created,forged.saves,forged.journal.size],[0,0,0]);
+  }
+});
+test('proof and example roles reject counterexample color',()=>{
+  for (const templateName of ['命题','例子']) {
+    const f=fixture(1,{templateName,colorIndex:3,types:allTemplates});
+    const r=f.run();
+    assert.equal(r.errorCode,'KB_BATCH_INVALID_PAYLOAD');
+    assert.equal(r.status,'rejected');
+    assert.deepEqual([f.created,f.saves,f.journal.size],[0,0,0]);
+  }
+});
 test('example card compiles with the native example template and full style audit',()=>{
   const f=fixture(1,{templateName:'例子',slots:exampleSlots,types:bothTemplates});
   const r=f.run();

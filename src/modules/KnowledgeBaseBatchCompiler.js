@@ -9,7 +9,8 @@ var KnowledgeBaseBatchCompiler = (() => {
   const bytes = s => encodeURIComponent(s).replace(/%../g,'x').length;
   const nonempty = s => typeof s === 'string' && s.trim().length > 0;
   const fingerprint = (list,hash) => hash(json(list.map((c,i) => [i+1,c.type,c.text || ''])));
-  const roleColors = {命题:10, 例子:7};
+  const roleColors = {命题:10, 例子:7, 反例:3};
+  const roleFirstHeaders = {命题:'证明', 例子:'证明', 反例:'反例'};
   let busy = false;
   function need(ok, code = 'INVALID_PAYLOAD') {
     if (!ok) throw Object.assign(new Error('KB_BATCH_' + code), {code:'KB_BATCH_' + code});
@@ -52,7 +53,7 @@ var KnowledgeBaseBatchCompiler = (() => {
     need(Number.isInteger(job.chunkSizeCards) && job.chunkSizeCards >= 1 && job.chunkSizeCards <= 16);
     return job;
   }
-  function prepareSlots(card, headers, deps) {
+  function prepareSlots(card, headers, deps, templateName) {
     need(Array.isArray(card.slots) && card.slots.length && card.expectedSlotCount === card.slots.length);
     const slots = card.slots.map(slot => {
       if (slot.kind === 'template_header') {
@@ -77,7 +78,7 @@ var KnowledgeBaseBatchCompiler = (() => {
     });
     need(fingerprint(slots,deps.digest) === card.expectedContentSha256,'CONTENT_SHA256');
     const layout = slots.filter(s => s.type === 'HtmlNote').map(s => s.style ? '关键词' : s.text);
-    need(json(layout) === json(['证明','相关思考','关键词','相关链接','应用']),'TEMPLATE_LAYOUT');
+    need(json(layout) === json([roleFirstHeaders[templateName],'相关思考','关键词','相关链接','应用']),'TEMPLATE_LAYOUT');
     need(slots.filter(s => s.style).length === 1,'KEYWORD_COUNT');
     const marker = placeholder(headers);
     slots.find(s => s.style).marker = requiredRtf(marker);
@@ -523,7 +524,7 @@ var KnowledgeBaseBatchCompiler = (() => {
         const key = deps.digest(json([studySetId,cardKey]));
         const old = registry.entries[key];
         if (Object.prototype.hasOwnProperty.call(registry.entries,key)) need(old && old.stage === 'verified' && old.contentSha256 === card.expectedContentSha256,'DUPLICATE_CARD_KEY_CONFLICT');
-        const slots = prepareSlots(card,headers,deps);
+        const slots = prepareSlots(card,headers,deps,job.templateName);
         const row = {cardKey,cardOpId,stage:'not_executed',noteId:null,parentNoteId:parentNoteId || null,
           existed:false,slotCount:0,contentSha256:null,errorCode:null,error:null,failedSlot:null,resumable:false};
         const item = {card,parent,key,slots,row,templateId};
