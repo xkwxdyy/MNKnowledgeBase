@@ -313,6 +313,7 @@
       readReceipt: file => KnowledgeBasePlanRuntime.readJSON(file),
       writeReceipt: (file, data) => KnowledgeBasePlanRuntime.writeJSON(file, data),
       queryReviewDue: params => KnowledgeBaseReviewDueQuery.query(params),
+      queryRecentNotes: params => KnowledgeBaseRecentNotesQuery.query(params, { getNotebookById: id => Database.sharedInstance().getNotebookById(id) }),
       extractComments: (wrapped,params,deps,context) => KnowledgeBaseBridgeExtractComments.run(wrapped,params,deps,context),
       digest: value => KnowledgeBasePlanDigest.sha256(value),
       getTemplate: () => KnowledgeBaseTemplate,

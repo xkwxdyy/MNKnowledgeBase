@@ -5,7 +5,7 @@ var KnowledgeBaseBridgeResults = (() => {
   const optionKey = 'addon.marginnote.extension.mnknowledgebase';
   const get = (obj,k) => typeof obj?.objectForKey === 'function' ? obj.objectForKey(k) : obj?.[k];
   const read = (note,k) => get(get(note.options,optionKey),k);
-  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'queryReviewDue', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
+  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'queryReviewDue', 'queryRecentNotes', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
   function chunks(value) {
     let chunk = '', size = 0;
     const out = [];
@@ -153,6 +153,10 @@ var KnowledgeBaseBridgeResults = (() => {
         if (params.action === 'queryReviewDue') {
           if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
           detail = deps.queryReviewDue(params);
+          resultNoteId = anchorId;
+        } else if (params.action === 'queryRecentNotes') {
+          if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
+          detail = deps.queryRecentNotes(params);
           resultNoteId = anchorId;
         } else {
           const wrapped = deps.wrapNote(target);

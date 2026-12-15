@@ -10,11 +10,12 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 115);
+assert.equal(entries.length, 116);
 assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
   'KnowledgeBaseBatchCompiler.js': 'src/modules/KnowledgeBaseBatchCompiler.js',
+  'KnowledgeBaseRecentNotesQuery.js': 'src/modules/KnowledgeBaseRecentNotesQuery.js',
   'mnaddon.json': 'src/mnaddon.json',
   'KnowledgeBaseBridgeMergeSingleExcerpt.js': 'src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js',
   'KnowledgeBaseExcerptWorkflow.js': 'src/modules/KnowledgeBaseExcerptWorkflow.js',
@@ -34,7 +35,7 @@ assert(files.every(file => !/^(tests|docs|mncardbox|MEMORY|Resources|node_module
 assert(!files.includes('KnowledgeBaseReadOnlyStore.js'));
 assert(!files.includes('KnowledgeBaseExcerptTarget.js'));
 const excerptModules = ['KnowledgeBaseBridgeMergeSingleExcerpt','KnowledgeBaseExcerptWorkflow',
-  'KnowledgeBaseBridgeResults','KnowledgeBaseReviewDueQuery','KnowledgeBaseBatchCompiler','KnowledgeBaseBridgeCardCommands'];
+  'KnowledgeBaseBridgeResults','KnowledgeBaseReviewDueQuery','KnowledgeBaseRecentNotesQuery','KnowledgeBaseBatchCompiler','KnowledgeBaseBridgeCardCommands'];
 for (const removed of ['KnowledgeBaseReadOnlyStore','KnowledgeBaseExcerptTarget'])
   assert(!files.includes(removed + '.js'));
 assert(files.lastIndexOf('KnowledgeBaseBridgeMergeSingleExcerpt.js') <

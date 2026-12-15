@@ -136,6 +136,10 @@
     "target": "KnowledgeBaseReviewDueQuery.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseRecentNotesQuery.js",
+    "target": "KnowledgeBaseRecentNotesQuery.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseReviewQueue.js",
     "target": "KnowledgeBaseReviewQueue.js"
   },

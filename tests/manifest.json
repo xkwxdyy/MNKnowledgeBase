@@ -20,6 +20,7 @@
     "bridge-result-commands-regression.js",
     "bridge-template-result-regression.js",
     "review-due-query-regression.js",
+    "recent-notes-query-regression.js",
     "broadcast-append-image-comment-regression.js",
     "broadcast-make-card-regression.js",
     "batch-descendant-result-regression.js",
