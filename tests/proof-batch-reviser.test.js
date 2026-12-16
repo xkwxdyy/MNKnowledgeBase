@@ -16,6 +16,92 @@ function lexicographicDisk(f) {
   f.deps.readReceipt = path => reorderKeysDeep(read(path));
   return f;
 }
+const bridgeDecodeText = value => {
+  if (value == null) return '';
+  if (typeof value === 'string') return value;
+  return typeof value === 'object' && !Array.isArray(value) && typeof value['NS.string'] === 'string' ? value['NS.string'] : '';
+};
+const bridgeCommentText = row => {
+  if (!row || typeof row !== 'object') return '';
+  const text = bridgeDecodeText(row.text);
+  if (text.length > 0) return text;
+  return row.type === 'LinkNote' ? bridgeDecodeText(row.q_htext) : '';
+};
+const bridgeFingerprint = rows => hash(json(rows.map((row, index) => [index + 1, row.type, bridgeCommentText(row)])));
+function recomputeNativeJob(f) {
+  const targetRows = f.base.base, N0 = f.job.target.expectedBeforeCount;
+  f.job.target.expectedBeforeFingerprint = bridgeFingerprint(targetRows);
+  const finalRows = f.job.target.finalOrder.slice(0, f.job.target.expectedFinalCount).map(pre => {
+    if (pre < N0) return {type:targetRows[pre].type, text:bridgeCommentText(targetRows[pre])};
+    if (pre < N0 + f.job.target.appendMarkdown.length) {
+      return {type:'TextNote', text:f.job.target.appendMarkdown[pre - N0].text};
+    }
+    return {type:'HtmlNote', text:f.job.target.appendKeyword.text};
+  });
+  f.job.target.expectedFinalFingerprint = bridgeFingerprint(finalRows);
+  const bl = f.job.backlinks[0], backRows = f.base.backBase;
+  bl.expectedBeforeFingerprint = bridgeFingerprint(backRows);
+  const backFinal = backRows.map(row => ({type:row.type, text:bridgeCommentText(row)}));
+  backFinal.splice(bl.toIndex, 0, {type:'TextNote', text:bl.insertText});
+  bl.expectedFinalFingerprint = bridgeFingerprint(backFinal);
+  f.job.semanticPlanSha256 = Reviser.computeSemanticDigest(f.job, hash);
+  f.base.baseFingerprint = f.job.target.expectedBeforeFingerprint;
+  f.base.backBeforeFingerprint = bl.expectedBeforeFingerprint;
+  f.base.backFinalFingerprint = bl.expectedFinalFingerprint;
+}
+function nativeLink(row, index, imageOnly = false) {
+  const text = row.text;
+  delete row.text;
+  if (imageOnly) return;
+  row.q_htext = index % 2 === 1 ? {'NS.string': text} : text;
+  if (index % 3 === 0) row.q_hpic = {selLst:[{page:index + 1, text, image:'img-' + index}]};
+}
+function makeNativeFixture() {
+  const f = makeFixture();
+  const targetRows = f.base.base, backRows = f.base.backBase;
+  for (let i = 0; i <= 18; i++) nativeLink(targetRows[i], i, i === 18);
+  targetRows[0].q_hpic = {selLst:[{page:1, text:'摘录前置 0', image:'img-0'}]};
+  targetRows[18].q_hpic = {selLst:[{page:19, image:'img-only-18'}]};
+  for (const i of [24, 30, 36, 41, 44, 45]) nativeLink(targetRows[i], i);
+  targetRows[20].text = {'NS.string': '证明'};
+  targetRows[27].text = {'NS.string': targetRows[27].text};
+  Object.assign(targetRows[23], {
+    drawing:{strokes:[{points:[[0, 0], [12, 18]]}], data:'drawing-23'},
+    size:{width:768, height:1024},
+    mnCardAnnotation:{createdAt:new Date('2026-12-16T08:00:00.000Z')},
+  });
+  const sketchText = targetRows[31].text;
+  delete targetRows[31].markdown;
+  Object.assign(targetRows[31], {type:'SketchNote', drawing:{data:'sketch-31'},
+    size:{width:320, height:240}, text:{'NS.string':sketchText}});
+  const b1 = backRows[1], b1Text = b1.text;
+  delete b1.text;
+  Object.assign(b1, {type:'LinkNote', noteid:'cccccccc-0000-4000-8000-000000000901', q_htext:b1Text,
+    q_hpic:{selLst:[{page:5, text:b1Text, image:'bl-img-1'}]}});
+  const b2 = backRows[2], b2Text = b2.text;
+  delete b2.text;
+  Object.assign(b2, {type:'LinkNote', noteid:'cccccccc-0000-4000-8000-000000000902',
+    q_htext:{'NS.string':b2Text}});
+  delete backRows[3].text; delete backRows[3].markdown;
+  Object.assign(backRows[3], {type:'LinkNote', noteid:'cccccccc-0000-4000-8000-000000000903',
+    q_hpic:{selLst:[{page:6, image:'bl-img-only-3'}]}});
+  delete backRows[4].markdown;
+  Object.assign(backRows[4], {type:'PaintNote', paint:{data:'bl-ink-4'}, drawing:{data:'bl-drawing-4'},
+    size:{width:512, height:512}, mnCardAnnotation:{createdAt:new Date('2026-12-16T09:30:00.000Z')}});
+  const b5Text = backRows[5].text;
+  delete backRows[5].markdown;
+  Object.assign(backRows[5], {type:'SketchNote', drawing:{data:'bl-sketch-5'},
+    size:{width:200, height:150}, text:{'NS.string':b5Text}});
+  backRows[9].text = {'NS.string': backRows[9].text};
+  backRows[10].text = {'NS.string': '应用'};
+  backRows[11].text = {'NS.string': backRows[11].text};
+  recomputeNativeJob(f);
+  return f;
+}
+function orderHost(rows) {
+  return {noteId:'paint-note', notebookId:BOOK, comments:rows, commentState: () => ({ok:true, noteid:'paint-note',
+    revision:'rev-paint', comments:rows.map((_, index) => ({index:index + 1, commentId:'pcid-' + index}))})};
+}
 let passed = 0;
 function test(name, fn) { fn(); console.log('PASS', name); passed++; }
 test('semantic digest excludes transport fields and passes a pure string to digestFn', () => {
@@ -796,5 +882,96 @@ test('regression: NSJSONSerialization reorder still validates resume priorJourna
   assert.deepEqual([entry.status, entry.jobId, entry.lastVerifiedCheckpoint.jobId],
     ['completed', 'kbrev_nsjson_resume', 'kbrev_nsjson_resume']);
   assert.equal(f.journalState('kbrev_nsjson_resume').status, 'completed');
+});
+test('positive: native LinkNote q_htext, NS.string, q_hpic, PaintNote NSDate and SketchNote revision completes', () => {
+  const f = makeNativeFixture();
+  assert.equal('text' in f.base.base[0], false);
+  assert.equal('text' in f.base.base[18] || 'q_htext' in f.base.base[18], false);
+  assert.deepEqual(Object.keys(f.base.base[18].q_hpic), ['selLst']);
+  assert.equal(f.base.base[23].mnCardAnnotation.createdAt instanceof Date, true);
+  assert.equal(f.base.backBase[4].mnCardAnnotation.createdAt instanceof Date, true);
+  const diag = Rules.fingerprintDiag(f.base.base);
+  const receipt = f.send({jobId:'kbrev_native', rpcId:'rpc-native'});
+  assert.equal(receipt.ok, true, receipt.error);
+  assert.equal(receipt.state, 'completed', receipt.error);
+  assert.equal(receipt.status, 'completed');
+  const template = Rules.loadTemplateHeaders(f.job, f.deps, f.base.context);
+  const targetFinal = Rules.verifyTargetFinal(f.notes[TARGET_ID], f.job, template, f.base.context, f.deps, null);
+  const backlinkFinal = Rules.verifyBacklinkFinal(f.notes[BACKLINK_ID], f.job.backlinks[0], f.base.context, f.deps, null);
+  assert.deepEqual([targetFinal.slotCount, targetFinal.contentSha256, backlinkFinal.slotCount, backlinkFinal.contentSha256],
+    [111, f.job.target.expectedFinalFingerprint, 14, f.job.backlinks[0].expectedFinalFingerprint]);
+  assert.deepEqual([Rules.orderTokens(f.notes[TARGET_ID]).length, Rules.orderTokens(f.notes[BACKLINK_ID]).length], [111, 14]);
+  assert.equal(f.notes[TARGET_ID].comments.filter(row => row.type === 'LinkNote').length, 25);
+  assert.equal(Rules.commentText(f.notes[TARGET_ID].comments[0]), '摘录前置 0');
+  assert.equal(diag.startsWith('fingerprint [count=67; '), true);
+  assert.equal(diag.includes('0:LinkNote(') && diag.includes(':q)'), true);
+  assert.equal(diag.includes(',...+' + (67 - 16) + ']'), true);
+  assert.equal(/摘录前置|证明|手绘|草图|marginnote|【命题/.test(diag), false);
+});
+test('negative: native target LinkNote q_htext drift is rejected with leak-free fingerprint diagnostics', () => {
+  const f = makeNativeFixture();
+  f.base.base[0].q_htext += '!';
+  const receipt = f.send({jobId:'kbrev_native_drift', rpcId:'rpc-native-drift'});
+  rejectedNoWrite(f, receipt, 'KB_REVISE_TARGET_STATE_MISMATCH');
+  const message = String(receipt.error || '');
+  assert.equal(message.includes('fingerprint [count='), true);
+  assert.equal(message.includes(':LinkNote('), true);
+  assert.equal(message.includes(':q)'), true);
+  for (const secret of ['摘录前置 0', '证明正文', '手绘 23', '草图 31', 'marginnote4app://', TARGET_ID, BACKLINK_ID]) {
+    assert.equal(message.includes(secret), false, 'diagnostic leaked: ' + secret);
+  }
+});
+test('negative: native backlink LinkNote q_htext drift is rejected with zero writes', () => {
+  const f = makeNativeFixture();
+  f.base.backBase[1].q_htext += '!';
+  const receipt = f.send({jobId:'kbrev_native_bl_drift', rpcId:'rpc-native-bl-drift'});
+  rejectedNoWrite(f, receipt, 'KB_REVISE_BACKLINK_INVALID');
+  assert.equal(f.notes[BACKLINK_ID].appendCalls, 0);
+  assert.equal(f.notes[BACKLINK_ID].comments.length, 13);
+  const message = String(receipt.error || '');
+  assert.equal(message.includes('fingerprint [count='), true);
+  assert.equal(message.includes(':LinkNote(') && message.includes(':q)'), true);
+  assert.equal(/反链卡正文|应用说明/.test(message), false);
+});
+test('negative: native backlink 应用-section LinkNote q_htext already containing target is rejected', () => {
+  const f = makeNativeFixture();
+  const row = f.base.backBase[11];
+  delete row.text; delete row.markdown;
+  Object.assign(row, {type:'LinkNote', noteid:'cccccccc-0000-4000-8000-000000000911',
+    q_htext:'marginnote4app://note/' + TARGET_ID});
+  recomputeNativeJob(f);
+  const receipt = f.send({jobId:'kbrev_native_dup', rpcId:'rpc-native-dup'});
+  rejectedNoWrite(f, receipt, 'KB_REVISE_BACKLINK_DUPLICATE_TARGET');
+  assert.equal(f.notes[BACKLINK_ID].appendCalls, 0);
+  assert.equal(f.notes[BACKLINK_ID].comments.length, 13);
+});
+test('summary order accepts valid Date and NSDate values and strictly rejects invalid dates', () => {
+  const paintRow = () => ({type:'PaintNote', text:'手绘 23', paint:{data:'ink-23'},
+    drawing:{strokes:[{points:[[0, 0], [12, 18]]}], data:'drawing-23'},
+    size:{width:768, height:1024},
+    mnCardAnnotation:{createdAt:new Date('2026-12-16T08:00:00.000Z')}, medialst:[]});
+  const rows = [paintRow(), {type:'TextNote', text:'正文', markdown:true}];
+  const tokens = SummaryCard.readRows(orderHost(rows));
+  assert.deepEqual(tokens, SummaryCard.readRows(orderHost(rows)));
+  assert.equal(tokens[0].includes('date'), true);
+  assert.equal(SummaryCard.identity(paintRow()).includes('"date"'), true);
+  const invalid = [paintRow()];
+  invalid[0].mnCardAnnotation.createdAt = new Date(NaN);
+  assert.throws(() => SummaryCard.readRows(orderHost(invalid)), /BRIDGE_SUMMARY_FIELD_UNREADABLE/);
+  const previous = global.NSDate;
+  global.NSDate = function NSDate() {};
+  try {
+    const nsDate = seconds => ({isKindOfClass: type => type === global.NSDate,
+      timeIntervalSince1970: () => seconds});
+    const withNSDate = () => ({type:'PaintNote', text:'手绘 24', paint:{data:'ink-24'},
+      mnCardAnnotation:{createdAt:nsDate(1765872000)}});
+    const valid = [withNSDate()];
+    assert.equal(SummaryCard.readRows(orderHost(valid))[0].includes('nsdate'), true);
+    const bad = [withNSDate()];
+    bad[0].mnCardAnnotation.createdAt = nsDate(NaN);
+    assert.throws(() => SummaryCard.readRows(orderHost(bad)), /BRIDGE_SUMMARY_FIELD_UNREADABLE/);
+  } finally {
+    if (previous === undefined) delete global.NSDate; else global.NSDate = previous;
+  }
 });
 console.log(passed + ' cases passed');

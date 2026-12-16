@@ -47,7 +47,7 @@ var KnowledgeBaseProofBatchRules = (() => {
     if (typeof v.length === 'number') return v.length > 0;
     return typeof v === 'object' ? Object.keys(v).length > 0 : Boolean(v);
   };
-  const fingerprint = (list, hash) => hash(json(list.map((c,i) => [i+1,c?.type,c?.text || ''])));
+  const fingerprint = (list, hash) => hash(json(list.map((c,i) => [i+1,c?.type,commentText(c)])));
   const summaryCard = () => typeof KnowledgeBaseSummaryCard !== 'undefined' ? KnowledgeBaseSummaryCard : require('./KnowledgeBaseSummaryCard');
   function fail(code, detail) {
     const error = new Error('KB_REVISE_' + code + (detail ? ': ' + detail : ''));
@@ -76,8 +76,33 @@ var KnowledgeBaseProofBatchRules = (() => {
     return card.readRows(note);
   }
   function decodeNativeText(value) {
-    if (value && typeof value === 'object' && !Array.isArray(value)) return typeof value['NS.string'] === 'string' ? value['NS.string'] : '';
-    return typeof value === 'string' ? value : '';
+    if (isNull(value)) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      if (typeof value['NS.string'] === 'string') return value['NS.string'];
+      if (typeof NSString !== 'undefined' && typeof value.isKindOfClass === 'function' && value.isKindOfClass(NSString)) {
+        const s = String(value); return s === '[object Object]' ? '' : s;
+      }
+    }
+    return '';
+  }
+  function commentText(row) {
+    if (!row || typeof row !== 'object') return '';
+    const text = decodeNativeText(row.text); if (text.length > 0) return text;
+    return row.type === 'LinkNote' ? decodeNativeText(row.q_htext) : '';
+  }
+  function fingerprintDiag(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const shown = Math.min(list.length, 16);
+    const parts = [];
+    for (let i = 0; i < shown; i++) {
+      const row = list[i];
+      const type = row && typeof row === 'object' && typeof row.type === 'string' ? row.type : '';
+      const q = row && row.type === 'LinkNote' && decodeNativeText(row.text).length === 0 && decodeNativeText(row.q_htext).length > 0 ? ':q' : '';
+      parts.push(i + ':' + type + '(' + commentText(row).length + q + ')');
+    }
+    if (list.length > shown) parts.push('...+' + (list.length - shown));
+    return 'fingerprint [count=' + list.length + (parts.length ? '; ' + parts.join(',') : '') + ']';
   }
   function hasNoteTarget(text, targetId) {
     const id = String(targetId || '').toLowerCase();
@@ -359,7 +384,7 @@ var KnowledgeBaseProofBatchRules = (() => {
     const names = [roleFirstHeaders[job.templateName], '相关思考', '相关链接', '应用'];
     const rtf = {};
     for (const name of names) {
-      const matches = rows.filter(r => r.type === 'HtmlNote' && r.text === name);
+      const matches = rows.filter(r => r.type === 'HtmlNote' && decodeNativeText(r.text) === name);
       const data = matches.length === 1 ? richOf(matches[0]) : null;
       need(typeof data === 'string' && data.length > 0, 'TEMPLATE_RTF_MISSING', name);
       rtf[name] = data;
@@ -470,13 +495,13 @@ var KnowledgeBaseProofBatchRules = (() => {
     need(state.revision === target.expectedBeforeRevision && state.comments.length === target.expectedBeforeCount &&
       rows.length === target.expectedBeforeCount, 'TARGET_STATE_MISMATCH', 'revision/count');
     commentIdsMatch(state, target.expectedBeforeCommentIds, 'TARGET_STATE_MISMATCH');
-    need(fingerprint(rows, deps.digest) === target.expectedBeforeFingerprint, 'TARGET_STATE_MISMATCH', 'fingerprint');
+    need(fingerprint(rows, deps.digest) === target.expectedBeforeFingerprint, 'TARGET_STATE_MISMATCH', fingerprintDiag(rows));
     const headerByText = new Map(target.requiredHeaders.map(h => [h.text, h]));
     for (const name of template.headers) {
       const header = headerByText.get(name);
       need(header, 'TEMPLATE_RTF_MISMATCH', name);
       const row = rows[header.beforeIndex];
-      need(row && row.type === 'HtmlNote' && row.text === name && richOf(row) === template.rtf[name], 'TEMPLATE_RTF_MISMATCH', name);
+      need(row && row.type === 'HtmlNote' && decodeNativeText(row.text) === name && richOf(row) === template.rtf[name], 'TEMPLATE_RTF_MISMATCH', name);
     }
     const sources = new Map(target.expectedBeforeLinkSources.map(s => [s.beforeIndex, s.sourceNoteId]));
     for (const [index] of sources) need(rows[index] && rows[index].type === 'LinkNote', 'LINK_SOURCE_MISMATCH', String(index));
@@ -519,23 +544,23 @@ var KnowledgeBaseProofBatchRules = (() => {
       items.sort((a,b) => a[0] - b[0]);
       for (let i = 1; i < items.length; i++) need(items[i-1][1] < items[i][1], 'PROTECTED_SLOT', 'order');
     }
-    const keywordRows = rows.flatMap((row, i) => row.type === 'HtmlNote' && /^关键词(?:：|$)/.test(String(row.text || '').trim()) ? [i] : []);
+    const keywordRows = rows.flatMap((row, i) => row.type === 'HtmlNote' && /^关键词(?:：|$)/.test(decodeNativeText(row.text).trim()) ? [i] : []);
     for (const rem of target.trailingRemovals) {
       const row = rows[rem.beforeIndex];
-      need(row && row.type === rem.type && String(row.text || '') === rem.text, 'TRAILING_REMOVAL_INVALID', 'row');
+      need(row && row.type === rem.type && commentText(row) === rem.text, 'TRAILING_REMOVAL_INVALID', 'row');
       const actualId = baseline.state.comments[rem.beforeIndex]?.commentId;
       need(rem.expectedCommentId === (typeof actualId === 'string' && actualId.length > 0 ? actualId : null), 'TRAILING_REMOVAL_INVALID', 'commentId');
       need(!baseline.protectedSet.has(rem.beforeIndex), 'PROTECTED_SLOT', 'removal');
       if (rem.isKeyword) {
         need(target.appendKeyword != null, 'KEYWORD_INVALID', 'missing appendKeyword');
         need(keywordRows.length === 1 && keywordRows[0] === rem.beforeIndex, 'KEYWORD_INVALID', 'duplicate keyword');
-        need(row.type === 'HtmlNote' && /^关键词：\s*\S/.test(String(row.text || '').trim()), 'KEYWORD_INVALID', 'keyword text');
+        need(row.type === 'HtmlNote' && /^关键词：\s*\S/.test(decodeNativeText(row.text).trim()), 'KEYWORD_INVALID', 'keyword text');
         for (const key of ['link','paint','handwriting','url','medialst']) need(!nonEmptyValue(row[key]), 'KEYWORD_INVALID', key);
         need(typeof row.html !== 'string' || !/<a\b[^>]*\bhref\s*=/i.test(row.html), 'KEYWORD_INVALID', 'html href');
       } else need(rem.type === 'TextNote', 'TRAILING_REMOVAL_INVALID', 'type');
     }
     const finalRows = target.finalOrder.slice(0, expectedFinal).map(pre => {
-      if (pre < N0) return {type:rows[pre].type, text:rows[pre].text || ''};
+      if (pre < N0) return {type:rows[pre].type, text:commentText(rows[pre])};
       if (pre < N0 + target.appendMarkdown.length) return {type:'TextNote', text:target.appendMarkdown[pre - N0].text};
       need(target.appendKeyword != null, 'FINAL_ORDER_INVALID', 'keyword index');
       return {type:'HtmlNote', text:target.appendKeyword.text};
@@ -551,8 +576,8 @@ var KnowledgeBaseProofBatchRules = (() => {
     need(state.revision === bl.expectedBeforeRevision && state.comments.length === bl.expectedBeforeCount &&
       rows.length === bl.expectedBeforeCount, 'BACKLINK_INVALID', 'revision/count');
     commentIdsMatch(state, bl.expectedBeforeCommentIds, 'BACKLINK_INVALID');
-    need(fingerprint(rows, deps.digest) === bl.expectedBeforeFingerprint, 'BACKLINK_INVALID', 'fingerprint');
-    const apps = rows.flatMap((row, i) => row.type === 'HtmlNote' && row.text === '应用' ? [i] : []);
+    need(fingerprint(rows, deps.digest) === bl.expectedBeforeFingerprint, 'BACKLINK_INVALID', fingerprintDiag(rows));
+    const apps = rows.flatMap((row, i) => row.type === 'HtmlNote' && decodeNativeText(row.text) === '应用' ? [i] : []);
     need(apps.length === 1, 'BACKLINK_INVALID', 'application header');
     const start = apps[0] + 1;
     let end = rows.length;
@@ -562,9 +587,9 @@ var KnowledgeBaseProofBatchRules = (() => {
       const row = rows[i];
       if (!row || !['TextNote','LinkNote'].includes(row.type)) continue;
       if (row.hidden || row.excerpt || row.summary || row.summaryLink || row.isSummaryLink) continue;
-      need(!hasNoteTarget(decodeNativeText(row.text), job.target.noteId), 'BACKLINK_DUPLICATE_TARGET', 'existing target');
+      need(!hasNoteTarget(commentText(row), job.target.noteId), 'BACKLINK_DUPLICATE_TARGET', 'existing target');
     }
-    const finalRows = rows.map(row => ({type:row.type, text:row.text || ''}));
+    const finalRows = rows.map(row => ({type:row.type, text:commentText(row)}));
     finalRows.splice(bl.toIndex, 0, {type:'TextNote', text:bl.insertText});
     need(bl.expectedFinalCount === rows.length + 1 && fingerprint(finalRows, deps.digest) === bl.expectedFinalFingerprint, 'BACKLINK_INVALID', 'final fingerprint');
     let tokens;
@@ -595,7 +620,7 @@ var KnowledgeBaseProofBatchRules = (() => {
       note.noteTitle === target.expectedTitle && Number(note.colorIndex) === target.expectedColorIndex, 'TARGET_VERIFY_FAILED', 'shell');
     const state = stateOf(note, target.noteId), rows = commentsOf(note);
     need(state.comments.length === target.expectedFinalCount && rows.length === target.expectedFinalCount, 'TARGET_VERIFY_FAILED', 'count');
-    need(fingerprint(rows, deps.digest) === target.expectedFinalFingerprint, 'TARGET_VERIFY_FAILED', 'fingerprint');
+    need(fingerprint(rows, deps.digest) === target.expectedFinalFingerprint, 'TARGET_VERIFY_FAILED', fingerprintDiag(rows));
     let tokens = null;
     try { tokens = orderTokens(note); } catch (_) { throw fail('TARGET_VERIFY_FAILED', 'order'); }
     need(tokens.length === rows.length, 'TARGET_VERIFY_FAILED', 'order length');
@@ -607,21 +632,21 @@ var KnowledgeBaseProofBatchRules = (() => {
       const header = headerByText.get(name);
       need(header && header.finalIndex < rows.length, 'TEMPLATE_RTF_MISMATCH', name);
       const row = rows[header.finalIndex];
-      need(row && row.type === 'HtmlNote' && row.text === name && richOf(row) === template.rtf[name], 'TEMPLATE_RTF_MISMATCH', name);
+      need(row && row.type === 'HtmlNote' && decodeNativeText(row.text) === name && richOf(row) === template.rtf[name], 'TEMPLATE_RTF_MISMATCH', name);
     }
     const N0 = target.expectedBeforeCount;
     for (let j = 0; j < target.appendMarkdown.length; j++) {
       const position = dest[N0 + j];
       need(position !== undefined && position < target.expectedFinalCount, 'TARGET_VERIFY_FAILED', 'markdown position');
       const row = rows[position];
-      need(row && row.type === 'TextNote' && row.text === target.appendMarkdown[j].text && row.markdown === true, 'TARGET_VERIFY_FAILED', 'markdown');
+      need(row && row.type === 'TextNote' && decodeNativeText(row.text) === target.appendMarkdown[j].text && row.markdown === true, 'TARGET_VERIFY_FAILED', 'markdown');
     }
     let keywordGray = null;
     if (target.appendKeyword != null) {
       const position = dest[N0 + target.appendMarkdown.length];
       need(position !== undefined && position < target.expectedFinalCount, 'TARGET_VERIFY_FAILED', 'keyword position');
       const row = rows[position];
-      need(row && row.type === 'HtmlNote' && row.text === target.appendKeyword.text, 'TARGET_VERIFY_FAILED', 'keyword');
+      need(row && row.type === 'HtmlNote' && decodeNativeText(row.text) === target.appendKeyword.text, 'TARGET_VERIFY_FAILED', 'keyword');
       const rtf = richOf(row);
       need(typeof rtf === 'string' && rtfForegroundGray(rtf), 'KEYWORD_GRAY_UNVERIFIED');
       keywordGray = true;
@@ -637,12 +662,12 @@ var KnowledgeBaseProofBatchRules = (() => {
       note.noteTitle === bl.expectedTitle && Number(note.colorIndex) === bl.expectedColorIndex, 'BACKLINK_VERIFY_FAILED', 'shell');
     const state = stateOf(note, bl.noteId), rows = commentsOf(note);
     need(state.comments.length === bl.expectedFinalCount && rows.length === bl.expectedFinalCount, 'BACKLINK_VERIFY_FAILED', 'count');
-    need(fingerprint(rows, deps.digest) === bl.expectedFinalFingerprint, 'BACKLINK_VERIFY_FAILED', 'fingerprint');
+    need(fingerprint(rows, deps.digest) === bl.expectedFinalFingerprint, 'BACKLINK_VERIFY_FAILED', fingerprintDiag(rows));
     let tokens = null;
     try { tokens = orderTokens(note); } catch (_) { throw fail('BACKLINK_VERIFY_FAILED', 'order'); }
     if (expectedTokens) need(same(tokens, expectedTokens), 'BACKLINK_VERIFY_FAILED', 'tokens');
     const row = rows[bl.toIndex];
-    need(row && row.type === 'TextNote' && row.text === bl.insertText && row.markdown === true, 'BACKLINK_VERIFY_FAILED', 'insert');
+    need(row && row.type === 'TextNote' && decodeNativeText(row.text) === bl.insertText && row.markdown === true, 'BACKLINK_VERIFY_FAILED', 'insert');
     return {revision:state.revision, slotCount:rows.length, contentSha256:fingerprint(rows, deps.digest), styleAudit:{markdownAllTrue:true}, tokens};
   }
   function widthResultOf(raw, width) {
@@ -665,7 +690,7 @@ var KnowledgeBaseProofBatchRules = (() => {
       const cur = orderTokens(note);
       need(cur.length === len + 1 && same(cur.slice(0, len), tokens), 'APPEND_UNVERIFIED', 'markdown prefix');
       const tail = rows[len];
-      need(tail && tail.type === 'TextNote' && tail.text === item.text && tail.markdown === true, 'APPEND_UNVERIFIED', 'markdown tail');
+      need(tail && tail.type === 'TextNote' && decodeNativeText(tail.text) === item.text && tail.markdown === true, 'APPEND_UNVERIFIED', 'markdown tail');
       tokens = cur; len++;
     }
     if (target.appendKeyword != null) {
@@ -677,7 +702,7 @@ var KnowledgeBaseProofBatchRules = (() => {
       const cur = orderTokens(note);
       need(cur.length === len + 1 && same(cur.slice(0, len), tokens), 'APPEND_UNVERIFIED', 'keyword prefix');
       const tail = rows[len];
-      need(tail && tail.type === 'HtmlNote' && tail.text === target.appendKeyword.text, 'APPEND_UNVERIFIED', 'keyword tail');
+      need(tail && tail.type === 'HtmlNote' && decodeNativeText(tail.text) === target.appendKeyword.text, 'APPEND_UNVERIFIED', 'keyword tail');
       const rtf = richOf(tail);
       need(typeof rtf === 'string' && rtfForegroundGray(rtf), 'KEYWORD_GRAY_UNVERIFIED');
       tokens = cur; len++;
@@ -704,7 +729,7 @@ var KnowledgeBaseProofBatchRules = (() => {
       need(curRows.length === index + 1, 'REMOVE_UNVERIFIED', 'length before');
       const row = curRows[index];
       const expectedToken = rem.beforeIndex < target.expectedBeforeCount ? precheck.tokens[rem.beforeIndex] : preSortTokens[rem.beforeIndex];
-      need(curTokens[index] === expectedToken && row && row.type === rem.type && String(row.text || '') === rem.text, 'REMOVE_UNVERIFIED', 'slot identity');
+      need(curTokens[index] === expectedToken && row && row.type === rem.type && commentText(row) === rem.text, 'REMOVE_UNVERIFIED', 'slot identity');
       const started = Date.now();
       note.removeCommentByIndex(index);
       timing.targetRemove += Date.now() - started;
@@ -738,7 +763,7 @@ var KnowledgeBaseProofBatchRules = (() => {
     const cur = orderTokens(note);
     need(cur.length === len + 1 && same(cur.slice(0, len), live.tokens), 'BACKLINK_APPEND_UNVERIFIED', 'prefix');
     const tail = rows[len];
-    need(tail && tail.type === 'TextNote' && tail.text === bl.insertText && tail.markdown === true, 'BACKLINK_APPEND_UNVERIFIED', 'tail');
+    need(tail && tail.type === 'TextNote' && decodeNativeText(tail.text) === bl.insertText && tail.markdown === true, 'BACKLINK_APPEND_UNVERIFIED', 'tail');
     let afterTokens = cur;
     if (bl.toIndex < bl.expectedBeforeCount) {
       const destinations = new Array(len + 1);
@@ -770,6 +795,6 @@ var KnowledgeBaseProofBatchRules = (() => {
       row.observedContentSha256 = fingerprint(rows, deps.digest);
     } catch (_) { /* Observed diagnostics are best effort. */ }
   }
-  return {OPTION_KEY, PROTOCOL_VERSION, gray, roleColors, roleFirstHeaders, META_FIELDS, JOB_FIELDS, TARGET_FIELDS, BACKLINK_FIELDS, RESUME_FIELDS, sha256, kbrev, rpcRe, json, canonicalJson, get, same, hasOwn, bytes, nonempty, isNull, nonEmptyValue, fingerprint, summaryCard, fail, need, fields, commentsOf, richOf, decodeNativeText, hasNoteTarget, stateOf, commentIdsMatch, rtfForegroundGray, canonicalTarget, canonicalBacklink, computeSemanticDigest, dirOf, jobPathOf, registryPathOf, assemble, checkApproval, loadTemplateHeaders, validateTargetShape, validateJobShape, validateTargetBaseline, validateProtection, validateBacklinkBaseline, requireCapabilities, widthReadback, verifyTargetFinal, verifyBacklinkFinal, widthResultOf, executeTargetCheckpoint, executeBacklinkCheckpoint, orderTokens, captureObserved};
+  return {OPTION_KEY, PROTOCOL_VERSION, gray, roleColors, roleFirstHeaders, META_FIELDS, JOB_FIELDS, TARGET_FIELDS, BACKLINK_FIELDS, RESUME_FIELDS, sha256, kbrev, rpcRe, json, canonicalJson, get, same, hasOwn, bytes, nonempty, isNull, nonEmptyValue, fingerprint, summaryCard, fail, need, fields, commentsOf, richOf, decodeNativeText, commentText, fingerprintDiag, hasNoteTarget, stateOf, commentIdsMatch, rtfForegroundGray, canonicalTarget, canonicalBacklink, computeSemanticDigest, dirOf, jobPathOf, registryPathOf, assemble, checkApproval, loadTemplateHeaders, validateTargetShape, validateJobShape, validateTargetBaseline, validateProtection, validateBacklinkBaseline, requireCapabilities, widthReadback, verifyTargetFinal, verifyBacklinkFinal, widthResultOf, executeTargetCheckpoint, executeBacklinkCheckpoint, orderTokens, captureObserved};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = KnowledgeBaseProofBatchRules;

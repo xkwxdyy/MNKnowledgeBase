@@ -202,6 +202,16 @@ var KnowledgeBaseSummaryCard = (() => {
       if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
           Number.isFinite(value)) return value;
       if (typeof value !== 'object') throw fieldUnreadable();
+      if (tagOf(value) === '[object Date]') {
+        const ms = Date.prototype.getTime.call(value);
+        if (!Number.isFinite(ms)) throw fieldUnreadable();
+        return ['date', ms];
+      }
+      if (typeof NSDate !== 'undefined' && kindOf(value, NSDate)) {
+        const sec = typeof value.timeIntervalSince1970 === 'function' ? value.timeIntervalSince1970() : value.timeIntervalSince1970;
+        if (!Number.isFinite(sec)) throw fieldUnreadable();
+        return ['nsdate', sec];
+      }
       if (isGeometryNSValue(value)) {
         let signature = null;
         try { signature = nativeGeometry(value); } catch (_) { /* Reject unreadable native values. */ }
