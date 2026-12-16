@@ -12,6 +12,14 @@
     "target": "KnowledgeBaseBatchCompiler.js"
   },
   {
+    "source": "src/modules/KnowledgeBaseProofBatchRules.js",
+    "target": "KnowledgeBaseProofBatchRules.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofBatchReviser.js",
+    "target": "KnowledgeBaseProofBatchReviser.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeExtractComments.js",
     "target": "KnowledgeBaseBridgeExtractComments.js"
   },

@@ -10,11 +10,13 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 116);
+assert.equal(entries.length, 118);
 assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
   'KnowledgeBaseBatchCompiler.js': 'src/modules/KnowledgeBaseBatchCompiler.js',
+  'KnowledgeBaseProofBatchRules.js': 'src/modules/KnowledgeBaseProofBatchRules.js',
+  'KnowledgeBaseProofBatchReviser.js': 'src/modules/KnowledgeBaseProofBatchReviser.js',
   'KnowledgeBaseRecentNotesQuery.js': 'src/modules/KnowledgeBaseRecentNotesQuery.js',
   'mnaddon.json': 'src/mnaddon.json',
   'KnowledgeBaseBridgeMergeSingleExcerpt.js': 'src/modules/KnowledgeBaseBridgeMergeSingleExcerpt.js',
@@ -48,7 +50,7 @@ assert(excerptModules.every(name => requireAt(name) >= 0));
 const manifest = require('./manifest.json');
 const listed = [...manifest.offline, ...manifest.integration, ...manifest.browser].sort();
 const actual = fs.readdirSync(__dirname).filter(file =>
-  file.endsWith('-regression.js') || file.endsWith('.browser.mjs') || /^test-.*\.js$/.test(file)).sort();
+  file.endsWith('-regression.js') || file.endsWith('.browser.mjs') || /^test-.*\.js$/.test(file) || file.endsWith('.test.js')).sort();
 assert.deepEqual(listed, actual, 'Every retained regression must have an explicit suite');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mnkb-reference-profile-test-'));
 try {

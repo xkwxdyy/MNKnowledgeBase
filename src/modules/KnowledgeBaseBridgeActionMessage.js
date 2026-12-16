@@ -10,6 +10,8 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   const ACTION_ALLOWED_PARAMS = Object.freeze({
     batchCompileCards: new Set(['action','jobId','rpcId','schemaVersion','chunkCount','payloadSha256']),
     batchCompileStatus: new Set(['action','jobId','rpcId','schemaVersion']),
+    reviseProofCardBatch: new Set(['action','jobId','rpcId','schemaVersion','chunkCount','payloadSha256']),
+    reviseProofCardStatus: new Set(['action','jobId','rpcId','schemaVersion']),
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
     queryRecentNotes: new Set(['action','noteId','id','studySetId','modifiedSinceIso','createdSinceIso','colorIndex','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
@@ -30,7 +32,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
   for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) {
-    if (!excerptActions.has(action) && !['batchCompileCards', 'batchCompileStatus', 'queryReviewDue', 'queryRecentNotes', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
+    if (!excerptActions.has(action) && !['batchCompileCards', 'batchCompileStatus', 'reviseProofCardBatch', 'reviseProofCardStatus', 'queryReviewDue', 'queryRecentNotes', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
   }
 
   const withoutFragment = message => message.split('#', 1)[0];
@@ -210,10 +212,12 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     for (const key of Object.keys(rawParams)) {
       if (!allowed.has(key)) return null;
     }
-    if (action === 'batchCompileCards' || action === 'batchCompileStatus') {
-      if (rawParams.schemaVersion !== '1' || !/^kbjob_[a-zA-Z0-9_-]{1,80}$/.test(rawParams.jobId || '') ||
+    if (action === 'batchCompileCards' || action === 'batchCompileStatus' ||
+        action === 'reviseProofCardBatch' || action === 'reviseProofCardStatus') {
+      const jobPrefix = action.startsWith('reviseProofCard') ? '^kbrev_' : '^kbjob_';
+      if (rawParams.schemaVersion !== '1' || !new RegExp(jobPrefix + '[a-zA-Z0-9_-]{1,80}$').test(rawParams.jobId || '') ||
           !/^[a-zA-Z0-9_-]{1,100}$/.test(rawParams.rpcId || '')) return null;
-      if (action === 'batchCompileCards' && (!/^[1-9][0-9]{0,2}$/.test(rawParams.chunkCount || '') ||
+      if ((action === 'batchCompileCards' || action === 'reviseProofCardBatch') && (!/^[1-9][0-9]{0,2}$/.test(rawParams.chunkCount || '') ||
           !/^[a-f0-9]{64}$/.test(rawParams.payloadSha256 || ''))) return null;
       return rawParams;
     }

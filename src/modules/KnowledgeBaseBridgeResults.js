@@ -5,7 +5,7 @@ var KnowledgeBaseBridgeResults = (() => {
   const optionKey = 'addon.marginnote.extension.mnknowledgebase';
   const get = (obj,k) => typeof obj?.objectForKey === 'function' ? obj.objectForKey(k) : obj?.[k];
   const read = (note,k) => get(get(note.options,optionKey),k);
-  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'queryReviewDue', 'queryRecentNotes', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
+  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'reviseProofCardBatch', 'reviseProofCardStatus', 'queryReviewDue', 'queryRecentNotes', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
   function chunks(value) {
     let chunk = '', size = 0;
     const out = [];
@@ -96,6 +96,10 @@ var KnowledgeBaseBridgeResults = (() => {
       base.compileRpcId = rpcId;
       base.payloadSha256 = params.payloadSha256 ?? null;
     }
+    if (params.action === 'reviseProofCardBatch') {
+      base.executeRpcId = rpcId;
+      base.payloadSha256 = params.payloadSha256 ?? null;
+    }
     if (params.action === 'mergeSingleExcerpt' && ['preview', 'merge'].includes(params.mode)) base.mode = params.mode;
     const assertContext = () => {
       const current = currentContext();
@@ -132,6 +136,15 @@ var KnowledgeBaseBridgeResults = (() => {
       const result = compiler.run(params, env, () => save(file, {...base,state:'running'}, deps));
       const receipt = {...base, ...result, state:result.ok ? 'completed' : 'error'};
       if (result.status !== 'rejected' && params.action === 'batchCompileCards') save(file,receipt,deps);
+      publish(anchor,receipt);
+      return result.ok;
+    }
+    if (params.action === 'reviseProofCardBatch' || params.action === 'reviseProofCardStatus') {
+      const reviser = typeof KnowledgeBaseProofBatchReviser !== 'undefined' ? KnowledgeBaseProofBatchReviser
+        : require('./KnowledgeBaseProofBatchReviser');
+      const result = reviser.run(params, env, () => save(file, {...base,state:'running'}, deps));
+      const receipt = {...base, ...result, state:result.ok ? 'completed' : 'error'};
+      if (result.status !== 'rejected' && params.action === 'reviseProofCardBatch') save(file,receipt,deps);
       publish(anchor,receipt);
       return result.ok;
     }

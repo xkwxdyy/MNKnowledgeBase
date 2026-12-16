@@ -97,6 +97,8 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseReviewDueQuery');
   JSB.require('KnowledgeBaseRecentNotesQuery');
   JSB.require('KnowledgeBaseBatchCompiler');
+  JSB.require('KnowledgeBaseProofBatchRules');
+  JSB.require('KnowledgeBaseProofBatchReviser');
   JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 
