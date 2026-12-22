@@ -4,7 +4,7 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const knowledgeBaseSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const knowledgeBaseSource = require('./support/runtime-paths.js').readUtilsSource();
 const toolbarSource = fs.readFileSync(
   path.join(__dirname, '..', '..', 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

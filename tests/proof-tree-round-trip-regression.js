@@ -67,7 +67,7 @@ const context = vm.createContext({
 });
 function load(name) {return fs.readFileSync(resolveRuntimePath(`${name}.js`),'utf8')}
 for(const file of ['KnowledgeBasePlanCore','KnowledgeBasePlanDigest','KnowledgeBaseProofRestore']) vm.runInContext(load(file),context);
-const utils=load('utils');
+const utils=require('./support/runtime-paths.js').readUtilsSource();
 const copyMethods=['extractComments','clearTitleForCommentExtraction','getRawCommentIndicesForManagerIndices',
   'resolveClonedCommentIndicesBySourceIndices','getCommentExtractionSignature','getLegacyCommentContentSignature','getCommentExtractionType'];
 const methods=copyMethods.map(name=>{

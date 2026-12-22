@@ -5,7 +5,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const knowledgeBaseSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const knowledgeBaseSource = require('./support/runtime-paths.js').readUtilsSource();
 const knowledgeBaseWebControllerSource = fs.readFileSync(
   resolveRuntimePath('knowledgebaseWebController.js'),
   'utf8',

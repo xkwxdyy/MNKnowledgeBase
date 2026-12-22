@@ -16,7 +16,7 @@ function method(name) {
 function harness() {
   const files = new Map(), notes = new Map(), hud = [], events = [];
   const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const utils = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
+  const utils = require('./support/runtime-paths.js').readUtilsSource(root);
   const context = vm.createContext({ console, Map, Set, Promise,
     KnowledgeBaseConfig: { config: {}, getConfig: () => false, getSearchIndexMode: () => 'light' },
     MNUtil: { showHUD: text => hud.push(text) }, MNLog: { error() {} },
@@ -552,7 +552,7 @@ async function nativeStorageRegression() {
 async function pinkStepMainIndexExclusionAndSummaryRegression() {
   const files = new Map(), notes = new Map();
   const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const utils = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
+  const utils = require('./support/runtime-paths.js').readUtilsSource(root);
   const context = vm.createContext({
     console, Map, Set, Promise,
     KnowledgeBaseConfig: { config: {}, getConfig: () => false, getSearchIndexMode: () => 'light' },

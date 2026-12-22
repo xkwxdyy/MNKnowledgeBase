@@ -7,7 +7,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+const source = require('./support/runtime-paths.js').readUtilsSource()
 const clone = value => JSON.parse(JSON.stringify(value))
 const privateMarker = 'PRIVATE-FIXTURE-CONTENT-DO-NOT-LOG'
 const evidence = []

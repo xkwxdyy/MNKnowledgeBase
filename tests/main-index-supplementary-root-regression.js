@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 
 const source = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 const supplementaryRootUrl = 'marginnote4app://note/00000000-0000-4000-8000-000000000001';
 
 function extractPrototypeFunction(name, nextName) {

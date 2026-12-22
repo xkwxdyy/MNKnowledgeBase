@@ -5,7 +5,7 @@ const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const source = require('./support/runtime-paths.js').readUtilsSource();
 const clone = value => JSON.parse(JSON.stringify(value));
 
 function harness() {

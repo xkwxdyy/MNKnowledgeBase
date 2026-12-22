@@ -4,7 +4,7 @@ const fs = require('fs');
 const vm = require('vm');
 
 const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 const controllerSource = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const coreSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-core.js'), 'utf8');
 const scoreSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-filters-score.js'), 'utf8');

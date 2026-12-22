@@ -2,7 +2,7 @@ const { resolveRuntimePath } = require('./support/runtime-paths.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const source = require('./support/runtime-paths.js').readUtilsSource();
 assert(!/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(source), 'public runtime must not contain private notebook identifiers');
 const corpus = fs.readFileSync(resolveRuntimePath('resources/search/math-term-corpus.runtime.json'), 'utf8');
 assert(!/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(corpus), 'public terminology must omit private source note IDs');

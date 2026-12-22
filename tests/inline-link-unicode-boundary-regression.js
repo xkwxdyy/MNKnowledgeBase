@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const source = require('./support/runtime-paths.js').readUtilsSource();
 const end = source.indexOf('\nclass KnowledgeBaseIndexer');
 assert.ok(end > 0);
 const context = {

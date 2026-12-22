@@ -4,7 +4,7 @@ const fs = require('fs');
 const vm = require('vm');
 
 const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 
 function extractPrototypeFunction(name, nextName) {
   const marker = `MNKnowledgeBaseClass.prototype.${name} = `;

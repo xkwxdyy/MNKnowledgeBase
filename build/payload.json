@@ -470,5 +470,37 @@
   {
     "source": "src/utils.js",
     "target": "utils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePangu.js",
+    "target": "KnowledgeBasePangu.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofParser.js",
+    "target": "KnowledgeBaseProofParser.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseClassUtils.js",
+    "target": "KnowledgeBaseClassUtils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseHtmlMarkdownUtils.js",
+    "target": "KnowledgeBaseHtmlMarkdownUtils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofMergeFoldSession.js",
+    "target": "KnowledgeBaseProofMergeFoldSession.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSearchPolicies.js",
+    "target": "KnowledgeBaseSearchPolicies.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSearcher.js",
+    "target": "KnowledgeBaseSearcher.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseIndexer.js",
+    "target": "KnowledgeBaseIndexer.js"
   }
 ]

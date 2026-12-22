@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+const source = require('./support/runtime-paths.js').readUtilsSource()
 const key = 'KnowledgeBaseTemplate_ProofTemplates'
 const entry = (id, fields = {}) => ({ id, name: id, type: 'equivalence',
   forwardTemplate: '{A} implies {B}', reverseTemplate: '{B} implies {A}', enabled: true, ...fields })

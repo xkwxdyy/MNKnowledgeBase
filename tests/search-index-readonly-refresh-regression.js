@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const main = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
-const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utils = require('./support/runtime-paths.js').readUtilsSource();
 const clone = value => JSON.parse(JSON.stringify(value));
 const sources = {
   main: '',

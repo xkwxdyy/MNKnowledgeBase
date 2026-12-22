@@ -10,10 +10,18 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 118);
+assert.equal(entries.length, 126);
 assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
+  'KnowledgeBasePangu.js': 'src/modules/KnowledgeBasePangu.js',
+  'KnowledgeBaseProofParser.js': 'src/modules/KnowledgeBaseProofParser.js',
+  'KnowledgeBaseClassUtils.js': 'src/modules/KnowledgeBaseClassUtils.js',
+  'KnowledgeBaseHtmlMarkdownUtils.js': 'src/modules/KnowledgeBaseHtmlMarkdownUtils.js',
+  'KnowledgeBaseProofMergeFoldSession.js': 'src/modules/KnowledgeBaseProofMergeFoldSession.js',
+  'KnowledgeBaseSearchPolicies.js': 'src/modules/KnowledgeBaseSearchPolicies.js',
+  'KnowledgeBaseSearcher.js': 'src/modules/KnowledgeBaseSearcher.js',
+  'KnowledgeBaseIndexer.js': 'src/modules/KnowledgeBaseIndexer.js',
   'KnowledgeBaseBatchCompiler.js': 'src/modules/KnowledgeBaseBatchCompiler.js',
   'KnowledgeBaseProofBatchRules.js': 'src/modules/KnowledgeBaseProofBatchRules.js',
   'KnowledgeBaseProofBatchReviser.js': 'src/modules/KnowledgeBaseProofBatchReviser.js',

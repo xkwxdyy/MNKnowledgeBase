@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utils = require('./support/runtime-paths.js').readUtilsSource();
 const controller = fs.readFileSync(resolveRuntimePath('knowledgebaseWebController.js'), 'utf8');
 const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');
 const helperStart = controller.indexOf('    const mergeAndLinkOldClassificationParent = ');

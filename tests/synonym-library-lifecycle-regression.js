@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource(root);
 const bundledPath = resolveRuntimePath('resources/search/mnkb-synonym-library.json', root);
 const bundledPayload = JSON.parse(fs.readFileSync(bundledPath, 'utf8'));
 const buildSource = fs.readFileSync(path.join(root, 'build/payload.json'), 'utf8');

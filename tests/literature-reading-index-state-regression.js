@@ -3,7 +3,7 @@ const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
 
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 const mainSource = fs.readFileSync(resolveRuntimePath('main.js'), 'utf8');
 const resultsSource = fs.readFileSync(resolveRuntimePath('scripts/search/app-ui-results.js'), 'utf8');
 

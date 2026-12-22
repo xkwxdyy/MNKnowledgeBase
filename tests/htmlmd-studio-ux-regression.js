@@ -6,7 +6,7 @@ const vm = require('vm');
 const html = fs.readFileSync(resolveRuntimePath('htmlmd-studio.html'), 'utf8');
 const app = fs.readFileSync(resolveRuntimePath('scripts/htmlmd-studio/app.js'), 'utf8');
 const css = fs.readFileSync(resolveRuntimePath('styles/htmlmd-studio.css'), 'utf8');
-const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utils = require('./support/runtime-paths.js').readUtilsSource();
 
 function extractStyleMap(source, markerRegex) {
   const match = source.match(markerRegex);
