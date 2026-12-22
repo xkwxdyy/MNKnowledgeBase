@@ -1,0 +1,18 @@
+{
+  "godfiles": {
+    "src/knowledgebaseWebController.js": 7499,
+    "src/main.js": 12780,
+    "src/modules/KnowledgeBaseChapterPrep.js": 5281,
+    "src/modules/KnowledgeBaseHtmlMarkdownUtils.js": 1901,
+    "src/modules/KnowledgeBaseIndexer.js": 2224,
+    "src/modules/KnowledgeBaseResearchAtoms.js": 2657,
+    "src/utils.js": 30187,
+    "src/web/scripts/htmlmd-studio/app.js": 1822,
+    "src/web/scripts/search/app-core.js": 2121,
+    "src/web/scripts/search/app-ui-results.js": 1746,
+    "src/web/styles/comment-manager.css": 1801,
+    "src/web/styles/search.css": 5771
+  },
+  "rootMnaddonCap": 0,
+  "testFloor": 172
+}

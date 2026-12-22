@@ -11,6 +11,8 @@
     "test:integration": "node tests/run.js --integration",
     "pack": "node build/build.js",
     "pack:personal": "node build/build.js --personal --references reference-note-ids.local.json",
-    "check:docs-hygiene": "node tools/check-docs-hygiene.js"
+    "check:docs-hygiene": "node tools/check-docs-hygiene.js",
+    "check": "node --check src/utils.js && npm run check:docs-hygiene && npm run test:fast && python3 -B ../../Infrastructure/tools/arch_guard.py check --repo .",
+    "test:fast": "node tests/contract/ipc-contract.test.js && node tests/contract/utils-modules.test.js"
   }
 }
