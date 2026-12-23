@@ -1,7 +1,7 @@
 /**
  * 快速搜索器 - 基于索引的快速搜索
  */
-class KnowledgeBaseSearcher {
+var KnowledgeBaseSearcher = KnowledgeBaseSearcher || class KnowledgeBaseSearcher {
   constructor(indexOrManifest, incrementalIndex = null) {
     this.database = MNUtil.dbFolder;
     this.manifest = Array.isArray(indexOrManifest?.parts) ? indexOrManifest : null;

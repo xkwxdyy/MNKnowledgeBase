@@ -4,6 +4,10 @@
     "target": "KnowledgeBaseBridgeActionMessage.js"
   },
   {
+    "source": "src/shared/mnutils-capability-guard.js",
+    "target": "mnutils-capability-guard.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeCardCommands.js",
     "target": "KnowledgeBaseBridgeCardCommands.js"
   },

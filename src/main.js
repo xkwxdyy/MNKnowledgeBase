@@ -53,6 +53,7 @@ JSB.newAddon = function(mainPath){
     if (!runtimeRoot) throw new Error('无法获取 KnowledgeBase 运行环境')
     runtimeRoot.global = runtimeRoot
   }
+  JSB.require('mnutils-capability-guard');
   JSB.require('KnowledgeBaseHandwritingDecoder');
   JSB.require('KnowledgeBaseHandwritingPreview');
   JSB.require('KnowledgeBaseHandwritingOCR');
@@ -220,9 +221,8 @@ JSB.newAddon = function(mainPath){
       // MNUtils is authoritative when available. Only use the legacy field
       // inspection if this installation predates the shared API or it throws.
       if (typeof MNUtil !== "undefined" && MNUtil && typeof MNUtil.isExtendNote === "function") {
-        try {
-          return !!MNUtil.isExtendNote(noteOrId)
-        } catch (_) {}
+        const result = MNSharedMNUtilsGuard.safeCall(() => !!MNUtil.isExtendNote(noteOrId))
+        if (result !== undefined) return result
       }
       const note = typeof noteOrId === "string" ? MNNote.new(noteOrId, false) : noteOrId
       const nativeNote = note && note.note ? note.note : note

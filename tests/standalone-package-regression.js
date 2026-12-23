@@ -10,10 +10,11 @@ for (const invalid of ['', '../private.js', '/private.js', 'scripts/../private.j
 }
 const files = loadPayload();
 const entries = loadPayloadEntries();
-assert.equal(entries.length, 126);
+assert.equal(entries.length, 127);
 assert.deepEqual(files, entries.map(({ target }) => target));
 const sourceByTarget = new Map(entries.map(({ target, source }) => [target, source]));
 for (const [target, source] of Object.entries({
+  'mnutils-capability-guard.js': 'src/shared/mnutils-capability-guard.js',
   'KnowledgeBasePangu.js': 'src/modules/KnowledgeBasePangu.js',
   'KnowledgeBaseProofParser.js': 'src/modules/KnowledgeBaseProofParser.js',
   'KnowledgeBaseClassUtils.js': 'src/modules/KnowledgeBaseClassUtils.js',
@@ -52,13 +53,15 @@ assert(files.lastIndexOf('KnowledgeBaseBridgeMergeSingleExcerpt.js') <
   files.lastIndexOf('KnowledgeBaseExcerptWorkflow.js'));
 const mainScript = fs.readFileSync(resolveRuntimePath('main.js'),'utf8');
 const requireAt = name => mainScript.indexOf("JSB.require('" + name + "')");
+assert(requireAt('mnutils-capability-guard') >= 0);
 assert.equal(requireAt('KnowledgeBaseReadOnlyStore'),-1);
 assert.equal(requireAt('KnowledgeBaseExcerptTarget'),-1);
 assert(excerptModules.every(name => requireAt(name) >= 0));
 const manifest = require('./manifest.json');
 const listed = [...manifest.offline, ...manifest.integration, ...manifest.browser].sort();
 const actual = fs.readdirSync(__dirname).filter(file =>
-  file.endsWith('-regression.js') || file.endsWith('.browser.mjs') || /^test-.*\.js$/.test(file) || file.endsWith('.test.js')).sort();
+  file.endsWith('-regression.js') || file.endsWith('.browser.mjs') || /^test-.*\.js$/.test(file) || file.endsWith('.test.js')).concat(fs.readdirSync(path.join(__dirname, 'contract'))
+    .filter(file => file.endsWith('.test.js')).map(file => 'contract/' + file)).sort();
 assert.deepEqual(listed, actual, 'Every retained regression must have an explicit suite');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mnkb-reference-profile-test-'));
 try {

@@ -1,7 +1,7 @@
 /**
  * 知识库索引器 - 用于构建和管理搜索索引
  */
-class KnowledgeBaseIndexer {
+var KnowledgeBaseIndexer = KnowledgeBaseIndexer || class KnowledgeBaseIndexer {
   static supplementalSearchFieldConfig = {
     "定义": ["相关思考"],
     "命题": ["证明", "相关思考"],

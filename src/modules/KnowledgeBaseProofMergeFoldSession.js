@@ -1,5 +1,5 @@
 // A source index remains its identity even when several CHECKs or drawings are identical.
-class ProofMergeCheckFoldSession {
+var ProofMergeCheckFoldSession = ProofMergeCheckFoldSession || class ProofMergeCheckFoldSession {
   constructor(rootNote, sourceNotes, destinationNotes = [rootNote]) {
     this.rootNote = rootNote;
     this.destinationNotes = destinationNotes;

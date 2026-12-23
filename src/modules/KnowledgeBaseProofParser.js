@@ -23,7 +23,7 @@
  * ProofParser.createProofCards(tree, parentNote);
  * ```
  */
-class ProofParser {
+var ProofParser = ProofParser || class ProofParser {
   /**
    * 解析数学证明 Markdown 为 JSON 树
    * @param {string} markdown - Markdown 文本

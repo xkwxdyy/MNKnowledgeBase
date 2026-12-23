@@ -1,4 +1,4 @@
-class KnowledgeBaseClassUtils {
+var KnowledgeBaseClassUtils = KnowledgeBaseClassUtils || class KnowledgeBaseClassUtils {
   static async makeNoteAfterProcessNewExcerpt (note, addToReview = false) {
     let type = KnowledgeBaseTemplate.getNoteTypeByColor(note.colorIndex)
     switch (type) {

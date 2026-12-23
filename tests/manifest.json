@@ -1,6 +1,8 @@
 {
   "node": 24,
   "offline": [
+    "contract/utils-modules.test.js",
+    "contract/ipc-contract.test.js",
     "batch-compiler-regression.js",
     "proof-batch-reviser.test.js",
     "actual-search-index-export-menu-regression.js",

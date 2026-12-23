@@ -23,6 +23,11 @@ module.exports = { resolveRuntimePath };
 function readUtilsSource(rootDir) {
   const read = file => fs.readFileSync(resolveRuntimePath(file, rootDir), 'utf8');
   return read('utils.js').replace(/^if \(typeof JSB !== 'undefined'\) JSB\.require\('([\w]+)'\);$/gm,
-    (_, name) => read(name + '.js').split('\nif (typeof module === "object" && module.exports)')[0]);
+    (_, name) => read(name + '.js').split('\nif (typeof module === "object" && module.exports)')[0]
+      // Legacy slices start or stop at class declarations, inside the reload wrappers.
+      .replace(/^var (\w+) = \1 \|\| class /gm, 'class ')
+      .replace('var kbSearchConfig = kbSearchConfig || ', 'const kbSearchConfig = ')
+      .replace(/^var Pangu = Pangu \|\| .*\n/, '')
+      .replace(/\nreturn Pangu;\n\}\)\(\);$/, ''));
 }
 module.exports.readUtilsSource = readUtilsSource;

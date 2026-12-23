@@ -1,13 +1,6 @@
 {
   "modules": [
     {
-      "source": "Tooling/public/shared-jsb/bridge-rpc-protocol.js",
-      "sourceTier": "public",
-      "path": "src/shared/bridge-rpc-protocol.js",
-      "version": 1,
-      "sha256": "d85436a339834e634afc9839826a8491c7151c630eaf9af9288eb0180be68377"
-    },
-    {
       "source": "Tooling/public/shared-jsb/mnutils-capability-guard.js",
       "sourceTier": "public",
       "path": "src/shared/mnutils-capability-guard.js",

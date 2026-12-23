@@ -14,7 +14,7 @@
     "src/web/styles/search.css": 5771
   },
   "rootMnaddonCap": 0,
-  "testFloor": 172,
+  "testFloor": 174,
   "publicLeakBaselineFiles": [
     ".agents/skills/mnkb-runtime-development/SKILL.md",
     "AGENTS.md",

@@ -9,15 +9,17 @@ const bridge = modules.filter(n => n.startsWith('KnowledgeBaseBridge')).map(n =>
 const main = read('main.js');
 const host = [main, read('knowledgebaseWebController.js'), ...modules.map(n => read('modules/' + n))].join('\n');
 const keys = pattern => [...new Set(bridge.match(pattern))].sort();
-const schemas = read('modules/KnowledgeBaseBridgeActionMessage.js').split('const ACTION_ALLOWED_PARAMS = Object.freeze({')[1].split('});')[0];
+const actionSource = read('modules/KnowledgeBaseBridgeActionMessage.js');
+const schemas = require('node:vm').runInNewContext(
+  actionSource.slice(actionSource.indexOf('const excerptActions'), actionSource.indexOf('const withoutFragment')) +
+  'Object.fromEntries(Object.entries(ACTION_ALLOWED_PARAMS).map(([key, params]) => [key, [...params]]))');
 const broadcasts = main.split('onAddonBroadcast: async function')[1].split('Class members')[0];
 const actual = {
   addonId: JSON.parse(read('mnaddon.json')).addonid,
-  bridgeActions: Object.fromEntries([...schemas.matchAll(/(\w+): new Set\(\[([^\]]+)\]/g)].map(([, action, params]) =>
-    [action, [...params.matchAll(/'([^']+)'/g)].map(m => m[1])])),
+  bridgeActions: JSON.parse(JSON.stringify(schemas)),
   broadcastActions: [...broadcasts.matchAll(/case ['"]([^'"]+)['"]:/g)].map(m => m[1]),
   bridgeRpc: keys(/\bbridgeRpc\w+/g),
-  errors: keys(/\bBRIDGE_[A-Z][A-Z_0-9]+/g),
+  errors: [...new Set(host.match(/\bBRIDGE_[A-Z][A-Z_0-9]*[A-Z0-9]\b/g))].sort(),
   proofKeys: [...read('modules/KnowledgeBaseProofMergeRecord.js').matchAll(/const (?:treeKey|restoreKey) = '([^']+)'/g)].map(m => m[1]),
   injections: [read('utils.js').match(/const kbBundledReferenceNoteIds = .*;/)[0],
     read('modules/KnowledgeBaseBridgeMergeSingleExcerpt.js').match(/const candidateStamp = .*;/)[0]],
@@ -27,9 +29,4 @@ const actual = {
 assert.equal(Object.keys(actual.bridgeActions).length, 21);
 assert.equal(actual.nativeClasses.length, 3);
 assert.deepEqual(actual, require('../../contracts/ipc-contract.json'));
-const rpc = require('../../src/shared/bridge-rpc-protocol');
-const guard = require('../../src/shared/mnutils-capability-guard');
-const {chunks, meta} = rpc.planChunks('示例🔎', {maxChunkBytes: 4});
-assert.equal(rpc.reassembleChunks(chunks.reverse(), meta), '示例🔎');
-assert.equal(guard.probeMNUtils({}).MNUtil.available, false);
-console.log('IPC and shared modules passed');
+console.log('IPC contract passed');

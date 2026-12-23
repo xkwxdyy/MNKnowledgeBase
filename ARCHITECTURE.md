@@ -17,7 +17,7 @@ MarginNote 3.6.11 起通过 JavaScriptCore 加载插件。Node 24 负责测试�
 | src/utils.js | 模板、配置、网络、中间索引和模块入口 | 高，完整离线回归 |
 | src/modules/KnowledgeBase*.js | 搜索、组织、证明、制卡与 Bridge | 写入高风险，按 TESTING.md 分域验证 |
 | src/web | 工作台页面和交互 | 布局需浏览器及宿主验证 |
-| src/shared | 公开共享母版镜像 | 仅供测试，校验 shared/shared-lock.json |
+| src/shared | 公开共享母版镜像 | main.js 加载 MNUtils 能力守卫，双档随包交付 |
 | build | 配置注入与压缩包校验 | 高，分别验证两种配置 |
 
 ## 4. 外部契约

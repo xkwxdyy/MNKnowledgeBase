@@ -1,3 +1,4 @@
+var Pangu = Pangu || (() => {
 // https://github.com/vinta/pangu.js
 // CJK is short for Chinese, Japanese, and Korean.
 //
@@ -215,5 +216,6 @@ class Pangu {
     return newText
   }
 }
-
+return Pangu;
+})();
 if (typeof module === "object" && module.exports) module.exports = Pangu;

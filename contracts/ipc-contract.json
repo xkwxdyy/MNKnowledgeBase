@@ -57,7 +57,8 @@
       "title",
       "colorIndex",
       "removeOriginal",
-      "allowPaint"
+      "allowPaint",
+      "allowSummary"
     ],
     "makeCard": [
       "action",
@@ -69,7 +70,8 @@
       "reviewEverytime",
       "focus",
       "linkParentNote",
-      "resultMode"
+      "resultMode",
+      "allowSummary"
     ],
     "removeComments": [
       "action",
@@ -77,7 +79,8 @@
       "id",
       "indices",
       "expectedCount",
-      "allowPaint"
+      "allowPaint",
+      "allowSummary"
     ],
     "removeExcerptComment": [
       "action",
@@ -86,7 +89,8 @@
       "index",
       "expectedCount",
       "expectedRevision",
-      "mode"
+      "mode",
+      "allowSummary"
     ],
     "mergeSingleExcerpt": [
       "action",
@@ -127,29 +131,34 @@
       "id",
       "indices",
       "toIndex",
-      "expectedCount"
+      "expectedCount",
+      "allowSummary"
     ],
     "moveCommentToField": [
       "action",
       "noteId",
       "id",
       "field",
-      "index"
+      "index",
+      "allowSummary"
     ],
     "renewLinks": [
       "action",
       "noteId",
-      "id"
+      "id",
+      "allowSummary"
     ],
     "ensureProofApplicationLinks": [
       "action",
       "noteId",
-      "id"
+      "id",
+      "allowSummary"
     ],
     "toNoExcerpt": [
       "action",
       "noteId",
-      "id"
+      "id",
+      "allowSummary"
     ],
     "ensureTemplateFields": [
       "action",
@@ -159,13 +168,15 @@
       "preserveLinks",
       "setColor",
       "repairExistingOnly",
-      "resultMode"
+      "resultMode",
+      "allowSummary"
     ],
     "setWidth": [
       "action",
       "noteId",
       "id",
-      "width"
+      "width",
+      "allowSummary"
     ]
   },
   "broadcastActions": [
@@ -224,10 +235,34 @@
     "BRIDGE_CONTROL_CHANGED",
     "BRIDGE_DATABASE_SAVE_FAILED",
     "BRIDGE_EXCERPT_COMMENT_PROTECTED",
+    "BRIDGE_EXCERPT_EVENT_ID_UNAVAILABLE",
+    "BRIDGE_EXCERPT_HOST_UNAVAILABLE",
+    "BRIDGE_EXCERPT_INDEX_STALE",
+    "BRIDGE_EXCERPT_INDEX_UNVERIFIED",
+    "BRIDGE_EXCERPT_LOCAL_STATE_UNAVAILABLE",
+    "BRIDGE_EXCERPT_MAIN_STUDY_SET_REQUIRED",
+    "BRIDGE_EXCERPT_MEMBER_MISMATCH",
+    "BRIDGE_EXCERPT_NATIVE_STATE_UNAVAILABLE",
+    "BRIDGE_EXCERPT_NO_WORKSPACE_ROOT",
+    "BRIDGE_EXCERPT_RECONCILIATION_REQUIRED",
+    "BRIDGE_EXCERPT_REGISTRY_CONFLICT",
+    "BRIDGE_EXCERPT_REGISTRY_UNAVAILABLE",
+    "BRIDGE_EXCERPT_REMOVAL_UNVERIFIED",
+    "BRIDGE_EXCERPT_REMOVE_UNSUPPORTED",
+    "BRIDGE_EXCERPT_ROW_MISMATCH",
+    "BRIDGE_EXCERPT_SAVE_UNAVAILABLE",
+    "BRIDGE_EXCERPT_SAVE_UNVERIFIED",
+    "BRIDGE_EXCERPT_SOURCE_UNAVAILABLE",
+    "BRIDGE_EXCERPT_STATE_CHANGED",
+    "BRIDGE_EXCERPT_STATE_UNAVAILABLE",
+    "BRIDGE_EXCERPT_TARGET_UNAVAILABLE",
+    "BRIDGE_EXCERPT_UNDO_GROUP_NOT_ENTERED",
     "BRIDGE_EXTRACT_ROLLBACK_UNAVAILABLE",
     "BRIDGE_EXTRACT_ROLLBACK_UNVERIFIED",
     "BRIDGE_INVALID_PARAMS",
-    "BRIDGE_MERGE_",
+    "BRIDGE_MERGE_NATIVE_STATE_UNAVAILABLE",
+    "BRIDGE_MERGE_PREVIEW_UNAVAILABLE",
+    "BRIDGE_MERGE_RECONCILIATION_REQUIRED",
     "BRIDGE_MERGE_TARGET_CHANGED",
     "BRIDGE_MOVE_COMMENTS_UNSUPPORTED",
     "BRIDGE_MOVE_COMMENTS_UNVERIFIED",
@@ -248,9 +283,29 @@
     "BRIDGE_SET_WIDTH_FAILED",
     "BRIDGE_SOURCE_CHANGED",
     "BRIDGE_SOURCE_UNVERIFIED",
+    "BRIDGE_SUMMARY_APPEND_UNVERIFIED",
+    "BRIDGE_SUMMARY_FIELD_UNREADABLE",
+    "BRIDGE_SUMMARY_INDEX_FAILED",
     "BRIDGE_SUMMARY_LINKS_CHANGED",
+    "BRIDGE_SUMMARY_LINK_POSITION",
+    "BRIDGE_SUMMARY_LINK_PROTECTED",
+    "BRIDGE_SUMMARY_MIGRATION_UNSAFE",
     "BRIDGE_SUMMARY_OPT_IN_REQUIRED",
+    "BRIDGE_SUMMARY_PARAMS_INVALID",
     "BRIDGE_SUMMARY_REPAIR_TARGET_REQUIRED",
+    "BRIDGE_SUMMARY_RICH_MERGE_UNVERIFIED",
+    "BRIDGE_SUMMARY_RICH_TEMPLATE_UNSUPPORTED",
+    "BRIDGE_SUMMARY_RTF_UNREADABLE",
+    "BRIDGE_SUMMARY_STATE_CHANGED",
+    "BRIDGE_SUMMARY_STATE_UNAVAILABLE",
+    "BRIDGE_SUMMARY_TARGET_CHANGED",
+    "BRIDGE_SUMMARY_TEMPLATE_COPY_CLEANUP_UNVERIFIED",
+    "BRIDGE_SUMMARY_TEMPLATE_COPY_INVALID",
+    "BRIDGE_SUMMARY_TEMPLATE_FIELD_AMBIGUOUS",
+    "BRIDGE_SUMMARY_TEMPLATE_FIELD_INVALID",
+    "BRIDGE_SUMMARY_TEMPLATE_FIELD_UNRECOGNIZED",
+    "BRIDGE_SUMMARY_UNDO_NOT_ENTERED",
+    "BRIDGE_SUMMARY_WRITE_UNVERIFIED",
     "BRIDGE_TARGET_UNAVAILABLE",
     "BRIDGE_TEMPLATE_FIELDS_UNVERIFIED",
     "BRIDGE_UNDO_NOT_ENTERED",

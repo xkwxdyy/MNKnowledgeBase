@@ -5,7 +5,7 @@
  * 知识库搜索配置
  * 包含类型预设、同义词组、排除词组等搜索相关配置
  */
-const kbSearchConfig = {
+var kbSearchConfig = kbSearchConfig || {
   /**
    * 同义词组配置（用于搜索扩展）
    * ⭐ 这是用户经常手动维护的核心配置之一
@@ -350,7 +350,7 @@ const kbSearchConfig = {
 /**
  * 搜索配置管理类
  */
-class SearchConfig {
+var SearchConfig = SearchConfig || class SearchConfig {
   /**
    * 预定义的搜索类型组合（引用配置对象）
    */
@@ -397,7 +397,7 @@ class SearchConfig {
 /**
  * 同义词管理类
  */
-class SynonymManager {
+var SynonymManager = SynonymManager || class SynonymManager {
   static LIBRARY_SCHEMA = 'mnkb.synonym-library.v1';
   static LIBRARY_FILENAME = 'mnkb-synonym-library.json';
   static _libraryState = null;
@@ -663,7 +663,7 @@ class SynonymManager {
 }
 
 // 排除词管理器
-class ExclusionManager {
+var ExclusionManager = ExclusionManager || class ExclusionManager {
   // 默认排除词组数据（引用配置对象）
   static exclusionGroups = kbSearchConfig.exclusionGroups;
 

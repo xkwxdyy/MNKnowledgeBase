@@ -1,4 +1,4 @@
-class HtmlMarkdownUtils {
+var HtmlMarkdownUtils = HtmlMarkdownUtils || class HtmlMarkdownUtils {
   // The native callback's executing addon owns the note's addonValues namespace.
   static isToolbarKnowledgeContextCurrent({ sourceWindow, notebookId, db }) {
     return !!sourceWindow && !!notebookId && !!db && sourceWindow === MNUtil.currentWindow &&
