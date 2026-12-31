@@ -1,5 +1,7 @@
 # MN KnowledgeBase
 
+制卡遇到缺栏时，先查[模板字段修补](docs/template-field-repair.md)。场景核心 [KnowledgeBaseResearchCore.js](src/modules/KnowledgeBaseResearchCore.js) 只在本仓维护，MarginNote Templates 仅保存导出快照，禁止两处独立修改。
+
 在 MarginNote 中检索知识卡片、按模板整理摘录，并编辑结构化评论。OCR 与 AI 检索按配置接入相应服务。
 
 [开始使用](#开始使用) · [功能与工作台](#功能与工作台) · [本地检查与打包](#本地检查与打包) · [反馈问题](https://github.com/xkwxdyy/MNKnowledgeBase/issues)
