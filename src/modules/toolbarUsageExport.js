@@ -182,7 +182,7 @@ var KBToolbarUsage = (() => {
   async function resetUsage() {
     const confirmed = await MNUtil.confirm(
       '清空并开启新一轮统计',
-      '将清理旧分片并从 part-0001.json 原地覆写重新统计（不再堆积本地归档文件）。\n\n请先完成「导出工具栏使用统计」留底，确认开启新一轮吗？'
+      '重新统计会覆盖本机旧记录，不会自动留副本。\n\n请先选择「导出工具栏使用统计」保存旧记录。现在清空并重新统计吗？'
     );
     if (!confirmed) return null;
     const result = await request('resetUsage');

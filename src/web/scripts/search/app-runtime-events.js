@@ -596,7 +596,7 @@ function handleClearPresets() {
   state.activePresets.clear();
   renderPresetBar();
   scheduleSearch();
-  showToast('已清除所有预设');
+  showToast('已取消选中的搜索预设');
 }
 
 function handleClearNegatives() {
@@ -608,7 +608,7 @@ function handleClearNegatives() {
   if (dom.excludeInput) dom.excludeInput.value = '';
   renderNegativeBar();
   scheduleSearch();
-  showToast('已清除所有排除词');
+  showToast('已清空临时排除词，并取消固定排除词的选择');
 }
 
 function updateClearPresetsButton() {

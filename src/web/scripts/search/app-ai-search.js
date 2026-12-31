@@ -179,7 +179,7 @@ function renderAICardSearchModelCatalog() {
   if (!selectedExists && hasModels) {
     const option = document.createElement('option');
     option.value = '';
-    option.textContent = '请选择精排模型';
+    option.textContent = '选择给搜索结果排序的 AI 模型';
     select.appendChild(option);
   }
   select.value = selectedExists ? selectedValue : '';
@@ -209,7 +209,7 @@ function handleAICardSearchModelOptions(payload = {}) {
   renderAICardSearchModelCatalog();
   if (payload?.error) showToast(`模型列表不可用：${payload.error}`, 2200);
   else if (request?.kind === 'selection' && validSelection) {
-    showMinorSuccessToast(`精排模型：${model}`, 900);
+    showMinorSuccessToast(`排序模型：${model}`, 900);
   }
   return true;
 }
@@ -288,7 +288,7 @@ function settleAICardSearchRerank(requestId, payload) {
   clearTimeout(pending.timeoutId);
   pendingAICardSearchResolvers.delete(String(requestId || ''));
   pendingAICardSearchPayloads.delete(String(requestId || ''));
-  pending.resolve(payload || { success: false, error: 'AI 精排未返回结果' });
+  pending.resolve(payload || { success: false, error: 'AI 排序未返回结果' });
   return true;
 }
 
@@ -320,7 +320,7 @@ function requestAICardSearchRerank(requestId, payload) {
     const timeoutId = setTimeout(() => {
       cancelAICardSearchPending(requestId, {
         cancelled: false,
-        error: 'AI 精排超时，已保留本地结果',
+        error: 'AI 排序超时',
       });
     }, AI_CARD_SEARCH_RERANK_TIMEOUT_MS);
     pendingAICardSearchResolvers.set(requestId, { resolve, timeoutId });
@@ -334,7 +334,7 @@ function requestAICardSearchRerank(requestId, payload) {
     }
     cancelAICardSearchPending(requestId, {
       cancelled: false,
-      error: 'Native AI 通道不可用，已保留本地结果',
+      error: '暂时无法使用 AI 排序',
     });
   });
 }
@@ -433,14 +433,14 @@ function renderAICardSearchResult(analysis, ranked, engine, options = {}) {
   const detailParts = [];
   if (state.activePresets?.size > 0) detailParts.push('正向筛选词暂不参与智能检索');
   if (matchedSurfaces.length > 0) detailParts.push(`识别 ${Array.from(new Set(matchedSurfaces)).join(' + ')}`);
-  if (resolvedCount > 0) detailParts.push(`${resolvedCount} 个已消歧义项`);
+  if (resolvedCount > 0) detailParts.push(`已确定 ${resolvedCount} 个词义`);
   if (ambiguousCount > 0) detailParts.push(`${ambiguousCount} 个候选义项`);
   if (engine?.version) detailParts.push(`术语库 ${engine.version}`);
   dom.aiCardSearchDetails.textContent = detailParts.join(' · ') || '按原主题字段检索';
   if (options.reranking) {
-    dom.aiCardSearchStatus.textContent = `${options.modelLabel || 'AI'} 精排中`;
+    dom.aiCardSearchStatus.textContent = `${options.modelLabel || 'AI'} 排序中`;
   } else if (options.modelReranked) {
-    dom.aiCardSearchStatus.textContent = `${options.modelLabel || 'AI'} 已精排 ${options.rerankedCount} 张 · 共 ${ranked.cards.length} 张`;
+    dom.aiCardSearchStatus.textContent = `${options.modelLabel || 'AI'} 已为 ${options.rerankedCount} 张卡片排序，共 ${ranked.cards.length} 张`;
   } else if (options.fallbackError) {
     dom.aiCardSearchStatus.textContent = `本地结果 · ${options.fallbackError}`;
   } else {
@@ -570,7 +570,7 @@ async function runAICardSearchRerank(requestId, ranked, analysis, engine, payloa
   if (!isNativeAICardSearchRuntime()) return false;
   if (!modelLabel) {
     renderAICardSearchResult(analysis, ranked, engine, {
-      fallbackError: '未选择可用的 MNAI 精排模型',
+      fallbackError: '请选择用于排序的 MNAI 模型',
     });
     showAICardSearchRetryBtn();
     return false;
@@ -582,7 +582,7 @@ async function runAICardSearchRerank(requestId, ranked, analysis, engine, payloa
   ranked.cards = state.aiCardSearch.localCards.slice();
   analysis = state.aiCardSearch.analysis || analysis;
   if (modelResult?.cancelled) {
-    renderAICardSearchResult(analysis, ranked, engine, { fallbackError: 'AI 精排已取消' });
+    renderAICardSearchResult(analysis, ranked, engine, { fallbackError: 'AI 排序已取消' });
     showAICardSearchRetryBtn();
     return false;
   }
@@ -612,7 +612,7 @@ async function runAICardSearchRerank(requestId, ranked, analysis, engine, payloa
     }
   }
   renderAICardSearchResult(analysis, ranked, engine, {
-    fallbackError: modelResult?.error || 'AI 未返回有效排序',
+    fallbackError: String(modelResult?.error || 'AI 未返回有效排序').replace(/，已保留本地结果$/, ''),
   });
   showAICardSearchRetryBtn();
   return false;
@@ -732,7 +732,7 @@ async function retryAICardSearchRerank() {
   hideAICardSearchRetryBtn();
   setAICardSearchLoading(true);
   state.aiCardSearch.modelReranked = false;
-  if (dom.aiCardSearchStatus) dom.aiCardSearchStatus.textContent = '正在重新发送 AI 精排…';
+  if (dom.aiCardSearchStatus) dom.aiCardSearchStatus.textContent = '正在重新发送 AI 排序…';
   const requestId = createAICardSearchRequestId();
   state.aiCardSearch.requestId = requestId;
   const rerankPayload = {
@@ -752,12 +752,12 @@ async function retryAICardSearchRerank() {
         const retryQuery = state.aiCardSearch.query;
         if (retryQuery) saveSearchHistory('ai', retryQuery, ranked.cards.length);
       }
-      showMinorSuccessToast('AI 精排成功', 1000);
+      showMinorSuccessToast('AI 排序成功', 1000);
     }
   } catch (error) {
     if (!isCurrentAICardSearchRequest(requestId)) return;
     renderAICardSearchError(error);
-    showToast('AI 精排重试失败：' + (error?.message || error), 2600);
+    showToast('AI 排序重试失败：' + (error?.message || error), 2600);
     showAICardSearchRetryBtn();
   } finally {
     if (state.aiCardSearch.requestId === requestId) setAICardSearchLoading(false);

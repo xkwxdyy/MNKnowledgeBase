@@ -25,7 +25,7 @@
         <button id="locateMNSelectionBtn" class="btn quick-btn" type="button" title="定位 MarginNote 当前选中的卡片" aria-label="定位 MarginNote 当前选中的卡片"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6 7-12a7 7 0 0 0-14 0c0 6 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></button>
         <button id="toggleFiltersBtn" class="btn quick-btn filter-toggle" type="button" aria-controls="filtersPanel" aria-expanded="true" aria-label="收起筛选工具栏"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7v7l-4-2v-5Z"/></svg></button>
         <button id="refreshBtn" class="btn quick-btn" type="button" title="刷新搜索列表" aria-label="刷新搜索列表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
-        <button id="clearBtn" class="btn quick-btn" type="button" title="清空搜索与筛选条件" aria-label="清空搜索与筛选条件"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg></button>
+        <button id="clearBtn" class="btn quick-btn" type="button" title="清空全部（关键词、局部范围、筛选和选卡）" aria-label="清空全部（关键词、局部范围、筛选和选卡）"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg></button>
       </div>
       <div class="topbar-primary-col">
         <div class="search-input-wrap">
@@ -52,7 +52,7 @@
         <button type="button" class="pill" data-search-source="history-card" aria-pressed="false" title="历史卡片">历史</button>
         <button type="button" class="pill" data-search-source="all" aria-pressed="false" title="全部来源">全部</button>
       </div>
-      <div id="searchCount" class="search-count" role="status" aria-live="polite" aria-atomic="true">等待数据</div>
+      <div id="searchCount" class="search-count" role="status" aria-live="polite" aria-atomic="true">正在等待搜索数据…</div>
     </div>
     <div id="activeSearchFilters" class="active-search-filters" role="group" aria-label="当前筛选条件" hidden>
       <span class="active-search-filters__label">筛选</span>
@@ -67,21 +67,21 @@
   <section id="aiCardSearchPanel" class="ai-card-search-panel" aria-label="AI 找卡片" hidden>
     <div class="ai-card-search-panel__main">
       <div class="ai-card-search-panel__heading">
-        <span class="ai-card-search-panel__label">智能检索</span>
+        <span class="ai-card-search-panel__label">AI 找卡片</span>
         <div id="aiCardSearchConcepts" class="ai-card-search-panel__concepts"></div>
       </div>
       <div id="aiCardSearchDetails" class="ai-card-search-panel__details"></div>
     </div>
     <div class="ai-card-search-panel__result">
-      <label class="ai-card-search-model" title="选择 AI 精排模型">
+      <label class="ai-card-search-model" title="选择 AI 排序模型">
         <span class="ai-card-search-model__label">模型</span>
-        <select id="aiCardSearchModelSelect" aria-label="AI 精排模型" disabled>
+        <select id="aiCardSearchModelSelect" aria-label="AI 排序模型" disabled>
           <option value="">本地检索</option>
         </select>
       </label>
       <button id="aiCardSearchRefreshModelsBtn" class="ai-card-search-panel__icon-btn" type="button" title="刷新在线模型列表" aria-label="刷新在线模型列表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 2M4 16l2 2a7 7 0 0 0 12-1"/></svg></button>
       <span id="aiCardSearchStatus" role="status" aria-live="polite" aria-atomic="true"></span>
-      <button id="aiCardSearchRetryBtn" class="ai-card-search-panel__retry-btn" type="button" title="重新发送 AI 精排" aria-label="重新发送 AI 精排" hidden>重试精排</button>
+      <button id="aiCardSearchRetryBtn" class="ai-card-search-panel__retry-btn" type="button" title="重新发送 AI 排序请求" aria-label="重新发送 AI 排序请求" hidden>重新请求 AI 排序</button>
       <button id="aiCardSearchCloseBtn" class="ai-card-search-panel__close" type="button" title="退出智能检索" aria-label="退出智能检索"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
   </section>
@@ -123,9 +123,9 @@
       <div class="pill-section__header">
         <div class="pill-section__label-group">
           <div class="pill-section__label">搜索预设</div>
-          <button class="pill-section__clear-btn" id="clearPresetsBtn" type="button" aria-label="清除搜索预设">
+          <button class="pill-section__clear-btn" id="clearPresetsBtn" type="button" aria-label="取消选中的搜索预设">
             <svg class="ui-icon clear-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
-            <span class="clear-text">清除</span>
+            <span class="clear-text">取消选择</span>
           </button>
           <button class="pill-section__toggle-btn" data-toggle="preset" type="button" aria-label="折叠/展开">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -142,7 +142,7 @@
       <div class="pill-section__header">
         <div class="pill-section__label-group">
           <div class="pill-section__label">排除关键词</div>
-          <button class="pill-section__clear-btn" id="clearNegativesBtn" type="button" aria-label="清除排除关键词">
+          <button class="pill-section__clear-btn" id="clearNegativesBtn" type="button" aria-label="清空临时词并取消已选的固定排除词">
             <svg class="ui-icon clear-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
             <span class="clear-text">清除</span>
           </button>
@@ -164,7 +164,7 @@
     <div class="filters-panel__footer">
       <span id="filtersLiveCount" class="filters-panel__live-count" aria-live="polite">实时筛选结果</span>
       <div class="filters-panel__footer-actions">
-        <button id="filtersResetAllBtn" class="btn ghost filters-panel__reset-btn" type="button" data-search-recovery="filters">重置筛选</button>
+        <button id="filtersResetAllBtn" class="btn ghost filters-panel__reset-btn" type="button" data-search-recovery="filters">清除筛选</button>
         <button id="filtersDoneBtn" class="btn primary filters-panel__done-btn" type="button">收起筛选</button>
       </div>
     </div>
@@ -216,7 +216,7 @@
               <div class="workbench-card-badges" id="workbenchCardBadges"></div>
             </div>
             <h2 class="sidebar-title" id="workbenchCardTitle">卡片详情与知识整理</h2>
-            <div class="sidebar-section-hint" id="sidebarWorkflowHint">先在搜索结果中单击选定目标卡片 A，即可检视脉络并与脑图选卡 B 协同整理。</div>
+            <div class="sidebar-section-hint" id="sidebarWorkflowHint">在搜索结果中点选目标卡片 A。要把 B 并入或移到 A 下方，请在脑图中选中 B。</div>
           </div>
         </div>
       </div>
@@ -232,7 +232,7 @@
           <section id="organizationPanel" class="organization-panel" aria-label="按语义整理卡片">
             <div class="organization-header">
               <div class="organization-header__copy">
-                <span class="organization-kicker">推荐 · 审阅后执行</span>
+                <span class="organization-kicker">先查看整理方案，再确认执行</span>
                 <div class="organization-title">按语义整理卡片</div>
               </div>
               <div class="organization-header__tools">
@@ -268,8 +268,8 @@
           <details id="organizationCustom" class="organization-custom">
             <summary class="organization-custom__summary">
               <span class="organization-custom__summary-copy">
-                <span class="organization-custom__summary-title">本次自定义与快捷直达</span>
-                <small class="organization-custom__summary-subtitle">跳过语义审阅，按自定义开关直接双向链接、合并、移入或新建归类</small>
+                <span class="organization-custom__summary-title">直接操作当前卡片</span>
+                <small class="organization-custom__summary-subtitle">不预览整理方案。按下方设置互加链接、合并、移动或新建归类，确认后执行。</small>
               </span>
             </summary>
 
@@ -280,7 +280,7 @@
                 </span>
                 <div class="sidebar-btn-content">
                   <span class="sidebar-btn-title">建立双向链接（B ↔ A）</span>
-                  <span class="sidebar-btn-subtitle">在脑图焦点卡片 B 与目标卡片 A 之间互加链接（双击确认执行）</span>
+                  <span class="sidebar-btn-subtitle">在脑图焦点卡片 B 与目标卡片 A 之间互加链接（2.6 秒内再点一次执行，Esc 取消）</span>
                 </div>
               </button>
             </div>
@@ -320,10 +320,9 @@
               <details class="sidebar-settings-disclosure">
                 <summary>
                   <span>调整合并设置</span>
-                  <small>默认已采用推荐方案</small>
                 </summary>
                 <div class="sidebar-merge-config-card">
-                  <div class="sidebar-merge-card-desc">这些设置会自动保存，下次继续使用。</div>
+                  <div class="sidebar-merge-card-desc">这些设置只用于当前目标，切换目标后恢复默认设置。</div>
                   <div class="sidebar-merge-options">
                     <label class="sidebar-switch-row" for="mergeRemoveTitleToggle">
                       <span class="sidebar-switch-copy">
@@ -428,7 +427,7 @@
                   <small>默认只移动，不制卡</small>
                 </summary>
                 <div class="sidebar-merge-config-card">
-                  <div class="sidebar-merge-card-desc">移动是基础，制卡、复习和定位都是附加项。</div>
+                  <div class="sidebar-merge-card-desc">默认只移动。切换目标后，制卡、复习和定位选项恢复默认设置。</div>
                   <div class="sidebar-merge-options">
                     <label class="sidebar-switch-row" for="moveMakeNoteToggle">
                       <span class="sidebar-switch-copy">
@@ -506,7 +505,7 @@
                   <small>默认完成后不定位</small>
                 </summary>
                 <div class="sidebar-merge-config-card">
-                  <div class="sidebar-merge-card-desc">先新建归类卡片，再把当前焦点卡片移入其中。</div>
+                  <div class="sidebar-merge-card-desc">先新建归类，再将 B 移入其中。“完成后定位”的选择会保存在本机。</div>
                   <div class="sidebar-merge-options">
                     <label class="sidebar-switch-row" for="templateLocateAfterToggle">
                       <span class="sidebar-switch-copy">

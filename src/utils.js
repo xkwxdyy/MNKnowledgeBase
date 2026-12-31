@@ -2828,7 +2828,7 @@ class KnowledgeBaseTemplate {
     })
     if (fields.length !== comments.length || new Set(fields.map(field => field.name)).size !== fields.length ||
         JSON.stringify(fields.map(field => field.name)) !== JSON.stringify(type.fields.map(field => this.normalizeFieldName(field)))) {
-      throw new Error("配置模板字段与当前制卡类型不一致，未创建卡片")
+      throw new Error("模板字段与所选卡片类型不符。未创建卡片，请检查模板设置。")
     }
     return { templateId: String(type.templateNoteId), fields }
   }
@@ -15244,7 +15244,7 @@ class KnowledgeBaseTemplate {
           : error)
       }
       finally { returned = true }
-      if (!completed && !creationFailure) creationFailure = new Error("模板创建回调未完成，不能确认创建结果")
+      if (!completed && !creationFailure) creationFailure = new Error("还没收到创建结果。请先查看目标卡片，确认没有新卡片后再试。")
       if (creationFailure) throw creationFailure
     }
     const trackCreatedTemplateNote = (createdNote) => {
@@ -29178,7 +29178,7 @@ ${this.OCRNumberingRules}
       if (!endpoint || !key) {
         updateAttemptDiagnostic({ success: false, timedOut: false, errorCategory: 'missing-api-key' })
         this.logOCRStage('network.skipped', { reason: 'missing-api-key', provider: source })
-        MNUtil.showHUD("请为当前 OCR 模型配置与服务地址匹配的 API Key")
+        MNUtil.showHUD("请为当前 OCR 模型填写与服务地址匹配的 API 密钥。")
         return
       }
       if (showProgressHUD) {

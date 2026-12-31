@@ -64,11 +64,11 @@ try {
   await page.locator('select[aria-label="处理归类：B2"]').selectOption('A2');
   assert.equal(await page.evaluate(()=>window.orgWrites),0,'review must be read-only');
   await page.getByRole('button',{name:'查看完整预览',exact:true}).click();
-  await page.getByRole('button',{name:'确认执行',exact:true}).waitFor();
+  await page.getByRole('button',{name:'确认合并',exact:true}).waitFor();
   assert.match(await page.locator('#organizationDialogBody').textContent(),/移除来源/);
   assert.match(await page.locator('#organizationDialogBody').textContent(),/KEEP/);
   await page.screenshot({path:path.join(out,'recursive-preview.png')});
-  await page.getByRole('button',{name:'确认执行',exact:true}).click();
+  await page.getByRole('button',{name:'确认合并',exact:true}).click();
   await page.waitForFunction(()=>window.orgWrites===1);
   assert.equal(await page.locator('#organizationDialog').evaluate(n=>n.open),false);
   assert.equal(await page.getByRole('button',{name:'定位处理后的卡片',exact:true}).isVisible(),true);
@@ -100,7 +100,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#organizationSource').textContent.includes('紧算子的范数估计'));
   await page.evaluate(()=>{state.selectedCardId='A';updateSelectionInfo();updateActionButtonsState();window.orgRequiresUndo=true;});
   await page.locator('#organizationMove').click();
-  await page.getByRole('button',{name:'确认执行',exact:true}).click();
+  await page.getByRole('button',{name:'确认归入',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#organizationDialogBody').textContent.includes('模拟部分执行'));
   assert.equal(await page.evaluate(()=>window.__MNKBOrganizationMutationPending),true,'partial native writes must retain the shared mutation gate');
   assert.equal(await page.evaluate(()=>postTrackedSidebarAction('merge','mergeDuplicateKnowledgeNoteToTargetNote',{id:'A'},'Blocked retry')),false);

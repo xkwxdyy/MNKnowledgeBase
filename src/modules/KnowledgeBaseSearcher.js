@@ -341,7 +341,7 @@ var KnowledgeBaseSearcher = KnowledgeBaseSearcher || class KnowledgeBaseSearcher
 
           // 显示搜索进度
           if (currentPart === 1 || currentPart === totalParts || currentPart % hudStep === 0) {
-            MNUtil.showHUD(`搜索分片 ${currentPart}/${totalParts}`);
+            MNUtil.showHUD(`正在搜索第 ${currentPart}/${totalParts} 部分`);
           }
           
           // 加载分片

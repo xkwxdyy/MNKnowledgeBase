@@ -228,7 +228,7 @@ function syncSidebarWorkflowState() {
   if (dom.sidebarWorkflowHint) {
     dom.sidebarWorkflowHint.textContent = hasSelection
       ? '已选定目标 A。上方可与脑图选卡 B 进行语义整理或直达操作，切换“脉络详情”可检视上下级与摘录。'
-      : '先在搜索结果中单击选定目标卡片 A，即可检视脉络并与脑图选卡 B 协同整理。';
+      : '在搜索结果中点选目标卡片 A。要把 B 并入或移到 A 下方，请在脑图中选中 B。';
   }
 
   if (hasSelection && !hadSelection) {

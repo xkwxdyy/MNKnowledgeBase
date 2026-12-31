@@ -1380,7 +1380,7 @@
     } catch (_) {}
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(value).then(() => showToast('已复制')).catch(() => showToast('复制失败'));
+      navigator.clipboard.writeText(value).then(() => showToast('已复制')).catch(() => showToast('未能复制，请检查剪贴板权限后再试。'));
       return;
     }
     postToNative('copyText', { text: value });

@@ -1049,13 +1049,13 @@ function updateSearchCount(count, options = {}) {
   const waiting = !state.hasRealData && state.cards.length === 0 && total === 0;
   dom.searchCount.textContent = pending ? '正在搜索…'
     : failed ? '搜索未完成'
-    : waiting ? '等待数据'
+    : waiting ? '正在等待搜索数据…'
     : state.aiCardSearch?.active ? `${total} 张相关卡片` : `${total} 条结果`;
   dom.searchCount.title = pending || failed || waiting ? '' : `共 ${total} 条结果，已加载 ${Math.min(count, total)} 条`;
   if (dom.filtersLiveCount) {
     dom.filtersLiveCount.textContent = pending ? '正在筛选…'
       : failed ? '搜索未完成'
-      : waiting ? '等待数据'
+      : waiting ? '正在等待搜索数据…'
       : `匹配 ${total} 条结果`;
   }
   dom.results?.setAttribute('aria-busy', pending ? 'true' : 'false');

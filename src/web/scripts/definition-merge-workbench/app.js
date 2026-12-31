@@ -880,7 +880,7 @@
       state.needsRefresh = result.stale === true || result.requiresUndo === true;
       var message = result.requiresUndo
         ? '合并中断，请在 MarginNote 撤销一次'
-        : (result.message || result.error || '合并失败，请刷新后重试');
+        : (result.message || result.error || '合并失败。请刷新并检查两张卡片，确认没有改动后再试。');
       setStatus(message, 'error');
       showToast(message, 'error');
     }

@@ -670,7 +670,7 @@ var KnowledgeBaseChapterPrep = (function () {
     if (typeof MNUtil !== 'undefined' && MNUtil && typeof MNUtil.sha256FromBase64 === 'function' && typeof MNUtil.string2data === 'function') {
       return String(MNUtil.sha256FromBase64(MNUtil.string2data(value).base64Encoding()) || '').toLowerCase();
     }
-    prepFail('chapter-prep-sha256-unavailable', 'preview', '宿主缺少 SHA-256 摘要能力，无法校验粉色证明子卡血统指纹');
+    prepFail('chapter-prep-sha256-unavailable', 'preview', '当前环境无法核对粉色证明子卡的来源。请检查 MarginNote 和插件版本。（SHA-256 不可用）');
   }
 
   function computePinkStepFingerprint(title, paragraphs, slotMap) {
@@ -1853,7 +1853,7 @@ var KnowledgeBaseChapterPrep = (function () {
     }
     const currentCtx = context(owner);
     if (result.schema !== 'mnkb.chapter-prep-receipt.v1' || result.requestId !== plan.requestId || result.planHash !== digest(plan) || !same(result.context, currentCtx)) {
-      prepFail('chapter-prep-receipt-conflict', 'previous', '同 requestId 已存在不同计划哈希或不同学习集的回执', {
+      prepFail('chapter-prep-receipt-conflict', 'previous', '同一请求已有记录，但整理计划或学习集不同。请先核对上次结果和当前学习集。', {
         requestId: plan.requestId,
         receiptStatus: text(result.status),
         samePlanHash: result.planHash === digest(plan),
