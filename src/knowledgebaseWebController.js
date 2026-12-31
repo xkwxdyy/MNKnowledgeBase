@@ -7078,7 +7078,7 @@ knowledgebaseWebController.prototype.updateCommentLink = async function(noteId, 
     // 验证参数
     if (indexArr.length !== 1) {
       KnowledgeBaseUtils.log("只能更新一条链接", "updateCommentLink")
-      MNUtil.showHUD("只能更新一条链接")
+      MNUtil.showHUD("每次只能更新一条链接")
       return false
     }
 

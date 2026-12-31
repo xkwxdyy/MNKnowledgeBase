@@ -515,7 +515,7 @@
     // Complete all predictable checks before any mutation.
     if (plan.intent === 'proof') {
       const target = note(plan.targetId), field = KnowledgeBaseTemplate.resolveFieldName('证明', type(target));
-      if (!KnowledgeBaseTemplate.findFieldObjectByNormalizedName(target, field)) throw new Error('目标缺少证明字段，请先完成目标制卡');
+      if (!KnowledgeBaseTemplate.findFieldObjectByNormalizedName(target, field)) throw new Error('目标卡片缺少“证明”字段，请先为这张卡片完成制卡');
     }
     if (plan.intent !== 'proof') for (const pair of plan.merges) {
       const source = note(pair.sourceId), target = note(pair.targetId);
@@ -523,7 +523,7 @@
         const fields = KnowledgeBaseTemplate.parseNoteComments(source).htmlCommentsObjArr;
         const comments = KnowledgeBaseTemplate.getSafeComments(source, true).slice(0, fields.length ? fields[0].index : undefined);
         if (comments.some(comment => KnowledgeBaseTemplate.getStandaloneNoteLinkInfoFromComment(comment))
-          && !KnowledgeBaseTemplate.findFieldObjectByNormalizedName(target, '应用')) throw new Error('目标缺少应用字段，请先完成目标制卡');
+          && !KnowledgeBaseTemplate.findFieldObjectByNormalizedName(target, '应用')) throw new Error('目标卡片缺少“应用”字段，请先为这张卡片完成制卡');
       }
     }
     const pinMigrations = preparePinMigrations(plan), appliedPins = [];

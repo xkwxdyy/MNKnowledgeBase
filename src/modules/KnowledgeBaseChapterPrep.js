@@ -1870,7 +1870,7 @@ var KnowledgeBaseChapterPrep = (function () {
       return null;
     }
     if (result.status !== 'complete') {
-      prepFail('chapter-prep-prior-result-requires-inspection', 'previous', '上次执行在修改卡片中途中断，请先检查或执行原生撤销', {
+      prepFail('chapter-prep-prior-result-requires-inspection', 'previous', '上次修改卡片时操作中断。请先检查结果，或在 MarginNote 中撤销', {
         requestId: plan.requestId,
         status: text(result.status),
         error: text(result.error),

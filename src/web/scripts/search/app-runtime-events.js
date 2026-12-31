@@ -302,7 +302,7 @@ function handleLocateMNSelectionClick() {
 
 function handleRefreshButtonClick() {
   if (state.isRefreshReloading) {
-    showToast('正在刷新，请稍候', 1000);
+    showToast('正在刷新…', 1000);
     return;
   }
 

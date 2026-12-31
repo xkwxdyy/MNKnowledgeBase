@@ -154,7 +154,7 @@
       <div class="pill-section__content" data-content="negative">
         <div class="filter-input-row filter-input-row--negative">
           <input id="excludeInput" class="search-input exclude-input" placeholder="临时排除标题：空格分词，双引号保持整体" aria-label="临时排除标题关键词" autocomplete="off" autocapitalize="none" spellcheck="false" />
-          <div class="filter-input-help">只影响当前搜索，不会修改下方固定排除词。</div>
+          <div class="filter-input-help">仅对本次搜索生效，不会修改下方的固定排除词。</div>
         </div>
         <div class="pill-row negative-bar" id="negativeBar" aria-label="排除词">
           <!-- 负向排除词（粉色）将在 JS 中渲染 -->
@@ -338,7 +338,7 @@
                     <label class="sidebar-switch-row" for="mergeKeepOnlyExcerptToggle">
                       <span class="sidebar-switch-copy">
                         <span class="sidebar-switch-title">只保留摘录</span>
-                        <span class="sidebar-switch-subtitle">默认开启，只动摘录更稳</span>
+                        <span class="sidebar-switch-subtitle">默认开启</span>
                       </span>
                       <span class="sidebar-switch">
                         <input id="mergeKeepOnlyExcerptToggle" type="checkbox" />

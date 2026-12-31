@@ -239,7 +239,7 @@ var KnowledgeBasePlanEntry = (function () {
       return '卡片 ' + target + ' 标题与预期不一致（详见 MNLog 对照实际标题）';
     }
     if (kind === 'parent-changed') return '卡片 ' + target + ' 当前父节点与预期不一致（详见 MNLog）';
-    if (kind === 'prior-result-requires-inspection') return '上次执行中途中断，请先检查或执行原生撤销（详见 MNLog）';
+    if (kind === 'prior-result-requires-inspection') return '上次操作中断。请先检查结果，或在 MarginNote 中撤销（详见 MNLog）';
     if (kind === 'receipt-conflict') return '该 requestId 已有冲突回执（详见 MNLog）';
     return rawMessage + (suffix.indexOf('MNLog') >= 0 ? '' : '（详见 MNLog）');
   }
@@ -602,7 +602,7 @@ var KnowledgeBasePlanEntry = (function () {
         const replaceable = await controller.canReplaceCommentSurface();
         if (controller.bookReadingOpenRequest !== request || controller.currentHTMLType !== previousType ||
             controller !== KnowledgeBaseUtils.commentWebViewController) return null;
-        need(replaceable, '当前面板有未保存的修改，请先保存。');
+        need(replaceable, '请先保存当前面板中的修改。');
       }
       scope(owner);
       need(String(MNUtil.currentNotebookId) === studySetId && MNUtil.dbFolder === folder, 'scoped-context-changed');

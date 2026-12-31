@@ -560,8 +560,8 @@
           {
             index: 2,
             type: 'HtmlComment',
-            text: '<h3>证明</h3><p>这是一个 HTML 格式的评论</p>',
-            htmlText: '<h3>证明</h3><p>这是一个 HTML 格式的评论</p>'
+            text: '<h3>证明</h3><p>这条评论使用 HTML 格式</p>',
+            htmlText: '<h3>证明</h3><p>这条评论使用 HTML 格式</p>'
           },
           {
             index: 3,

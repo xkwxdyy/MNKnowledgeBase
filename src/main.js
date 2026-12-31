@@ -1207,7 +1207,7 @@ JSB.newAddon = function(mainPath){
 	        }
 	        const source = (KnowledgeBaseConfig.config.mnaiModelOverrideSource || chatAIConfig.config?.source || '').toString().trim()
 	        if (!source) {
-	          MNUtil.showHUD('请先选择 AI Source', 1)
+	          MNUtil.showHUD('请先选择 AI 服务来源', 1)
 	          return
 	        }
 	        const modelNames = (typeof chatAIConfig.modelNames === 'function')
@@ -3758,8 +3758,8 @@ JSB.newAddon = function(mainPath){
       this.tableItem(`⚙️ 快速阅读 OCR 模型：${this.getOCRTaskModelMenuText('reading')}`, 'quickReadingOCRModelSetting:', button),
       this.menuSeparator(),
       this.tableItem(`⚙️ AI 模型覆盖（${overrideText}）`, 'mnaiModelOverrideToggled:', undefined, overrideEnabled),
-      this.tableItem('⚙️ 选择 AI Source', 'mnaiModelSourceSetting:', button),
-      this.tableItem('⚙️ 选择 AI Model', 'mnaiModelNameSetting:', button),
+      this.tableItem('⚙️ 选择 AI 服务来源', 'mnaiModelSourceSetting:', button),
+      this.tableItem('⚙️ 选择 AI 模型', 'mnaiModelNameSetting:', button),
     )
     return commandTable
   }
@@ -3908,7 +3908,7 @@ JSB.newAddon = function(mainPath){
       return { success: false, error: '未选中卡片' }
     }
     if (selectedNotes.length !== 1) {
-      MNUtil.showHUD('一次只支持一棵子脑图，请只选中一张根卡片', 2)
+      MNUtil.showHUD('每次只能处理一棵子脑图，请选中一张根卡片', 2)
       return { success: false, error: '选中了多张卡片' }
     }
 
@@ -3921,7 +3921,7 @@ JSB.newAddon = function(mainPath){
     const dbFolder = MNUtil.dbFolder
     const startedAt = Date.now()
     if (!exportJSON) {
-      MNUtil.showHUD('开始扫描选中子脑图，请稍候...')
+      MNUtil.showHUD('正在扫描选中的子脑图…')
       await MNUtil.delay(0.1)
     }
 
@@ -4855,7 +4855,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD('开始构建历史卡片索引，请稍候...')
+      MNUtil.showHUD('正在建立历史卡片索引…')
       await MNUtil.delay(0.1)
 
       const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
@@ -9342,7 +9342,7 @@ JSB.newAddon = function(mainPath){
 
     if (needReload) {
       if (showHUDWhileReload) {
-        MNUtil.showHUD("正在加载搜索界面，请稍候...")
+        MNUtil.showHUD("正在加载搜索界面…")
       }
       controller.loadHTMLFile()
     }
@@ -11242,7 +11242,7 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.openTitleRefactorWorkbench = async function(note) {
     if (self._titleRefactorWorkbenchOpening) {
-      MNUtil.showHUD('标题重构工作台正在打开，请稍候')
+      MNUtil.showHUD('正在打开标题重构工作台…')
       return false
     }
     self._titleRefactorWorkbenchOpening = true
@@ -11298,7 +11298,7 @@ JSB.newAddon = function(mainPath){
         MNUtil.showHUD('标题重构工作台数据加载失败')
         return false
       }
-      MNUtil.showHUD('正在加载标题重构工作台，请稍候...')
+      MNUtil.showHUD('正在加载标题重构工作台…')
       controller.loadTitleRefactorWorkbenchHTML()
       await controller.show(null, { x: 30, y: 35, width: 1240, height: 820 })
       const maxWait = 2.5
@@ -12628,7 +12628,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD("正在加载 HtmlMD Studio,请稍候...")
+      MNUtil.showHUD("正在加载 HtmlMD Studio…")
       controller.loadHtmlMDStudioHTML()
       await controller.show(
         null,
@@ -12752,7 +12752,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD('正在加载问题研究工作台，请稍候...')
+      MNUtil.showHUD('正在加载问题研究工作台…')
       controller.loadQuestionResearchWorkbenchHTML()
       await controller.show()
 

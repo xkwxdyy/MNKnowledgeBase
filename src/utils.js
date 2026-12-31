@@ -29178,7 +29178,7 @@ ${this.OCRNumberingRules}
       if (!endpoint || !key) {
         updateAttemptDiagnostic({ success: false, timedOut: false, errorCategory: 'missing-api-key' })
         this.logOCRStage('network.skipped', { reason: 'missing-api-key', provider: source })
-        MNUtil.showHUD("请为当前 OCR 模型配置匹配服务地址的 API Key")
+        MNUtil.showHUD("请为当前 OCR 模型配置与服务地址匹配的 API Key")
         return
       }
       if (showProgressHUD) {

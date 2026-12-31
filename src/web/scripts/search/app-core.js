@@ -2023,7 +2023,7 @@ function activateLocalSearch(rootId, rootTitle, options = {}) {
       ...buildSearchUsageParams(id, options.usageTier),
     });
     if (dispatched === false) {
-      return failLocalSearch('局部搜索请求派发失败，请重试');
+      return failLocalSearch('未能发送局部搜索请求，请重试');
     }
   } else {
     return failLocalSearch('局部搜索功能不可用，请重新打开搜索面板');
