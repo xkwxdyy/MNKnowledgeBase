@@ -46,7 +46,7 @@ test('all scenes and Mac support the explicit menu without template permission',
 })
 test('invalid, empty and single selections never open input',()=>{
   const n=dialogs.length
-  for(const ids of [null,[],['a'],['a','a'],['a',null],['a','']])assert.throws(()=>feature.request(owner,{object:owner.window},ids),/选中多张|选区无效/)
+  for(const ids of [null,[],['a'],['a','a'],['a',null],['a','']])assert.throws(()=>feature.request(owner,{object:owner.window},ids),/选中至少两张卡片|选区无效/)
   assert.equal(dialogs.length,n)
 })
 test('duplicate menu command opens only one input',()=>{const n=dialogs.length;open();open();assert.equal(dialogs.length,n+1);dialogs.at(-1).callback(dialogs.at(-1),0);assert.equal(undo.length,0)})

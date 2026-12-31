@@ -3905,7 +3905,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               entryNoteId,
               updates: Array.isArray(updates) ? updates : [],
             })
-            : { success: false, error: 'Native 保存接口不可用' }
+            : { success: false, error: '暂时无法保存。请保留当前草稿并检查 MN KnowledgeBase 是否已启用。' }
           const response = Object.assign({
             requestId,
             action: 'researchWorkbenchSave',
@@ -3950,7 +3950,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               title: String(config.params.title || ''),
               body: String(config.params.body || ''),
             })
-            : { success: false, error: 'Native 创建接口不可用' }
+            : { success: false, error: '暂时无法创建研究节点，请检查 MN KnowledgeBase 是否已启用。' }
           const response = Object.assign({
             requestId,
             action: 'researchWorkbenchCreateNode',
@@ -4028,7 +4028,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
             try {
               result = instance && typeof instance.applyDefinitionMergePlan === 'function'
                 ? await instance.applyDefinitionMergePlan({ requestId, plan })
-                : { success: false, error: 'Native 定义卡合并接口不可用' }
+                : { success: false, error: '当前无法合并定义卡片，请检查 MN KnowledgeBase 是否已启用。' }
             } catch (error) {
               KnowledgeBaseUtils.addErrorLog(error, 'executeDefinitionMerge')
               result = { success: false, requiresUndo: true, error: '合并中断，请在 MarginNote 撤销一次并刷新' }
@@ -4038,7 +4038,7 @@ knowledgebaseWebController.prototype.executeAction = async function(config, clos
               action: 'executeDefinitionMerge',
               message: result && result.success
                 ? ''
-                : (result && result.error ? result.error : '合并失败，请刷新后重试'),
+                : (result && result.error ? result.error : '合并失败。请刷新并检查两张卡片，确认没有改动后再试。'),
             }, result || {})
           })()
           cache.set(requestId, pending)
@@ -7078,7 +7078,7 @@ knowledgebaseWebController.prototype.updateCommentLink = async function(noteId, 
     // 验证参数
     if (indexArr.length !== 1) {
       KnowledgeBaseUtils.log("只能更新一条链接", "updateCommentLink")
-      MNUtil.showHUD("只能更新一条链接")
+      MNUtil.showHUD("每次只能更新一条链接")
       return false
     }
 

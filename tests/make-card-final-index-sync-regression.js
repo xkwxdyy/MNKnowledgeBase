@@ -6,7 +6,7 @@ const vm = require('vm');
 
 const addonRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(addonRoot, '..');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', addonRoot), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource(addonRoot);
 const mainSource = fs.readFileSync(resolveRuntimePath('main.js', addonRoot), 'utf8');
 const toolbarSource = fs.readFileSync(
   path.join(repoRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),

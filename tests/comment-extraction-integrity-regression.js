@@ -7,7 +7,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const root = path.resolve(__dirname, '..')
 const read = file => fs.readFileSync(resolveRuntimePath(file, root), 'utf8')
-const utils = read('utils.js'), web = read('knowledgebaseWebController.js')
+const utils = require('./support/runtime-paths.js').readUtilsSource(), web = read('knowledgebaseWebController.js')
 const text = value => ({ type: 'TextNote', text: value })
 const sourceId = 'AAAAAAAA-0000-0000-0000-000000000000'
 const targetId = 'BBBBBBBB-0000-0000-0000-000000000000'

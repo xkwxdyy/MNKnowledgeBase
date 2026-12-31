@@ -98,6 +98,48 @@
    * Collapsed/unmounted nodes are reported as structured `skipped` results without
    * auto-unfolding branches, stealing focus, or showing error HUD popups.
    */
+  function classifySetWidth(rawResult, noteId, targetWidth) {
+    const nativeResult = normalizeNativeWidthResult(rawResult, noteId);
+    if (!nativeResult) {
+      const error = new Error('BRIDGE_SET_WIDTH_FAILED: empty_native_result');
+      error.detail = null;
+      throw error;
+    }
+    if (nativeResult.ok && nativeResult.updated >= 1 && nativeResult.skipped.length === 0) {
+      return {action: 'setWidth', noteId, width: targetWidth, ok: true, applied: true, changed: true,
+        unchanged: false, updated: nativeResult.updated, skipped: [], reason: null, state: 'completed', nativeResult};
+    }
+    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length === 0 &&
+        (!nativeResult.reason || isUnchangedWidthReason(nativeResult.reason))) {
+      return {action: 'setWidth', noteId, width: targetWidth, ok: true, applied: true, changed: false,
+        unchanged: true, updated: 0, skipped: [], reason: nativeResult.reason || 'unchanged',
+        state: 'completed', nativeResult};
+    }
+    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length > 0 &&
+        nativeResult.skipped.every(item => isUnchangedWidthReason(item.reason))) {
+      return {action: 'setWidth', noteId, width: targetWidth, ok: true, applied: true, changed: false,
+        unchanged: true, updated: 0, skipped: nativeResult.skipped,
+        reason: nativeResult.skipped[0].reason || nativeResult.reason || 'unchanged',
+        state: 'completed', nativeResult};
+    }
+    if (nativeResult.skipped.length > 0) {
+      const skipReason = (nativeResult.skipped[0] && nativeResult.skipped[0].reason) || nativeResult.reason || 'skipped';
+      return {action: 'setWidth', noteId, width: targetWidth, ok: nativeResult.ok, applied: false,
+        changed: false, unchanged: false, updated: nativeResult.updated, skipped: nativeResult.skipped,
+        reason: skipReason, state: 'skipped', nativeResult};
+    }
+    if ((nativeResult.ok && nativeResult.updated === 0 && nativeResult.reason) ||
+        (!nativeResult.ok && nativeResult.reason && isNonFatalSkipWidthReason(nativeResult.reason))) {
+      return {action: 'setWidth', noteId, width: targetWidth, ok: nativeResult.ok, applied: false,
+        changed: false, unchanged: false, updated: nativeResult.updated,
+        skipped: [{ noteId, reason: nativeResult.reason }], reason: nativeResult.reason,
+        state: 'skipped', nativeResult};
+    }
+    const error = new Error(nativeResult.reason ? `BRIDGE_SET_WIDTH_FAILED: ${nativeResult.reason}` : 'BRIDGE_SET_WIDTH_FAILED');
+    error.detail = nativeResult;
+    throw error;
+  }
+
   function applyBridgeSetWidth(note, width, template = KnowledgeBaseTemplate, actionDeps = null) {
     const noteId = String(note && note.noteId || '').trim();
     const notebookId = String(note && note.notebookId || '').trim();
@@ -148,105 +190,7 @@
       finalRefreshAfterDBChanged: true,
     });
 
-    const nativeResult = normalizeNativeWidthResult(rawResult, noteId);
-    if (!nativeResult) {
-      const error = new Error('BRIDGE_SET_WIDTH_FAILED: empty_native_result');
-      error.detail = null;
-      throw error;
-    }
-
-    if (nativeResult.ok && nativeResult.updated >= 1 && nativeResult.skipped.length === 0) {
-      return {
-        action: 'setWidth',
-        noteId,
-        width: targetWidth,
-        ok: true,
-        applied: true,
-        changed: true,
-        unchanged: false,
-        updated: nativeResult.updated,
-        skipped: [],
-        reason: null,
-        state: 'completed',
-        nativeResult,
-      };
-    }
-
-    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length === 0 &&
-        (!nativeResult.reason || isUnchangedWidthReason(nativeResult.reason))) {
-      return {
-        action: 'setWidth',
-        noteId,
-        width: targetWidth,
-        ok: true,
-        applied: true,
-        changed: false,
-        unchanged: true,
-        updated: 0,
-        skipped: [],
-        reason: nativeResult.reason || 'unchanged',
-        state: 'completed',
-        nativeResult,
-      };
-    }
-
-    if (nativeResult.ok && nativeResult.updated === 0 && nativeResult.skipped.length > 0 &&
-        nativeResult.skipped.every(item => isUnchangedWidthReason(item.reason))) {
-      return {
-        action: 'setWidth',
-        noteId,
-        width: targetWidth,
-        ok: true,
-        applied: true,
-        changed: false,
-        unchanged: true,
-        updated: 0,
-        skipped: nativeResult.skipped,
-        reason: nativeResult.skipped[0].reason || nativeResult.reason || 'unchanged',
-        state: 'completed',
-        nativeResult,
-      };
-    }
-
-    if (nativeResult.skipped.length > 0) {
-      const skipReason = (nativeResult.skipped[0] && nativeResult.skipped[0].reason) || nativeResult.reason || 'skipped';
-      return {
-        action: 'setWidth',
-        noteId,
-        width: targetWidth,
-        ok: nativeResult.ok,
-        applied: false,
-        changed: false,
-        unchanged: false,
-        updated: nativeResult.updated,
-        skipped: nativeResult.skipped,
-        reason: skipReason,
-        state: 'skipped',
-        nativeResult,
-      };
-    }
-
-    if ((nativeResult.ok && nativeResult.updated === 0 && nativeResult.reason) ||
-        (!nativeResult.ok && nativeResult.reason && isNonFatalSkipWidthReason(nativeResult.reason))) {
-      return {
-        action: 'setWidth',
-        noteId,
-        width: targetWidth,
-        ok: nativeResult.ok,
-        applied: false,
-        changed: false,
-        unchanged: false,
-        updated: nativeResult.updated,
-        skipped: [{ noteId, reason: nativeResult.reason }],
-        reason: nativeResult.reason,
-        state: 'skipped',
-        nativeResult,
-      };
-    }
-
-    const error = new Error(nativeResult.reason ? `BRIDGE_SET_WIDTH_FAILED: ${nativeResult.reason}` : 'BRIDGE_SET_WIDTH_FAILED');
-    error.detail = nativeResult;
-    throw error;
+    return classifySetWidth(rawResult, noteId, targetWidth);
   }
 
   function actionMessage() {
@@ -313,10 +257,31 @@
       readReceipt: file => KnowledgeBasePlanRuntime.readJSON(file),
       writeReceipt: (file, data) => KnowledgeBasePlanRuntime.writeJSON(file, data),
       queryReviewDue: params => KnowledgeBaseReviewDueQuery.query(params),
+      queryRecentNotes: params => KnowledgeBaseRecentNotesQuery.query(params, { getNotebookById: id => Database.sharedInstance().getNotebookById(id) }),
       extractComments: (wrapped,params,deps,context) => KnowledgeBaseBridgeExtractComments.run(wrapped,params,deps,context),
       digest: value => KnowledgeBasePlanDigest.sha256(value),
       getTemplate: () => KnowledgeBaseTemplate,
       getTopic: () => MNUtil.currentNotebook,
+      batchNotebook: id => Database.sharedInstance().getNotebookById(id),
+      batchDocument: book => book.mainDocMd5 && MNUtil.getDocById(book.mainDocMd5),
+      batchCreate: (title, book, doc) => Note.createWithTitleNotebookDocument(title, book, doc),
+      batchGroup: (fn, _studySetId, feature) => KnowledgeBaseTemplate.runUndoGroupingWithoutGlobalDBRefresh(fn,
+        {feature:feature || 'mnknowledgebase.batchCompileCards'}),
+      batchRefresh: id => Application.sharedInstance().refreshAfterDBChanged(id),
+      setCardWidth: (note, width) => {
+        const noteId = String(note && note.noteId || '').trim();
+        const notebookId = String(note && note.notebookId || '').trim();
+        const targetWidth = Number(width || 0);
+        if (!noteId || !notebookId || !Number.isFinite(targetWidth) || targetWidth <= 0) return null;
+        const controller = resolveStudyController(null);
+        if (!controller || typeof controller.setMindMapNodeWidths !== 'function') {
+          return {action:'setWidth', noteId, width:targetWidth, ok:false, applied:false, changed:false,
+            unchanged:false, updated:0, skipped:[{noteId, reason:'unsupported'}], reason:'unsupported',
+            state:'skipped', nativeResult:null};
+        }
+        const rawResult = controller.setMindMapNodeWidths([{noteId, width:targetWidth}], notebookId);
+        return classifySetWidth(rawResult, noteId, targetWidth);
+      },
       getMedia: hash => MNUtil.getMediaByHash(hash),
       excerptSnapshot: note => (typeof KnowledgeBaseMergeTransaction !== 'undefined'
         ? KnowledgeBaseMergeTransaction : require('./KnowledgeBaseMergeTransaction'))
@@ -399,7 +364,7 @@
           ...options, undoGrouping: false
         });
       } else {
-        processedNote = template.makeCard(note, addToReview, reviewEverytime, { noteType, ...options });
+        processedNote = template.makeCard(note, addToReview, reviewEverytime, { noteType, linkParentNote, ...options });
       }
     }, {
       feature: 'mnknowledgebase.broadcast.makeCard',

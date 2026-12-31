@@ -53,6 +53,7 @@ JSB.newAddon = function(mainPath){
     if (!runtimeRoot) throw new Error('无法获取 KnowledgeBase 运行环境')
     runtimeRoot.global = runtimeRoot
   }
+  JSB.require('mnutils-capability-guard');
   JSB.require('KnowledgeBaseHandwritingDecoder');
   JSB.require('KnowledgeBaseHandwritingPreview');
   JSB.require('KnowledgeBaseHandwritingOCR');
@@ -95,6 +96,10 @@ JSB.newAddon = function(mainPath){
   JSB.require('KnowledgeBaseBridgeResults');
   JSB.require('KnowledgeBaseBridgeExtractComments');
   JSB.require('KnowledgeBaseReviewDueQuery');
+  JSB.require('KnowledgeBaseRecentNotesQuery');
+  JSB.require('KnowledgeBaseBatchCompiler');
+  JSB.require('KnowledgeBaseProofBatchRules');
+  JSB.require('KnowledgeBaseProofBatchReviser');
   JSB.require('KnowledgeBaseBridgeCardCommands');
   JSB.require('knowledgebaseWebController');
 
@@ -216,9 +221,8 @@ JSB.newAddon = function(mainPath){
       // MNUtils is authoritative when available. Only use the legacy field
       // inspection if this installation predates the shared API or it throws.
       if (typeof MNUtil !== "undefined" && MNUtil && typeof MNUtil.isExtendNote === "function") {
-        try {
-          return !!MNUtil.isExtendNote(noteOrId)
-        } catch (_) {}
+        const result = MNSharedMNUtilsGuard.safeCall(() => !!MNUtil.isExtendNote(noteOrId))
+        if (result !== undefined) return result
       }
       const note = typeof noteOrId === "string" ? MNNote.new(noteOrId, false) : noteOrId
       const nativeNote = note && note.note ? note.note : note
@@ -963,7 +967,7 @@ JSB.newAddon = function(mainPath){
 	        if (resolved) {
 	          MNUtil.showHUD("已设置翻译 OCR 模型为 " + resolved, 1)
 	        } else {
-	          MNUtil.showHUD("翻译 OCR 模型已跟随 OCR 模型", 1)
+	          MNUtil.showHUD("翻译时使用当前识别任务的模型", 1)
 	        }
 	      } catch (error) {
 	        KnowledgeBaseUtils.addErrorLog(error, "setExcerptOCRTranslateModel")
@@ -975,7 +979,7 @@ JSB.newAddon = function(mainPath){
         self.checkPopover()
         const commandTable = []
         const currentModel = (KnowledgeBaseConfig.config.quickReadingOCRModel || '').toString().trim()
-        commandTable.push(self.tableItem('（跟随原有快速阅读 OCR 设置）', 'setQuickReadingOCRModel:', '', !currentModel))
+        commandTable.push(self.tableItem('沿用快速阅读的 OCR 设置', 'setQuickReadingOCRModel:', '', !currentModel))
         for (const source of KnowledgeBaseConfig.getAvailableOCRSources(1)) {
           commandTable.push(self.tableItem(source, 'setQuickReadingOCRModel:', source, currentModel === source))
         }
@@ -1068,7 +1072,7 @@ JSB.newAddon = function(mainPath){
     setExcerptOCRModelForMode1: function(source) {
       try {
         self.checkPopover()
-        MNUtil.showHUD("直接 OCR 模型已设置为 " + source, 1)
+        MNUtil.showHUD("纯文本（Unicode）识别模型已设为 " + source, 1)
         KnowledgeBaseConfig.config.excerptOCRModelForMode1 = source
         KnowledgeBaseConfig.save()
       } catch (error) {
@@ -1145,7 +1149,7 @@ JSB.newAddon = function(mainPath){
 	        const source = KnowledgeBaseConfig.config.mnaiModelOverrideSource || ''
 	        const model = KnowledgeBaseConfig.config.mnaiModelOverrideModel || ''
 	        const label = (source && model) ? `${source}: ${model}` : (source ? source : '未选择')
-	        MNUtil.showHUD(next ? `已启用 AI 模型覆盖（${label}）` : '已关闭 AI 模型覆盖', 1)
+	        MNUtil.showHUD(next ? `知识库已单独指定 AI 模型（${label}）` : '知识库已改用 MNAI 设置', 1)
 	      } catch (error) {
 	        KnowledgeBaseUtils.addErrorLog(error, 'mnaiModelOverrideToggled')
 	      }
@@ -1162,7 +1166,7 @@ JSB.newAddon = function(mainPath){
 	          ? (chatAIConfig.allSource(true) || [])
 	          : []
 	        if (!Array.isArray(sources) || sources.length === 0) {
-	          MNUtil.showHUD('未获取到 MNAI Source 列表', 1)
+	          MNUtil.showHUD('未能读取 AI 服务来源，请检查 MNAI 设置。', 1)
 	          return
 	        }
 	        const current = KnowledgeBaseConfig.config.mnaiModelOverrideSource || chatAIConfig.config?.source || ''
@@ -1188,7 +1192,7 @@ JSB.newAddon = function(mainPath){
 	        }
 	        KnowledgeBaseConfig.save()
 	        const model = KnowledgeBaseConfig.config.mnaiModelOverrideModel || ''
-	        MNUtil.showHUD(`AI Source 已设置为 ${s}${model ? `（${model}）` : ''}`, 1)
+	        MNUtil.showHUD(`AI 服务来源已设为 ${s}${model ? `（${model}）` : ''}`, 1)
 	      } catch (error) {
 	        KnowledgeBaseUtils.addErrorLog(error, 'setMNAIModelSource')
 	      }
@@ -1203,14 +1207,14 @@ JSB.newAddon = function(mainPath){
 	        }
 	        const source = (KnowledgeBaseConfig.config.mnaiModelOverrideSource || chatAIConfig.config?.source || '').toString().trim()
 	        if (!source) {
-	          MNUtil.showHUD('请先选择 AI Source', 1)
+	          MNUtil.showHUD('请先选择 AI 服务来源', 1)
 	          return
 	        }
 	        const modelNames = (typeof chatAIConfig.modelNames === 'function')
 	          ? (chatAIConfig.modelNames(source) || [])
 	          : []
 	        if (!Array.isArray(modelNames) || modelNames.length === 0) {
-	          MNUtil.showHUD('该 Source 下无模型列表（或未配置 Key）', 1)
+	          MNUtil.showHUD('没有可选模型。请在 MNAI 中检查该服务的模型列表和 API 密钥。', 1)
 	          return
 	        }
 	        const current = KnowledgeBaseConfig.config.mnaiModelOverrideModel || chatAIConfig.getDefaultModel?.(source) || ''
@@ -1684,8 +1688,8 @@ JSB.newAddon = function(mainPath){
         if (!reset) return
         MNUtil.showHUD(
           reset.clearedCount > 0
-            ? `已清理 ${reset.clearedCount} 个旧分片，新一轮将从 part-0001 原地重计`
-            : '新一轮统计已就绪，将从 part-0001 开始记录',
+            ? `已清理 ${reset.clearedCount} 个旧统计文件，已重新开始统计。`
+            : '已开始新一轮统计',
           2
         )
       } catch (error) {
@@ -2814,7 +2818,7 @@ JSB.newAddon = function(mainPath){
     const next = !KnowledgeBaseConfig.getConfig('ocrProgressHUDEnabled')
     KnowledgeBaseConfig.config.ocrProgressHUDEnabled = next
     KnowledgeBaseConfig.save()
-    MNUtil.showHUD(next ? '已开启 OCR 过程 HUD 提示' : '已关闭 OCR 过程 HUD 提示', 1)
+    MNUtil.showHUD(next ? '已开启 OCR 进度提示' : '已关闭 OCR 进度提示', 1)
   }
 
   MNKnowledgeBaseClass.prototype.resolveReadingOCRMode = function() {
@@ -3626,7 +3630,7 @@ JSB.newAddon = function(mainPath){
       this.menuSeparator(),
       this.indentedTableItem('📥 导入预备 / 原子卡 / 整理计划', 'importOrganizationPlan:'),
       this.indentedTableItem('📋 从剪贴板导入原子卡 / 预备 JSON', 'importPlanFromClipboard:'),
-      this.indentedTableItem('📖 书目顺读库（按节推送 Pinner）', 'openBookReadingLibrary:'),
+      this.indentedTableItem('📖 书目顺读库（按节导入 MN Pinner）', 'openBookReadingLibrary:'),
       this.indentedTableItem('📤 导出实际搜索索引 JSON', 'exportActualSearchIndex:'),
       this.indentedTableItem('📤 导出选中子脑图索引 JSON', 'exportSelectedSubtreeSearchIndex:'),
       this.menuSeparator(),
@@ -3669,7 +3673,7 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype._buildOpenMainMenuItems = function(button) {
     const commandTable = [
-      this.menuGroupTitle('检索与工作流'),
+      this.menuGroupTitle('搜索、研究、导入与索引'),
       ...this.getQuickAccessMenuItems(),
       this.menuSeparator(),
       this.menuGroupTitle('阅读与制卡自动化'),
@@ -3696,9 +3700,9 @@ JSB.newAddon = function(mainPath){
   MNKnowledgeBaseClass.prototype._buildOpenReadingSettingsMenuInternalItems = function(button) {
     const mode = this.getSupportedExcerptOCRMode()
     const commandTable = [
-      this.tableItem('✨ 摘录 OCR：Markdown 公式', 'setExcerptOCRMode:', 2, mode === 2),
-      this.tableItem('📝 摘录 OCR：纯文本 / Unicode', 'setExcerptOCRMode:', 1, mode === 1),
       this.tableItem('⏹️ 摘录 OCR：关闭', 'setExcerptOCRMode:', 0, mode === 0),
+      this.tableItem('📝 摘录 OCR：纯文本 / Unicode', 'setExcerptOCRMode:', 1, mode === 1),
+      this.tableItem('✨ 摘录 OCR：Markdown 公式', 'setExcerptOCRMode:', 2, mode === 2),
       this.menuSeparator(),
       this.tableItem('⚙️ 配置 Markdown OCR 模型', 'excerptOCRModelSettingForMode2:', button),
     ]
@@ -3738,12 +3742,12 @@ JSB.newAddon = function(mainPath){
     const overrideEnabled = !!KnowledgeBaseConfig.config.mnaiModelOverrideEnabled
     const overrideText = overrideEnabled
       ? (source && model ? `${source}: ${model}` : (source || model || '已启用'))
-      : '未启用；继承 MNAI 设置'
+      : '当前使用 MNAI 设置'
 
     const commandTable = []
     if (typeof KnowledgeBaseNetwork !== 'undefined' && KnowledgeBaseNetwork.usesResearchOCR()) {
       const activeModel = KnowledgeBaseConfig.getResearchOCRModel()
-      commandTable.push(this.menuGroupTitle(`科研场景 OCR：${activeModel}（场景优先）`))
+      commandTable.push(this.menuGroupTitle(`当前科研场景优先使用 ${activeModel}`))
       commandTable.push(this.menuGroupTitle('以下为全局 OCR 设置'))
     }
     commandTable.push(
@@ -3753,9 +3757,9 @@ JSB.newAddon = function(mainPath){
       this.tableItem(`⚙️ 翻译 OCR 模型：${this.getOCRTaskModelMenuText('translate')}`, 'excerptOCRTranslateModelSetting:', button),
       this.tableItem(`⚙️ 快速阅读 OCR 模型：${this.getOCRTaskModelMenuText('reading')}`, 'quickReadingOCRModelSetting:', button),
       this.menuSeparator(),
-      this.tableItem(`⚙️ AI 模型覆盖（${overrideText}）`, 'mnaiModelOverrideToggled:', undefined, overrideEnabled),
-      this.tableItem('⚙️ 选择 AI Source', 'mnaiModelSourceSetting:', button),
-      this.tableItem('⚙️ 选择 AI Model', 'mnaiModelNameSetting:', button),
+      this.tableItem(`⚙️ 单独指定知识库 AI 模型（${overrideText}）`, 'mnaiModelOverrideToggled:', undefined, overrideEnabled),
+      this.tableItem('⚙️ 选择 AI 服务来源', 'mnaiModelSourceSetting:', button),
+      this.tableItem('⚙️ 选择 AI 模型', 'mnaiModelNameSetting:', button),
     )
     return commandTable
   }
@@ -3779,13 +3783,13 @@ JSB.newAddon = function(mainPath){
       this.tableItem('📤 导出主索引 JSON', 'shareIndexFile:'),
       this.tableItem('📤 导出过程索引卡点 JSON', 'exportIntermediateIndexCheckpoint:'),
       this.tableItem('📤 导出历史索引卡点 JSON', 'exportHistoryIndexCheckpoint:'),
-      this.tableItem('📤 导出持久化诊断日志', 'exportPersistentDiagnosticLog:'),
+      this.tableItem('📤 导出已保存的诊断日志', 'exportPersistentDiagnosticLog:'),
       this.tableItem('📤 导出工具栏使用统计', 'exportToolbarUsage:'),
       this.tableItem('🔄 清空并开启新一轮统计', 'resetToolbarUsage:', button),
       this.tableItem(KBToolbarUsage.toggleTitle(), 'toggleToolbarUsage:', button),
       this.menuSeparator(),
-      this.tableItem('🧭 诊断过程索引卡点', 'diagnoseIntermediateIndex:', button),
-      this.tableItem('🧯 跳过卡点继续索引', 'skipLastIntermediateIndexCheckpointAndIndex:'),
+      this.tableItem('🧭 查找过程知识库索引停在哪张卡片', 'diagnoseIntermediateIndex:', button),
+      this.tableItem('🧯 将上次停住的卡片加入跳过列表，继续索引', 'skipLastIntermediateIndexCheckpointAndIndex:'),
       this.menuSeparator(),
       this.tableItem('🛡️ 循环引用防护设置', 'openCircularProtectionMenu:', button),
       this.tableItem('🧪 高级调试选项', 'openIntermediateIndexDebugMenu:', button),
@@ -3904,7 +3908,7 @@ JSB.newAddon = function(mainPath){
       return { success: false, error: '未选中卡片' }
     }
     if (selectedNotes.length !== 1) {
-      MNUtil.showHUD('一次只支持一棵子脑图，请只选中一张根卡片', 2)
+      MNUtil.showHUD('每次只能处理一棵子脑图，请选中一张根卡片', 2)
       return { success: false, error: '选中了多张卡片' }
     }
 
@@ -3917,7 +3921,7 @@ JSB.newAddon = function(mainPath){
     const dbFolder = MNUtil.dbFolder
     const startedAt = Date.now()
     if (!exportJSON) {
-      MNUtil.showHUD('开始扫描选中子脑图，请稍候...')
+      MNUtil.showHUD('正在扫描选中的子脑图…')
       await MNUtil.delay(0.1)
     }
 
@@ -4851,7 +4855,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD('开始构建历史卡片索引，请稍候...')
+      MNUtil.showHUD('正在建立历史卡片索引…')
       await MNUtil.delay(0.1)
 
       const debug = KnowledgeBaseConfig.getIntermediateIndexDebugConfig()
@@ -4861,7 +4865,7 @@ JSB.newAddon = function(mainPath){
       const manifest = await this.buildHistoryCardIndex(rootNotes, debug)
 
       if (manifest && manifest.metadata && manifest.metadata.totalCards > 0) {
-        MNUtil.showHUD(`历史卡片索引构建成功！共 ${manifest.metadata.totalCards} 张卡片，${manifest.metadata.totalParts} 个分片`)
+        MNUtil.showHUD(`已为 ${manifest.metadata.totalCards} 张历史卡片建立索引，分为 ${manifest.metadata.totalParts} 部分。`)
         KnowledgeBaseUtils.emitRuntimeLog('INFO', '✅ 历史卡片索引构建成功')
       } else {
         MNUtil.showHUD('没有找到可索引的历史卡片')
@@ -5317,7 +5321,7 @@ JSB.newAddon = function(mainPath){
     const path = `${MNUtil.dbFolder}/data/intermediate-index-last.json`
     const data = MNUtil.readJSON(path)
     if (!data) {
-      MNUtil.showHUD('未找到卡点记录', 1)
+      MNUtil.showHUD('未找到上次索引停住的卡片', 1)
       return
     }
     MNUtil.copy(JSON.stringify(data))
@@ -5423,7 +5427,7 @@ JSB.newAddon = function(mainPath){
     const data = MNUtil.readJSON(path)
     const noteId = data && data.noteId
     if (!noteId) {
-      MNUtil.showHUD('未找到卡点记录', 1)
+      MNUtil.showHUD('未找到上次索引停住的卡片', 1)
       return
     }
     const debug = this.getIntermediateIndexDebugConfig()
@@ -5434,7 +5438,7 @@ JSB.newAddon = function(mainPath){
     debug.skipNoteIds = list
     KnowledgeBaseConfig.config.intermediateIndexDebug = debug
     KnowledgeBaseConfig.save()
-    MNUtil.showHUD(`已跳过卡点：${noteId}`, 1)
+    MNUtil.showHUD(`已加入跳过列表：${noteId}`, 1)
     await this.updateIntermediateKnowledgeIndexInternal()
   }
 
@@ -9338,7 +9342,7 @@ JSB.newAddon = function(mainPath){
 
     if (needReload) {
       if (showHUDWhileReload) {
-        MNUtil.showHUD("正在加载搜索界面，请稍候...")
+        MNUtil.showHUD("正在加载搜索界面…")
       }
       controller.loadHTMLFile()
     }
@@ -11238,7 +11242,7 @@ JSB.newAddon = function(mainPath){
 
   MNKnowledgeBaseClass.prototype.openTitleRefactorWorkbench = async function(note) {
     if (self._titleRefactorWorkbenchOpening) {
-      MNUtil.showHUD('标题重构工作台正在打开，请稍候')
+      MNUtil.showHUD('正在打开标题重构工作台…')
       return false
     }
     self._titleRefactorWorkbenchOpening = true
@@ -11294,7 +11298,7 @@ JSB.newAddon = function(mainPath){
         MNUtil.showHUD('标题重构工作台数据加载失败')
         return false
       }
-      MNUtil.showHUD('正在加载标题重构工作台，请稍候...')
+      MNUtil.showHUD('正在加载标题重构工作台…')
       controller.loadTitleRefactorWorkbenchHTML()
       await controller.show(null, { x: 30, y: 35, width: 1240, height: 820 })
       const maxWait = 2.5
@@ -12624,7 +12628,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD("正在加载 HtmlMD Studio,请稍候...")
+      MNUtil.showHUD("正在加载 HtmlMD Studio…")
       controller.loadHtmlMDStudioHTML()
       await controller.show(
         null,
@@ -12748,7 +12752,7 @@ JSB.newAddon = function(mainPath){
         return
       }
 
-      MNUtil.showHUD('正在加载问题研究工作台，请稍候...')
+      MNUtil.showHUD('正在加载问题研究工作台…')
       controller.loadQuestionResearchWorkbenchHTML()
       await controller.show()
 

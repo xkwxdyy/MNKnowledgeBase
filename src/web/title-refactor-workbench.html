@@ -475,7 +475,7 @@
         }
       }
     });
-    $('fileInput').addEventListener('change', async (event) => { const file = event.target.files?.[0]; if (!file) return; try { const json = JSON.parse(await file.text()); const rawCards = Array.isArray(json) ? json : (json.searchData || json.cards || json.nodes || []); const cards = rawCards.map((card) => ({ ...card, type: card.type || (/^[“「『]/.test(String(card.title || '')) ? '归类' : '普通卡片') })); if (!cards.length) throw new Error('未找到 searchData/cards/nodes 数组'); loadCards(cards, file.name); toast(`已载入 ${cards.length.toLocaleString()} 条索引，并只显示归类卡片`); } catch (error) { setStatus('JSON 读取失败', 'warning'); toast(`载入失败：${error.message}`); } });
+    $('fileInput').addEventListener('change', async (event) => { const file = event.target.files?.[0]; if (!file) return; try { const json = JSON.parse(await file.text()); const rawCards = Array.isArray(json) ? json : (json.searchData || json.cards || json.nodes || []); const cards = rawCards.map((card) => ({ ...card, type: card.type || (/^[“「『]/.test(String(card.title || '')) ? '归类' : '普通卡片') })); if (!cards.length) throw new Error('没有读到卡片，请检查索引文件是否为空或格式是否正确。支持顶层数组或 searchData、cards、nodes 数组。'); loadCards(cards, file.name); toast(`已载入 ${cards.length.toLocaleString()} 条索引，并只显示归类卡片`); } catch (error) { setStatus('JSON 读取失败', 'warning'); toast(`载入失败：${error.message}`); } });
     loadCards(DEMO_CARDS, '合成演示数据');
     postToNative('ready');
   </script>

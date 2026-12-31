@@ -46,7 +46,7 @@
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(requestId); payloads.delete(requestId);
-        const error = new Error('整理请求超时；执行结果未知时请先刷新核对，勿重复提交');
+        const error = new Error('整理超时。请先刷新并核对卡片，结果不明时不要重复提交。');
         error.resultUnknown = true; reject(error);
       }, 90000);
       pending.set(requestId, { resolve, reject, timer, action });
@@ -132,7 +132,7 @@
     const searchCards = state.cards, searchRoot = state.localSearchRootId;
     const isCurrent = () => current === epoch && searchCards === state.cards && searchRoot === state.localSearchRootId
       && searchRevision === (typeof searchExecutionRevision === 'number' ? searchExecutionRevision : 0);
-    status.textContent = stage === 'container' ? '正在查找能够容纳 B 的上级归类…' : '正在核对候选的对象、条件和结论…';
+    status.textContent = stage === 'container' ? '正在为 B 查找上级归类…' : '正在核对候选的对象、条件和结论…';
     let candidates = localCandidates(stage);
     try {
       const engine = await loadMathTermSearchEngine();
@@ -292,10 +292,10 @@
     });
     body.append(list);
     if (result.plan.deletedIds.length) body.append(el('p', '内容和子树迁移完成后移除来源：' + result.plan.deletedIds.map(title).join('；'), 'organization-removal'));
-    body.append(el('p', '本次操作使用同一撤销分组。执行失败时停止后续操作，并提示撤销；不自动重试。'));
+    body.append(el('p', '本次修改可一起撤销。遇到错误会停止并提示你撤销，不会自动重试。'));
     const footer = el('div', null, 'organization-dialog-footer');
     const back = button(editor.intent === 'classification' ? '返回配对' : '取消', () => editor.intent === 'classification' ? renderReview() : cancel());
-    const execute = button('确认执行', async () => {
+    const execute = button(active.intent === 'proof' ? '确认补入证明' : active.intent === 'move' ? '确认归入' : '确认合并', async () => {
       if (typeof window.isSearchMutationPending === 'function' && window.isSearchMutationPending()) throw new Error('已有卡片修改请求尚未完成，请先核对执行结果');
       window.__MNKBOrganizationMutationPending = true;
       busy = true; execute.disabled = true; back.disabled = true;
@@ -383,6 +383,5 @@
   }
   const custom = $('organizationCustom');
   document.querySelectorAll('[data-operation-group="merge"], [data-operation-group="move"], [data-operation-group="template"]').forEach(group => custom.append(group));
-  custom.querySelectorAll('.sidebar-merge-card-desc').forEach(node => { node.textContent = '本次自定义；切换目标后恢复默认设置。'; });
   updateSelection();
 })();

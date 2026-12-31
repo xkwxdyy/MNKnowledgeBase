@@ -1,0 +1,6 @@
+{
+  "visibility": "public",
+  "addonId": "marginnote.extension.mnknowledgebase",
+  "classPrefix": "MNKnowledgeBase",
+  "newFileLineCap": 1500
+}

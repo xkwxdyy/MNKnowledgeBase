@@ -159,7 +159,7 @@ async function verifyLoadingAndCleanup() {
     assert.strictEqual(h.pendingCount(), 0, 'failed dispatch must release its resolver and candidate payload');
     assert.strictEqual(h.timers.size, 0);
     assert.strictEqual(h.dom.aiCardSearchRetryBtn.hidden, false);
-    assert.match(h.dom.aiCardSearchStatus.textContent, /通道不可用/);
+    assert.match(h.dom.aiCardSearchStatus.textContent, /暂时无法使用 AI 排序/);
   }
 
   const h = makeHarness();
@@ -176,7 +176,7 @@ async function verifyLoadingAndCleanup() {
   assert.strictEqual(h.state.aiCardSearch.loading, false);
   assert.strictEqual(h.state.aiCardSearch.modelReranked, true);
   assert.strictEqual(h.state.filteredCards[0].id, 'b');
-  assert.match(h.dom.aiCardSearchStatus.textContent, /已精排 1 张 · 共 2 张/);
+  assert.match(h.dom.aiCardSearchStatus.textContent, /已为 1 张卡片排序，共 2 张/);
   assert.strictEqual(h.calls.cancels.length, 0, 'successful completion must not cancel the Native request');
   assert.strictEqual(h.pendingCount(), 0);
   assert.strictEqual(h.complete(requestId), false, 'duplicate completion must be ignored');
@@ -189,7 +189,8 @@ async function verifyLoadingAndCleanup() {
   assert.strictEqual(timeoutHarness.calls.cancels.length, 1);
   assert.strictEqual(timeoutHarness.state.aiCardSearch.loading, false);
   assert.strictEqual(timeoutHarness.dom.aiCardSearchRetryBtn.hidden, false);
-  assert.match(timeoutHarness.dom.aiCardSearchStatus.textContent, /精排超时/);
+  assert.match(timeoutHarness.dom.aiCardSearchStatus.textContent, /^本地结果 · AI 排序超时$/);
+  assert.strictEqual(timeoutHarness.state.filteredCards.length, 2);
   assert.strictEqual(timeoutHarness.pendingCount(), 0);
 
   const cancelledHarness = makeHarness();
@@ -203,7 +204,7 @@ async function verifyLoadingAndCleanup() {
   await cancelled;
   assert.strictEqual(cancelledHarness.state.aiCardSearch.loading, false);
   assert.strictEqual(cancelledHarness.dom.aiCardSearchRetryBtn.hidden, false);
-  assert.match(cancelledHarness.dom.aiCardSearchStatus.textContent, /精排已取消/);
+  assert.match(cancelledHarness.dom.aiCardSearchStatus.textContent, /排序已取消/);
 }
 
 async function verifyCorpusTimeoutAndRecovery() {

@@ -6,7 +6,7 @@ const assert = require('assert');
 
 const addonRoot = path.join(__dirname, '..');
 const repositoryRoot = path.resolve(addonRoot, '..');
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js', addonRoot), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource(addonRoot);
 const toolbarSource = fs.readFileSync(
   path.join(repositoryRoot, 'mntoolbar', 'mntoolbar', 'xdyy_custom_actions_registry.js'),
   'utf8',

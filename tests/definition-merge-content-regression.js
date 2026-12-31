@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const source = require('./support/runtime-paths.js').readUtilsSource();
 const mergeSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseMergeTransaction.js'), 'utf8');
 
 function harness(options = {}) {

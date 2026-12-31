@@ -464,7 +464,7 @@
               <button class="mode-btn" type="button" data-mode="sibling" data-label="兄弟层级" aria-pressed="false">兄弟层级</button>
               <button class="mode-btn" type="button" data-mode="up" data-label="向上层" aria-pressed="false">向上层</button>
             </div>
-            <div class="hint" id="actionHint">单击切换预览；再次点击当前生成模式（或点下方主按钮）立即创建。</div>
+            <div class="hint" id="actionHint">点选模式查看预览。再点同一模式或点“按当前模式创建”，会立即创建卡片。</div>
           </div>
 
 
@@ -678,7 +678,7 @@
         }
       });
       if (dom.actionHint) {
-        dom.actionHint.textContent = '单击切换预览；再次点击当前生成模式（或点下方主按钮）立即创建。';
+        dom.actionHint.textContent = '点选模式查看预览。再点同一模式或点“按当前模式创建”，会立即创建卡片。';
       }
     }
 
@@ -718,7 +718,7 @@
 
     function executeCreate() {
       if (!state.noteId || state.preview.length === 0) {
-        setStatus(!state.noteId ? '缺少目标卡' : '没有可创建内容', 'error');
+        setStatus(!state.noteId ? '请先选择目标卡片' : '没有可创建内容', 'error');
         return;
       }
       clearPendingMode();
@@ -795,7 +795,7 @@
       dom.targetInfo.textContent = state.noteTitle
         ? `目标卡：${state.noteTitle}`
         : '未识别目标卡';
-      setStatus(state.noteId ? '已就绪' : '缺少目标卡', state.noteId ? 'ok' : 'error');
+      setStatus(state.noteId ? '已就绪' : '未找到目标卡片，请选中卡片后重新打开。', state.noteId ? 'ok' : 'error');
       buildPreview();
     }
 

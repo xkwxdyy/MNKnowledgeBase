@@ -50,7 +50,7 @@ function runtime() {
     },
     KnowledgeBaseNetwork: { isMNAIModelAvailable: () => true, async callMNAIWithNotification(prompt) { events.push(['ai', prompt]); return '{"ranked":[]}'; } },
   });
-  const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+  const source = require('./support/runtime-paths.js').readUtilsSource();
   vm.runInContext(source.slice(0, source.indexOf('\nclass KnowledgeBaseIndexer')) + '\nthis.KnowledgeBaseTemplate = KnowledgeBaseTemplate;', context);
   const T = context.KnowledgeBaseTemplate;
   class Note {

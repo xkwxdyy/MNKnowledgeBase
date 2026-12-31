@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const fs = require('./support/integration-fs');
 const { harness, comment } = require('./proof-merge-check-fold-regression');
 const read = file => fs.readFileSync(path.resolve(__dirname, file), 'utf8');
-const templateSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8').split('\nclass KnowledgeBaseIndexer')[0];
+const templateSource = require('./support/runtime-paths.js').readUtilsSource().split('\nclass KnowledgeBaseIndexer')[0];
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
 const wrapperSource = read('../../mnutils/mnutils/xdyyutils.js');
 const wrapper = name => {

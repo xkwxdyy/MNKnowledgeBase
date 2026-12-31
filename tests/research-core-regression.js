@@ -127,7 +127,7 @@ async function tests() {
       KnowledgeBaseIndexer: { addToIncrementalIndex: n => calls.push(['index', n.noteId]) },
     }
     vm.createContext(context)
-    const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+    const utils = require('./support/runtime-paths.js').readUtilsSource()
     const a = utils.indexOf('  static createClassificationNoteAsChildNote('), b = utils.indexOf('\n  static getDefaultClassificationTitleContent(', a)
     vm.runInContext('this.Creator = class {' + utils.slice(a, b) + '}', context)
     Object.assign(T, {
@@ -199,7 +199,7 @@ async function tests() {
   }
 
   {
-    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8'), entries = []
+    const source = require('./support/runtime-paths.js').readUtilsSource(), entries = []
     const start = source.indexOf('  static _logMakeCardPerf('), end = source.indexOf('  static _beginMakeCardPerf(', start)
     assert.ok(start >= 0 && end > start)
     const context = { MNUtil: { log: entry => entries.push(entry) } }
@@ -400,7 +400,7 @@ async function tests() {
   }
   // Exercise the native adapter and the actual makeCard body; saved rough policy must not bypass full fields.
   {
-    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+    const source = require('./support/runtime-paths.js').readUtilsSource()
     const begin = source.indexOf('  static makeCard(note, addToReview = true, reviewEverytime = true, options = {}) {')
     const end = source.indexOf('\n  /**', begin)
     const actualMake = source.slice(begin, end)
@@ -566,7 +566,7 @@ async function tests() {
   }
   // Exercise AddTemplate sibling creation and createTemplateChain against an OCR-only definition.
   {
-    const source = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8')
+    const source = require('./support/runtime-paths.js').readUtilsSource()
     const addStart = source.indexOf('static async addTemplate(note,')
     assert(addStart >= 0, 'production AddTemplate must be extracted')
     const addBody = source.slice(addStart, source.indexOf('\n  static getTemplateChainBaseTitle(', addStart))

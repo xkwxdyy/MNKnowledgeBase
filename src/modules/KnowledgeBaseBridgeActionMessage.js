@@ -8,7 +8,12 @@ var KnowledgeBaseBridgeActionMessage = (() => {
   ]);
   const excerptActions = new Set(['markExcerptPending', 'refreshSearchCardIndex', 'handoffExcerptRegistry']);
   const ACTION_ALLOWED_PARAMS = Object.freeze({
+    batchCompileCards: new Set(['action','jobId','rpcId','schemaVersion','chunkCount','payloadSha256']),
+    batchCompileStatus: new Set(['action','jobId','rpcId','schemaVersion']),
+    reviseProofCardBatch: new Set(['action','jobId','rpcId','schemaVersion','chunkCount','payloadSha256']),
+    reviseProofCardStatus: new Set(['action','jobId','rpcId','schemaVersion']),
     queryReviewDue: new Set(['action','noteId','id','deckId','horizonDays','includeNew','limit']),
+    queryRecentNotes: new Set(['action','noteId','id','studySetId','modifiedSinceIso','createdSinceIso','colorIndex','limit']),
     extractComments: new Set(['action','noteId','id','indices','expectedCount','title','colorIndex','removeOriginal','allowPaint']),
     makeCard: new Set(['action', 'noteId', 'id', 'noteType', 'addToReview', 'recursiveReview', 'reviewEverytime', 'focus', 'linkParentNote', 'resultMode']),
     removeComments: new Set(['action', 'noteId', 'id', 'indices', 'expectedCount', 'allowPaint']),
@@ -27,7 +32,7 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     setWidth: new Set(['action', 'noteId', 'id', 'width']),
   });
   for (const [action,schema] of Object.entries(ACTION_ALLOWED_PARAMS)) {
-    if (!excerptActions.has(action) && !['queryReviewDue', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
+    if (!excerptActions.has(action) && !['batchCompileCards', 'batchCompileStatus', 'reviseProofCardBatch', 'reviseProofCardStatus', 'queryReviewDue', 'queryRecentNotes', 'mergeSingleExcerpt'].includes(action)) schema.add('allowSummary');
   }
 
   const withoutFragment = message => message.split('#', 1)[0];
@@ -116,6 +121,69 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     return out;
   }
 
+  function daysInMonth(year, month) {
+    if (month === 2) return (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28;
+    return [4, 6, 9, 11].includes(month) ? 30 : 31;
+  }
+
+  // Strict ISO-8601 with an explicit zone and a real calendar date. Date.parse
+  // silently rolls 2026-02-31 over into March, so calendar components are checked first.
+  function normalizeStrictIso(raw) {
+    if (typeof raw !== 'string') return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+    if (!match) return null;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    const hour = Number(match[4]), minute = Number(match[5]), second = Number(match[6]);
+    const millisecond = match[7] === undefined ? 0 : Number(match[7]);
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > daysInMonth(year, month)) return null;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    let offsetMs = 0;
+    const zone = match[8];
+    if (zone !== 'Z') {
+      const offH = Number(zone.slice(1, 3));
+      const offM = Number(zone.slice(4, 6));
+      if (offH > 23 || offM > 59) return null;
+      offsetMs = (zone[0] === '+' ? 1 : -1) * (offH * 60 + offM) * 60000;
+    }
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    date.setUTCHours(hour, minute, second, millisecond);
+    const utcMs = date.getTime() - offsetMs;
+    if (!Number.isFinite(utcMs)) return null;
+    return new Date(utcMs).toISOString();
+  }
+
+  function parseRecentColorIndices(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 1024) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    let list;
+    if (trimmed.startsWith('[')) {
+      let parsed;
+      try { parsed = JSON.parse(trimmed); } catch (_) { return null; }
+      if (!Array.isArray(parsed) || !parsed.length) return null;
+      if (!parsed.every(value => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15)) return null;
+      list = parsed;
+    } else {
+      const parts = trimmed.split(',');
+      if (!parts.length || parts.length > 16) return null;
+      list = [];
+      for (const part of parts) {
+        if (!/^\d{1,2}$/.test(part)) return null;
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 0 || value > 15) return null;
+        list.push(value);
+      }
+    }
+    const seen = new Set();
+    for (const value of list) {
+      if (seen.has(value)) return null;
+      seen.add(value);
+    }
+    return list.slice().sort((a, b) => a - b);
+  }
+
   function parseBridgeActionMessage(raw) {
     if (typeof raw !== 'string' || raw.length > 8192) return null;
     let message = raw.trim();
@@ -143,6 +211,15 @@ var KnowledgeBaseBridgeActionMessage = (() => {
     const allowed = ACTION_ALLOWED_PARAMS[action];
     for (const key of Object.keys(rawParams)) {
       if (!allowed.has(key)) return null;
+    }
+    if (action === 'batchCompileCards' || action === 'batchCompileStatus' ||
+        action === 'reviseProofCardBatch' || action === 'reviseProofCardStatus') {
+      const jobPrefix = action.startsWith('reviseProofCard') ? '^kbrev_' : '^kbjob_';
+      if (rawParams.schemaVersion !== '1' || !new RegExp(jobPrefix + '[a-zA-Z0-9_-]{1,80}$').test(rawParams.jobId || '') ||
+          !/^[a-zA-Z0-9_-]{1,100}$/.test(rawParams.rpcId || '')) return null;
+      if ((action === 'batchCompileCards' || action === 'reviseProofCardBatch') && (!/^[1-9][0-9]{0,2}$/.test(rawParams.chunkCount || '') ||
+          !/^[a-f0-9]{64}$/.test(rawParams.payloadSha256 || ''))) return null;
+      return rawParams;
     }
     if (!excerptActions.has(action) && Boolean(rawParams.noteId) === Boolean(rawParams.id)) return null;
     const noteId = rawParams.targetNoteId || rawParams.noteId || rawParams.id;
@@ -182,6 +259,34 @@ var KnowledgeBaseBridgeActionMessage = (() => {
       params.horizonDays = parseNonNegativeInt(params.horizonDays ?? '3');
       if (params.limit === null || params.limit > 200 || params.horizonDays === null || params.horizonDays > 365) return null;
       params.includeNew = params.includeNew === true;
+      return params;
+    }
+    if (action === 'queryRecentNotes') {
+      if (typeof params.studySetId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.studySetId)) return null;
+      if (params.modifiedSinceIso !== undefined) {
+        const normalized = normalizeStrictIso(params.modifiedSinceIso);
+        if (normalized === null) return null;
+        params.modifiedSinceIso = normalized;
+      }
+      if (params.createdSinceIso !== undefined) {
+        const normalized = normalizeStrictIso(params.createdSinceIso);
+        if (normalized === null) return null;
+        params.createdSinceIso = normalized;
+      }
+      if (params.colorIndex !== undefined) {
+        params.colorIndices = parseRecentColorIndices(params.colorIndex);
+        if (params.colorIndices === null) return null;
+        delete params.colorIndex;
+      } else {
+        params.colorIndices = null;
+      }
+      if (params.limit === undefined) {
+        params.limit = 500;
+      } else {
+        const limit = parsePositiveInt(params.limit);
+        if (limit === null || limit > 2000) return null;
+        params.limit = limit;
+      }
       return params;
     }
     if (action === 'extractComments') {

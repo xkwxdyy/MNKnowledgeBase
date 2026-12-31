@@ -250,7 +250,7 @@
       updateUI();
       const message = result.stale === true
         ? '卡片已在别处更新，本次操作未执行；请核对后重试'
-        : (result.message || '操作失败，已恢复操作现场');
+        : (result.message || '操作失败。请核对当前选区、草稿和卡片内容。');
       showToast(message, 3200);
       notifyCommentInteractionSettled();
       return {

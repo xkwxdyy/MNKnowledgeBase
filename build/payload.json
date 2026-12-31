@@ -4,8 +4,24 @@
     "target": "KnowledgeBaseBridgeActionMessage.js"
   },
   {
+    "source": "src/shared/mnutils-capability-guard.js",
+    "target": "mnutils-capability-guard.js"
+  },
+  {
     "source": "src/modules/KnowledgeBaseBridgeCardCommands.js",
     "target": "KnowledgeBaseBridgeCardCommands.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseBatchCompiler.js",
+    "target": "KnowledgeBaseBatchCompiler.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofBatchRules.js",
+    "target": "KnowledgeBaseProofBatchRules.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofBatchReviser.js",
+    "target": "KnowledgeBaseProofBatchReviser.js"
   },
   {
     "source": "src/modules/KnowledgeBaseBridgeExtractComments.js",
@@ -130,6 +146,10 @@
   {
     "source": "src/modules/KnowledgeBaseReviewDueQuery.js",
     "target": "KnowledgeBaseReviewDueQuery.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseRecentNotesQuery.js",
+    "target": "KnowledgeBaseRecentNotesQuery.js"
   },
   {
     "source": "src/modules/KnowledgeBaseReviewQueue.js",
@@ -454,5 +474,37 @@
   {
     "source": "src/utils.js",
     "target": "utils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBasePangu.js",
+    "target": "KnowledgeBasePangu.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofParser.js",
+    "target": "KnowledgeBaseProofParser.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseClassUtils.js",
+    "target": "KnowledgeBaseClassUtils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseHtmlMarkdownUtils.js",
+    "target": "KnowledgeBaseHtmlMarkdownUtils.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseProofMergeFoldSession.js",
+    "target": "KnowledgeBaseProofMergeFoldSession.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSearchPolicies.js",
+    "target": "KnowledgeBaseSearchPolicies.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseSearcher.js",
+    "target": "KnowledgeBaseSearcher.js"
+  },
+  {
+    "source": "src/modules/KnowledgeBaseIndexer.js",
+    "target": "KnowledgeBaseIndexer.js"
   }
 ]

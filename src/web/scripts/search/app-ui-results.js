@@ -1049,13 +1049,13 @@ function updateSearchCount(count, options = {}) {
   const waiting = !state.hasRealData && state.cards.length === 0 && total === 0;
   dom.searchCount.textContent = pending ? '正在搜索…'
     : failed ? '搜索未完成'
-    : waiting ? '等待数据'
+    : waiting ? '正在等待搜索数据…'
     : state.aiCardSearch?.active ? `${total} 张相关卡片` : `${total} 条结果`;
   dom.searchCount.title = pending || failed || waiting ? '' : `共 ${total} 条结果，已加载 ${Math.min(count, total)} 条`;
   if (dom.filtersLiveCount) {
     dom.filtersLiveCount.textContent = pending ? '正在筛选…'
       : failed ? '搜索未完成'
-      : waiting ? '等待数据'
+      : waiting ? '正在等待搜索数据…'
       : `匹配 ${total} 条结果`;
   }
   dom.results?.setAttribute('aria-busy', pending ? 'true' : 'false');
@@ -1076,7 +1076,7 @@ function updateSearchEmptyState({ pending, failed, waiting, total }) {
   const local = !!state.localSearchRootId;
   const sourceLimited = !local && Array.isArray(state.searchSources) && !state.searchSources.includes('all');
   const noSources = sourceLimited && state.searchSources.length === 0;
-  const title = failed ? '这次搜索未完成'
+  const title = failed ? '搜索未完成'
     : waiting ? '等待知识库数据'
     : !hasCards ? '当前知识库暂无卡片'
     : noSources ? '尚未选择搜索来源'

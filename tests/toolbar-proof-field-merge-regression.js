@@ -9,7 +9,7 @@ const { harness, comment, check } = require('./proof-merge-check-fold-regression
 const { toolbarMultiSelectExtraction } = require('./comment-extraction-integrity-regression');
 const read = name => fs.readFileSync(path.resolve(__dirname, name), 'utf8');
 const toolbar = read('../../mntoolbar/mntoolbar/xdyy_custom_actions_registry.js');
-const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utils = require('./support/runtime-paths.js').readUtilsSource();
 const mnutils = read('../../mnutils/mnutils/xdyyutils.js');
 const moveStart = mnutils.indexOf('MNNote.prototype.moveCommentsByIndexArr =');
 const classEnd = utils.indexOf('\nclass KnowledgeBaseIndexer');

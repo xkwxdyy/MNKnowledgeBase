@@ -741,7 +741,7 @@ var KnowledgeBaseMergeTransaction = (() => {
     const result = { success: false, committed: true, requiresUndo: !!failure, preparedBeforeUndoGroup: !!prepared,
       pendingVerification: true, sourceRemovalUnverified: true, sourceRetirementUnverified: true,
       postcommitStructureUnverified: true, sourceNoteId: id(source), targetNoteId: id(target), changedIncomingIds, warnings, _undoReceipt: receipt,
-      error: failure ? `原生合并后处理失败，请执行原生撤销并核验卡片及 Pin：${failure.message || failure}` : '原生合并已提交，需在撤销分组结束后核验来源摘录归属' };
+      error: failure ? `合并后的处理失败。请在 MarginNote 中执行原生撤销，再检查卡片和 Pin。详情：${failure.message || failure}` : '原生合并已提交，需在撤销分组结束后核验来源摘录归属' };
     pendingRemovals.set(result, { receipt, context, topicId, targetChildren: mergedChildren, sourceExcerpt: state.sourceExcerpt, failure });
     rememberReceipt(receipt, context);
     return result;

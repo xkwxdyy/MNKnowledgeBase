@@ -7,7 +7,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 const root = path.resolve(__dirname, '..')
-const utils = fs.readFileSync(resolveRuntimePath('utils.js', root), 'utf8')
+const utils = require('./support/runtime-paths.js').readUtilsSource(root)
 const main = fs.readFileSync(resolveRuntimePath('main.js', root), 'utf8')
 const card = (id, title, extra = {}) => ({ id, title, searchText: title, type: '定义', ...extra })
 const ids = rows => Array.from(rows, row => row.id)

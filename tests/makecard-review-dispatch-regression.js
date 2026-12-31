@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 const queueSource = fs.readFileSync(resolveRuntimePath('KnowledgeBaseReviewQueue.js'), 'utf8');
 const bridge = require(resolveRuntimePath('KnowledgeBaseBridgeCardCommands.js'));
 const classEnd = utilsSource.indexOf('\nclass KnowledgeBaseIndexer');

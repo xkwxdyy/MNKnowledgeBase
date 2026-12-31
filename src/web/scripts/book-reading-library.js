@@ -2,8 +2,8 @@
 
 const byId = id => document.getElementById(id)
 const session = new URLSearchParams(location.search).get('session')
-const labels = { '': '待导入', legacy: '曾尝试发送，导入状态未知', unconfirmed: '尚无导入回执，请核对位置',
-  received: '曾收到，尚无导入回执', complete: '已导入', updated: '有更新，待导入', failed: '导入失败', cancelled: '已取消', 'not-sent': '未发出' }
+const labels = { '': '待导入', legacy: '曾尝试发送，导入状态未知', unconfirmed: '尚未确认导入，请在 MN Pinner 中核对位置。',
+  received: 'MN Pinner 已收到章节，尚未确认导入。请先核对导入位置。', complete: '已导入', updated: '有更新，待导入', failed: '导入失败', cancelled: '已取消', 'not-sent': '未发出' }
 const selection = { active: '', removed: '' }
 let books = [], revision = '', sequence = 0, requestNumber = 0
 let pending = null, overdue = null, busy = false, loaded = false, unavailable = false
@@ -104,7 +104,7 @@ function makeSectionRow(book, sec, locked) {
     actions.className = 'row-actions'
     if (!showingRemoved) {
       const bookKey = book.bookKey, sectionId = sec.sectionId
-      const select = button('选择位置', 'send-' + JSON.stringify([bookKey, sectionId]), () =>
+      const select = button('在 MN Pinner 中选位置', 'send-' + JSON.stringify([bookKey, sectionId]), () =>
         send('preview', { book: bookKey, section: sectionId, revision }), 'send')
       select.title = sec.pinCount === null ? '章节清单不完整，请重新归档后再导入。' : '在 MN Pinner 中选择「' + sec.title + '」的导入位置'
       select.setAttribute('aria-label', select.title)
@@ -121,7 +121,7 @@ function sectionRow(book, sec, locked, previous) {
   const signature = JSON.stringify([showingRemoved, book.removed, sec.removed, sec.title, sec.pinCount === null])
   const row = previous?.sectionSignature === signature ? previous : makeSectionRow(book, sec, locked)
   row.sectionSignature = signature
-  const parts = [sec.pinCount === null ? '清单不完整' : sec.pinCount + ' 条']
+  const parts = [sec.pinCount === null ? '章节清单不完整，请重新归档后再导入。' : sec.pinCount + ' 条']
   if (sec.pinCount !== null || sec.status) parts.push(labels[sec.status] || '状态未知')
   if (sec.status === 'complete') {
     if (sec.targetLabel) parts.push(sec.targetLabel)

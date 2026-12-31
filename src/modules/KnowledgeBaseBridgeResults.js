@@ -5,7 +5,7 @@ var KnowledgeBaseBridgeResults = (() => {
   const optionKey = 'addon.marginnote.extension.mnknowledgebase';
   const get = (obj,k) => typeof obj?.objectForKey === 'function' ? obj.objectForKey(k) : obj?.[k];
   const read = (note,k) => get(get(note.options,optionKey),k);
-  const supported = action => ['queryReviewDue', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
+  const supported = action => ['batchCompileCards', 'batchCompileStatus', 'reviseProofCardBatch', 'reviseProofCardStatus', 'queryReviewDue', 'queryRecentNotes', 'extractComments', 'ensureProofApplicationLinks'].includes(action);
   function chunks(value) {
     let chunk = '', size = 0;
     const out = [];
@@ -60,10 +60,16 @@ var KnowledgeBaseBridgeResults = (() => {
     return supported(action) ? action : null;
   }
   function canReplay(request, anchorId, previous) {
-    return Boolean(request.message && previous && previous.rpcId === request.rpcId &&
-      previous.requestMessage === request.message && previous.action === request.params.action &&
-      previous.anchorNoteId === anchorId && previous.studySetId === request.context.studySetId &&
-      (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state));
+    if (!request.message || !previous || previous.rpcId !== request.rpcId ||
+        previous.requestMessage !== request.message || previous.action !== request.params.action ||
+        previous.anchorNoteId !== anchorId) return false;
+    if (request.params.action === 'queryRecentNotes') {
+      if ((previous.controlStudySetId ?? previous.studySetId) !== request.context.studySetId) return false;
+      if (previous.state === 'completed' && previous.studySetId !== request.params.studySetId) return false;
+    } else if (previous.studySetId !== request.context.studySetId) {
+      return false;
+    }
+    return (request.terminal ? ['completed','skipped','deferred','error'] : ['completed','error']).includes(previous.state);
   }
   function excerptWorkflow() {
     return typeof KnowledgeBaseExcerptWorkflow !== 'undefined' ? KnowledgeBaseExcerptWorkflow
@@ -84,7 +90,16 @@ var KnowledgeBaseBridgeResults = (() => {
   }
   function finish(request, anchorId, deps, save, getTarget, currentContext) {
     const {params,context,rpcId,file,message,terminal} = request;
-    const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId,studySetId:context.studySetId};
+    const base = {rpcId,action:params.action,anchorNoteId:anchorId,targetNoteId:params.noteId ?? null,studySetId:context.studySetId};
+    if (params.action === 'queryRecentNotes') base.controlStudySetId = context.studySetId;
+    if (params.action === 'batchCompileCards') {
+      base.compileRpcId = rpcId;
+      base.payloadSha256 = params.payloadSha256 ?? null;
+    }
+    if (params.action === 'reviseProofCardBatch') {
+      base.executeRpcId = rpcId;
+      base.payloadSha256 = params.payloadSha256 ?? null;
+    }
     if (params.action === 'mergeSingleExcerpt' && ['preview', 'merge'].includes(params.mode)) base.mode = params.mode;
     const assertContext = () => {
       const current = currentContext();
@@ -115,6 +130,24 @@ var KnowledgeBaseBridgeResults = (() => {
     }
     if (terminal && ['markExcerptPending', 'refreshSearchCardIndex'].includes(params.action)) base.excerptWorkflowState = 'awaiting_verification';
     const env = {anchorId,context,rpcId,file,deps,getTarget,save,assertControl:anchor,assertContext};
+    if (params.action === 'batchCompileCards' || params.action === 'batchCompileStatus') {
+      const compiler = typeof KnowledgeBaseBatchCompiler !== 'undefined' ? KnowledgeBaseBatchCompiler
+        : require('./KnowledgeBaseBatchCompiler');
+      const result = compiler.run(params, env, () => save(file, {...base,state:'running'}, deps));
+      const receipt = {...base, ...result, state:result.ok ? 'completed' : 'error'};
+      if (result.status !== 'rejected' && params.action === 'batchCompileCards') save(file,receipt,deps);
+      publish(anchor,receipt);
+      return result.ok;
+    }
+    if (params.action === 'reviseProofCardBatch' || params.action === 'reviseProofCardStatus') {
+      const reviser = typeof KnowledgeBaseProofBatchReviser !== 'undefined' ? KnowledgeBaseProofBatchReviser
+        : require('./KnowledgeBaseProofBatchReviser');
+      const result = reviser.run(params, env, () => save(file, {...base,state:'running'}, deps));
+      const receipt = {...base, ...result, state:result.ok ? 'completed' : 'error'};
+      if (result.status !== 'rejected' && params.action === 'reviseProofCardBatch') save(file,receipt,deps);
+      publish(anchor,receipt);
+      return result.ok;
+    }
     let receipt;
     let detail;
     let settled;
@@ -140,6 +173,10 @@ var KnowledgeBaseBridgeResults = (() => {
         if (params.action === 'queryReviewDue') {
           if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
           detail = deps.queryReviewDue(params);
+          resultNoteId = anchorId;
+        } else if (params.action === 'queryRecentNotes') {
+          if (params.noteId !== anchorId) throw new Error('BRIDGE_ANCHOR_MISMATCH');
+          detail = deps.queryRecentNotes(params);
           resultNoteId = anchorId;
         } else {
           const wrapped = deps.wrapNote(target);

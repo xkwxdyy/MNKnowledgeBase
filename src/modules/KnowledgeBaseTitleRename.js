@@ -121,7 +121,7 @@ var KnowledgeBaseTitleRename = (function () {
     if (!notebookId) throw Error('请先打开学习集')
     if (!Array.isArray(ids) || ids.some(function (id) { return typeof id !== 'string' || !id.trim() })) throw Error('卡片选区无效，请重新选择')
     ids = Array.from(new Set(ids))
-    if (ids.length < 2) throw Error('请先选中多张卡片')
+    if (ids.length < 2) throw Error('请先选中至少两张卡片')
     var pending = { epoch: state.epoch, mode: mode(), book: notebookId, targets: readTargets(notebookId, ids) }
     state.pending = pending
     try {

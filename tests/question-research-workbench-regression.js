@@ -13,7 +13,7 @@ const css = fs.readFileSync(resolveRuntimePath('styles/question-research-workben
 const coreSource = fs.readFileSync(resolveRuntimePath('scripts/question-research-workbench/core.js'), 'utf8');
 const batchBuild = require('../build/build.js').loadPayload();
 
-assert(html.includes('正在读取问题研究上下文'), 'formal page must wait for Native data');
+assert(html.includes('正在读取当前问题的研究资料…'), 'formal page must wait for Native data');
 assert(html.includes('./scripts/question-research-workbench/core.js'), 'formal page must load core contract');
 assert(html.includes('./scripts/question-research-workbench/app.js'), 'formal page must load app contract');
 assert(!html.includes('i-new-'), 'formal page must not contain prototype fake IDs');

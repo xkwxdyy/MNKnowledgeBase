@@ -164,7 +164,7 @@ process.on('beforeExit', () => {
 
   context.MNUtil.confirm = async () => true;
   await context.handlers.resetToolbarUsage();
-  assert.match(huds.at(-1), /已清理 1 个旧分片，新一轮将从 part-0001 原地重计/);
+  assert.match(huds.at(-1), /已清理 1 个旧统计文件，已重新开始统计。/);
   assert.equal(JSON.parse(files.get(day)).events.length, 0, 'part-0001.json must be overwritten empty in place');
   assert.equal(JSON.parse(files.get('/db/data/mntoolbar-usage/settings.json')).activeParts, 0);
   assert(![...files.keys()].some(name => name.includes('/archives/')), 'must not hoard archives/');

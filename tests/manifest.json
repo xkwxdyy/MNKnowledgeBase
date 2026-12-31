@@ -1,6 +1,11 @@
 {
   "node": 24,
   "offline": [
+    "ui-copy-regression.js",
+    "contract/utils-modules.test.js",
+    "contract/ipc-contract.test.js",
+    "batch-compiler-regression.js",
+    "proof-batch-reviser.test.js",
     "actual-search-index-export-menu-regression.js",
     "add-template-colon-split-regression.js",
     "add-template-duplicate-regression.js",
@@ -19,6 +24,7 @@
     "bridge-result-commands-regression.js",
     "bridge-template-result-regression.js",
     "review-due-query-regression.js",
+    "recent-notes-query-regression.js",
     "broadcast-append-image-comment-regression.js",
     "broadcast-make-card-regression.js",
     "batch-descendant-result-regression.js",

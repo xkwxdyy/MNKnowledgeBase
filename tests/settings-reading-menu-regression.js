@@ -33,8 +33,8 @@ app.openModelSettingsMenu('anchor');
 const selectors = menu.filter(item => item.selector).map(item => item.selector);
 assert.deepEqual(Array.from(selectors), ['excerptOCRModelSetting:', 'excerptOCRModelSettingForMode1:', 'excerptOCRModelSettingForMode2:', 'excerptOCRTranslateModelSetting:', 'quickReadingOCRModelSetting:', 'mnaiModelOverrideToggled:', 'mnaiModelSourceSetting:', 'mnaiModelNameSetting:']);
 assert.equal(JSON.stringify(config), before, 'opening settings must not save or migrate configuration');
-research = true;app.openModelSettingsMenu('anchor');assert.match(menu[0].title, /research-model.*场景优先/);assert.equal(menu.filter(item => item.selector).length, selectors.length);
-for (const mode of [0, 1, 2]) { config.excerptOCRMode = mode;app.openReadingSettingsMenuInternal('anchor');const modes = menu.filter(item => item.selector === 'setExcerptOCRMode:');assert.equal(modes.length, 3);assert.equal(modes.filter(item => item.checked).length, 1);assert.equal(modes.find(item => item.checked).param, mode); }
+research = true;app.openModelSettingsMenu('anchor');assert.match(menu[0].title, /场景优先使用 research-model/);assert.equal(menu.filter(item => item.selector).length, selectors.length);
+for (const mode of [0, 1, 2]) { config.excerptOCRMode = mode;app.openReadingSettingsMenuInternal('anchor');const modes = menu.filter(item => item.selector === 'setExcerptOCRMode:');assert.deepEqual(Array.from(modes, item => item.param), [0, 1, 2]);assert.equal(modes.filter(item => item.checked).length, 1);assert.equal(modes.find(item => item.checked).param, mode); }
 assert.match(main, /openReadingSettingsMenu: function\(button\)[\s\S]*?MNKnowledgeBaseClass\.prototype\.openReadingSettingsMenuInternal\.call\(self, button\)/);
 const automation = main.slice(main.indexOf('MNKnowledgeBaseClass.prototype.getAutomationMenuItems'), main.indexOf('MNKnowledgeBaseClass.prototype.openMainMenu ='));
 for (const selector of ['readingFollowModeToggled:', 'openReadingSettingsMenu:', 'setExcerptOCRMode:', 'preProcessModeToggled:', 'prefixModeToggled:', 'classAutoMoveModeToggled:']) assert(automation.includes(selector), selector);

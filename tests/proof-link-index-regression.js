@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
 
-const utilsSource = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+const utilsSource = require('./support/runtime-paths.js').readUtilsSource();
 
 function extractStaticMethod(name) {
   const marker = `  static ${name}`;

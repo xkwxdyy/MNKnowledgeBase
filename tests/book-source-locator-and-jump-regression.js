@@ -12,7 +12,7 @@ const searchInteractionsSource = fs.readFileSync(resolveRuntimePath('scripts/sea
 (async () => {
   // 1. Verify menu item & JSB selector parity for openBookReadingLibrary:
   assert.match(mainSource, /openBookReadingLibrary:\s*async\s*function\s*\(button\)/, 'JSB instance method openBookReadingLibrary: must be defined');
-  assert.match(mainSource, /indentedTableItem\(['"]📖 书目顺读库（按节推送 Pinner）['"],\s*['"]openBookReadingLibrary:['"]\)/, 'Quick access menu must wire openBookReadingLibrary:');
+  assert.match(mainSource, /indentedTableItem\(['"]📖 书目顺读库（按节导入 MN Pinner）['"],\s*['"]openBookReadingLibrary:['"]\)/, 'Quick access menu must wire openBookReadingLibrary:');
 
   // 2. Verify attachCardSourceOccurrences enriches search/export cards without mutating originals
   const attachStart = mainSource.indexOf('MNKnowledgeBaseClass.prototype.attachCardSourceOccurrences = function');
