@@ -14,39 +14,6 @@ var KnowledgeBaseChapterPrep = (function () {
   const INLINE_NOTE_LINK_RE = /marginnote\d*app:\/\/note\/(\$slot:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,100})/g;
   let busy = false;
 
-  // Notification calls stay outside the synchronous native undo transaction.
-  function progressReporter() {
-    let notificationId = '', closed = false;
-    const invoke = async fn => {
-      try { return await Promise.race([Promise.resolve().then(fn), MNUtil.delay(2).then(() => null)]); }
-      catch (_) { return null; }
-    };
-    return {
-      async stage(title, percent) {
-        if (closed || typeof MNNotification === 'undefined') return;
-        if (!notificationId && typeof MNNotification.progress === 'function') {
-          const result = await invoke(() => MNNotification.progress('章节预备', title, percent, {
-            autoCloseSeconds: 0, onManualClose() { closed = true; }
-          }).then(value => {
-            if (closed && value && value.id) MNNotification.removeNotification(value.id);
-            return value;
-          }));
-          if (result && result.success && result.id) notificationId = result.id;
-          else { closed = true; return; }
-        } else if (notificationId && typeof MNNotification.setProgress === 'function') {
-          await invoke(() => MNNotification.setProgress(notificationId, percent, { title: '章节预备', desc: title, forceUpdate: true }));
-        }
-        await MNUtil.delay(0.02);
-      },
-      async close() {
-        closed = true;
-        if (notificationId && typeof MNNotification !== 'undefined' && typeof MNNotification.removeNotification === 'function') {
-          await invoke(() => MNNotification.removeNotification(notificationId));
-        }
-      }
-    };
-  }
-
   function handlePinnerReply(owner, sender) {
     try {
       const info = sender && sender.userInfo;
@@ -4057,7 +4024,7 @@ var KnowledgeBaseChapterPrep = (function () {
     busy = true;
     owner._searchMutationInFlight = true;
     let activeStep = 'init';
-    const progress = progressReporter();
+    const progress = KnowledgeBaseUtils.createImportProgress('章节预备', 'chapterPrep');
     try {
       await progress.stage('阶段 1/4：核验并保存恢复记录', 1);
       context(owner, prepared.context);

@@ -31,3 +31,13 @@ function readUtilsSource(rootDir) {
       .replace(/\nreturn Pangu;\n\}\)\(\);$/, ''));
 }
 module.exports.readUtilsSource = readUtilsSource;
+
+let progressScript;
+module.exports.loadImportProgress = ctx => {
+  if (!progressScript) {
+    const utils = fs.readFileSync(resolveRuntimePath('utils.js'), 'utf8');
+    const methods = utils.slice(utils.indexOf('  static _getMNNotificationAPI()'), utils.indexOf('  static _safeNotificationId'));
+    progressScript = new (require('node:vm').Script)('this.KnowledgeBaseUtils = class KnowledgeBaseUtils {\n' + methods + '\n}');
+  }
+  progressScript.runInContext(ctx);
+};

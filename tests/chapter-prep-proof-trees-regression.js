@@ -285,6 +285,7 @@ function createHarness() {
     return { success: true };
   };
   const localRuntime = ctx.KnowledgeBasePlanRuntime;
+  require('./support/runtime-paths.js').loadImportProgress(ctx);
   vm.runInContext(runtimeSource, ctx);
   ctx.KnowledgeBasePlanRuntime = Object.assign(localRuntime, {
     readJSON: ctx.KnowledgeBasePlanRuntime.readJSON,

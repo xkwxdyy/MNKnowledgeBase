@@ -25399,6 +25399,50 @@ class KnowledgeBaseUtils {
     return MNNotification
   }
 
+  // Await stages only outside synchronous native undo groups.
+  static createImportProgress(title, source) {
+    let id = '', closed = false
+    const invoke = async fn => {
+      try {
+        return await Promise.race([Promise.resolve().then(fn), MNUtil.delay(2).then(() => null)])
+      } catch (_) { return null }
+    }
+    let api
+    try { api = this._getMNNotificationAPI() } catch (_) { api = null }
+    const remove = key => invoke(() => api.removeNotification(key))
+    return {
+      async stage(desc, percent) {
+        if (closed || !api || typeof api.progress !== 'function' ||
+          typeof api.setProgress !== 'function' || typeof api.removeNotification !== 'function') return
+        if (!id) {
+          const creation = Promise.resolve().then(() => api.progress(title, desc, percent, {
+            source, autoCloseSeconds: 0, onManualClose() { closed = true }
+          }))
+          const result = await invoke(() => creation)
+          if (closed || !result || !result.success || !result.id) {
+            closed = true
+            // A timed-out creation may still deliver its own card later.
+            creation.then(value => {
+              if (value && value.success && value.id) return remove(value.id)
+            }, () => {})
+            return
+          }
+          id = result.id
+        } else {
+          const result = await invoke(() => api.setProgress(id, percent, { title, desc, forceUpdate: true }))
+          if (result === false || result === null || (result && result.success === false)) closed = true
+        }
+        await MNUtil.delay(0.02)
+      },
+      async close() {
+        closed = true
+        const key = id
+        id = ''
+        if (key) await remove(key)
+      }
+    }
+  }
+
   static _safeNotificationId(raw = '') {
     return String(raw || '')
       .replace(/[^A-Za-z0-9_-]/g, '-')
