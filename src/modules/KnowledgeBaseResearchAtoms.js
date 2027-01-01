@@ -10,41 +10,6 @@ var KnowledgeBaseResearchAtoms = (function () {
   const ROLE_ORDER = ['定义', '命题', '例子', '反例', '思想方法', '问题'];
   let busy = false;
 
-  // Notification calls stay outside the synchronous native undo transaction.
-  function progressReporter() {
-    let notificationId = '', closed = false;
-    const invoke = async fn => {
-      try { return await Promise.race([Promise.resolve().then(fn), MNUtil.delay(2).then(() => null)]); }
-      catch (_) { return null; }
-    };
-    return {
-      async stage(title, percent) {
-        if (closed || typeof MNNotification === 'undefined') return;
-        if (!notificationId && typeof MNNotification.progress === 'function') {
-          const result = await invoke(() => MNNotification.progress('导入原子卡片', title, percent, {
-            autoCloseSeconds: 0, onManualClose() { closed = true; }
-          }).then(value => {
-            if (closed && value && value.id) MNNotification.removeNotification(value.id);
-            return value;
-          }));
-          if (result && result.success && result.id) notificationId = result.id;
-          else { closed = true; return; }
-        } else if (notificationId && typeof MNNotification.setProgress === 'function') {
-          await invoke(() => MNNotification.setProgress(notificationId, percent, { title: '导入原子卡片', desc: title, forceUpdate: true }));
-        }
-        await MNUtil.delay(0.02);
-      },
-      async close() {
-        closed = true;
-        if (notificationId && typeof MNNotification !== 'undefined' && typeof MNNotification.removeNotification === 'function') {
-          const idToClose = notificationId;
-          notificationId = '';
-          await invoke(() => MNNotification.removeNotification(idToClose));
-        }
-      }
-    };
-  }
-
   function logAtoms(level, stage, message, detail) {
     try {
       const normalizedLevel = String(level || 'INFO').trim().toUpperCase();
@@ -1935,7 +1900,7 @@ var KnowledgeBaseResearchAtoms = (function () {
 
     busy = true;
     owner._searchMutationInFlight = true;
-    const progress = progressReporter();
+    const progress = KnowledgeBaseUtils.createImportProgress('导入原子卡片', 'researchAtoms');
     const hasPinPlan = !!plan.pinPlan;
     const totalStages = hasPinPlan ? 4 : 3;
     let activeStep = 'init';

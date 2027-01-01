@@ -215,6 +215,7 @@ function createHarness(options = {}) {
   // Use production storage with strict JSON readback; only native access and
   // fixture paths remain mocked.
   const localRuntime = ctx.KnowledgeBasePlanRuntime;
+  require('./support/runtime-paths.js').loadImportProgress(ctx);
   vm.runInContext(runtimeSource, ctx);
   ctx.KnowledgeBasePlanRuntime = Object.assign(localRuntime, {
     readJSON: ctx.KnowledgeBasePlanRuntime.readJSON,
@@ -1817,7 +1818,7 @@ function createHarness(options = {}) {
     panel.bookReadingContext = { owner: h.owner, studySetId: h.ctx.MNUtil.currentNotebookId, folder: h.ctx.MNUtil.dbFolder, id: 'first', sequence: 0 };
     let model;
     panel.runJavaScript = script => { model = JSON.parse(script.slice(script.indexOf('window.renderBookLibrary(') + 25, -1)); };
-    h.ctx.KnowledgeBaseUtils = { addErrorLog() {} };
+    h.ctx.KnowledgeBaseUtils.addErrorLog = () => {};
     const args = { book: book.bookKey, section: section.sectionId };
     const select = () => panel.updateBookReadingPanel('bookreadingpreview', { ...args, session: panel.bookReadingContext.id,
       revision: String(h.api.loadBookReadingLibrary().updatedAt), request: 'picker' });

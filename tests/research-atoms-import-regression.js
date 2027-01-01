@@ -261,6 +261,7 @@ function createHarness(options = {}) {
     module: { exports: {} }
   });
 
+  require('./support/runtime-paths.js').loadImportProgress(ctx);
   vm.runInContext(atomsSource, ctx);
   const Atoms = ctx.KnowledgeBaseResearchAtoms;
   ctx.KnowledgeBaseResearchAtoms = Atoms;
@@ -860,6 +861,70 @@ const flush = async () => {
     assert.equal(attempts, 1);
     assert.equal(reply({ ok: true, status: 'completed', targetNodeId: 'target', imported: 2 }), true);
     assert.equal((await runUncertain()).pinnerDelivery.status, 'complete');
+  }
+
+  // Import sessions use only static methods and never share notification ids.
+  {
+    const { ctx } = createHarness();
+    const starts = [], stages = [], removed = [], delays = [];
+    ctx.MNUtil.delay = seconds => {
+      delays.push(seconds);
+      return new Promise(resolve => setImmediate(resolve));
+    };
+    const api = ctx.MNNotification = {
+      progress(title, desc, percent, options) {
+        starts.push(options);
+        return { success: true, id: 'card-' + starts.length };
+      },
+      setProgress(id, value, opts) { stages.push([id, value, opts.forceUpdate]); },
+      removeNotification(id) { removed.push(id); }
+    };
+    const session = source => ctx.KnowledgeBaseUtils.createImportProgress('导入', source);
+    async function run() {
+      const task = session('test');
+      await task.stage('start', 1);
+      await task.stage('next', 50);
+      await task.close();
+    }
+    ctx.KnowledgeBaseConfig = { getConfig: key => key !== 'notificationCenterEnabled' };
+    await run();
+    ctx.KnowledgeBaseConfig = undefined;
+    ctx.subscriptionUtils = { addonConnected: 0 };
+    await run();
+    ctx.subscriptionUtils = undefined;
+    ctx.notificationUtils = { config: {}, notifyController: { webviewResponse: true, isWebViewDidFinishLoad: 0 } };
+    await run();
+    ctx.notificationUtils = undefined;
+    ctx.MNNotification = { progress: api.progress };
+    await run();
+    assert.deepEqual([starts, delays], [[], []]);
+
+    ctx.MNNotification = api;
+    const a = session('chapterPrep'), b = session('researchAtoms');
+    await Promise.all([a.stage('start', 1), b.stage('start', 5)]);
+    assert.deepEqual(starts.map(o => o.source), ['chapterPrep', 'researchAtoms']);
+    starts[0].onManualClose();
+    starts[0].onManualClose();
+    await a.stage('next', 25);
+    await b.stage('next', 55);
+    await b.stage('end', 92);
+    await Promise.all([b.close(), b.close(), a.close()]);
+    assert.equal(starts.length, 2);
+    assert.deepEqual(stages, [['card-2', 55, true], ['card-2', 92, true]]);
+    assert.deepEqual(removed, ['card-2', 'card-1']);
+    assert.equal(delays.filter(s => s === 0.02).length, 4);
+
+    let resolveLate, attempts = 0;
+    api.progress = () => { attempts++; return { success: false }; };
+    await run();
+    api.progress = () => { attempts++; return new Promise(resolve => { resolveLate = resolve; }); };
+    delays.length = 0;
+    await run();
+    assert.deepEqual(delays, [2]);
+    assert.equal(attempts, 2);
+    resolveLate({ success: true, id: 'late' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(removed, ['card-2', 'card-1', 'late']);
   }
 
   // 11. MNNotification progress reporter emits stage updates outside undoGrouping and closes on both success and failure
